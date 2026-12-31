@@ -27,25 +27,27 @@ function followQuery(pushes: number, urls: number): string {
   return `query(${variables.join(',')}){viewer{login} ${[...pushed, ...listed].join(' ')}}`
 }
 
-function foundPullRequest(node: Fields): FoundPullRequest[] {
+function foundPullRequest(node: Fields, askedAt: number): FoundPullRequest[] {
   const state = upper(node.state).toLowerCase()
   const nameWithOwner = text(object(node.repository).nameWithOwner)
   if (!count(node.number) || !text(node.url) || !nameWithOwner || (state !== 'open' && state !== 'closed' && state !== 'merged')) return []
-  return [{ number: count(node.number), nameWithOwner, url: text(node.url), title: text(node.title), state, isDraft: node.isDraft === true, checkCounts: checkCounts(node.statusCheckRollup) }]
+  return [{ number: count(node.number), nameWithOwner, url: text(node.url), title: text(node.title), state, isDraft: node.isDraft === true, checkCounts: checkCounts(node.statusCheckRollup), askedAt }]
 }
 
 /**
  * The pull requests from exactly the pushed branch (another fork can have one of that name) that hold the pushed commit.
- * One that was merged or closed before the push had it from an earlier one, before the branch was made anew.
+ * One that was merged or closed before the push had it from an earlier one, before the branch was made anew. Null when
+ * the host did not answer about the repository.
  */
-function pullRequestsOf(answer: unknown, { commit, at }: PushedBranch): FoundPullRequest[] {
+function pullRequestsOf(answer: unknown, { commit, at }: PushedBranch, askedAt: number): FoundPullRequest[] | null {
   const repository = object(answer)
   const pushedTo = text(repository.nameWithOwner).toLowerCase()
+  if (!pushedTo) return null
   return [...nodes(repository.pullRequests), ...nodes(object(repository.parent).pullRequests)]
-    .filter((node) => pushedTo && text(object(node.headRepository).nameWithOwner).toLowerCase() === pushedTo
+    .filter((node) => text(object(node.headRepository).nameWithOwner).toLowerCase() === pushedTo
       && !(Date.parse(text(node.closedAt)) < at - CLOCK_SKEW_MS)
       && nodes(node.commits).some((entry) => object(entry.commit).oid === commit))
-    .flatMap(foundPullRequest)
+    .flatMap((node) => foundPullRequest(node, askedAt))
 }
 
 /** What GitHub answered, also when it names some repository or address it does not have; null when it answered nothing. */
@@ -62,8 +64,9 @@ export async function followGitHubPullRequests(
   run: ExecutableRunner,
   host: string,
   pushes: readonly PushedBranch[],
-  urls: readonly string[]
-): Promise<{ found: FoundPullRequest[][]; standings: PullRequestStanding[] }> {
+  urls: readonly string[],
+  askedAt: number
+): Promise<{ found: Array<FoundPullRequest[] | null>; standings: PullRequestStanding[] }> {
   const values = [
     ...pushes.flatMap(({ nameWithOwner, branch }, index) => {
       const [owner, name] = nameWithOwner.split('/')
@@ -82,6 +85,6 @@ export async function followGitHubPullRequests(
   }
   if (!data) throw new Error('GitHub CLI returned an unexpected answer.')
   const answers = data
-  const found = pushes.map((push, index) => pullRequestsOf(answers[`p${index}`], push))
-  return { found, standings: [...found.flat(), ...urls.flatMap((_, index) => foundPullRequest(object(answers[`l${index}`])))] }
+  const found = pushes.map((push, index) => pullRequestsOf(answers[`p${index}`], push, askedAt))
+  return { found, standings: [...found.flatMap((pulls) => pulls ?? []), ...urls.flatMap((_, index) => foundPullRequest(object(answers[`l${index}`]), askedAt))] }
 }

@@ -1,6 +1,5 @@
 import { fetchWithSecret, prepareSecretFetch } from './secretFetch'
 import type { SecretToolHost } from '../run/mcp/appTools/secrets'
-import { threadGitEnv } from '../git/threadPushes'
 import type { SecretRequests } from './SecretRequests'
 import type { SecretVault } from './SecretVault'
 import { runWithSecrets } from './runWithSecrets'
@@ -55,7 +54,7 @@ export function createSecretToolHost(input: { vault: SecretVault; requests: Secr
         scratchRoot: input.scratchRoot,
         timeoutMs: run.timeoutMs,
         signal: run.signal,
-        baseEnv: { ...(input.baseEnv ?? process.env), ...(run.contain ? {} : threadGitEnv(run.threadId)) },
+        ...(input.baseEnv ? { baseEnv: input.baseEnv } : {}),
         // A personal bot's command: its locked environment plus the named secrets, held or open as its sandbox policy says.
         ...(run.contain ? { contain: run.contain } : {})
       })

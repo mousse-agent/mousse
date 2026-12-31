@@ -3,7 +3,7 @@
  * The host is the real reader over a stand-in for `gh` that answers GitHub's GraphQL from a list of pull requests; the
  * threads are kept as `ThreadDataStore` keeps them.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import { GitHubCodeHost } from '../src/mms/git/GitHubCodeHost'
 import { ThreadPullRequestService } from '../src/mms/git/ThreadPullRequestService'
 import type { ThreadPush } from '../src/mms/git/threadPushes'
+import type { PullRequestStanding } from '../src/shared/pullRequests'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -64,13 +65,14 @@ describe('the pull requests of threads', () => {
   let threads: ThreadDataStore
   let service: ThreadPullRequestService
   let host: GitHubCodeHost
-  let tell: (push: ThreadPush) => void
+  let tell: (pushes: readonly ThreadPush[]) => void
+  let late: ThreadPush[]
   let runEnded: (threadId: string) => void
 
   const make = () => new ThreadPullRequestService({
     threads,
     codeHost: host,
-    pushes: { onPush: (listener) => { tell = listener; return () => { tell = () => {} } }, collect: async () => {} },
+    pushes: { onPush: (listener) => { tell = listener; return () => { tell = () => {} } }, collect: async () => {}, flush: async () => { tell(late) } },
     threadOf: async (path) => (path === '/worktrees/shared' ? owner : undefined),
     onRunEnd: (listener) => { runEnded = listener; return () => {} },
     file: join(folder, 'thread-pushes.json')
@@ -80,8 +82,9 @@ describe('the pull requests of threads', () => {
     const made = threads.createThread(name)
     return lineage ? threads.updateThreadMeta(made.id, { lineage: { parentThreadId: lineage.root, rootThreadId: lineage.root, relationship: 'subagent' } }).id : made.id
   }
-  const push = (threadId: string | null, branch: string, commit: string, more: Partial<ThreadPush> = {}) =>
-    tell({ threadId, folder: '/repo', host: 'github.com', nameWithOwner: 'acme/app', branch, commit, at: Date.now(), ...more })
+  const pushOf = (threadId: string | null, branch: string, commit: string, more: Partial<ThreadPush> = {}): ThreadPush =>
+    ({ threadId, folder: '/repo', host: 'github.com', nameWithOwner: 'acme/app', branch, commit, at: Date.now(), ...more })
+  const push = (...of: Parameters<typeof pushOf>) => tell([pushOf(...of)])
   const pull = (number: number, branch: string, commits: string[], more: Partial<Pull> = {}): Pull => {
     const made = { number, repo: 'acme/app', head: 'acme/app', branch, commits, state: 'OPEN', ...more }
     github.pulls.push(made)
@@ -102,14 +105,16 @@ describe('the pull requests of threads', () => {
     github = new FakeGitHub()
     host = new GitHubCodeHost(github.runner)
     owner = undefined
+    late = []
     service = make()
     service.start()
   })
   afterEach(async () => {
     await service.stop()
-    // The store writes its list a moment later.
-    await later(5_000)
     vi.useRealTimers()
+    // Its list is written a moment later.
+    threads.closeThreadStorage()
+    await threads.flushStandaloneIndexAsync()
     rmSync(folder, { recursive: true, force: true })
   })
 
@@ -182,7 +187,7 @@ describe('the pull requests of threads', () => {
     expect(listed(mine)).toEqual([[9, 'open']])
   })
 
-  it('follows running checks closely to their end, also after a merge, then an open pull request now and then, and a finished one not at all', async () => {
+  it('follows running checks closely to their end, also after a merge, and a finished pull request not at all', async () => {
     const mine = thread()
     push(mine, 'one', 'c1')
     const opened = pull(1, 'one', ['c1'], { checks: { IN_PROGRESS: 3, SUCCESS: 5 } })
@@ -197,13 +202,46 @@ describe('the pull requests of threads', () => {
     expect(listed(mine)).toEqual([[1, 'merged', '8 of 8']])
     expect(await asks(24 * HOUR)).toBe(0)
 
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('sees at once what is done to a pull request while someone works on it, and asks less and less about a quiet one', async () => {
+    const mine = thread()
+    push(mine, 'one', 'c1')
+    const quiet = pull(1, 'one', ['c1'], { checks: { IN_PROGRESS: 1 } })
+    await later(8 * MINUTE)
+    quiet.checks = { SUCCESS: 1 }
+    await later(MINUTE)
+    // Merged on the website, or in a terminal, once its checks passed.
+    await later(MINUTE)
+    quiet.state = 'MERGED'
+    await later(35_000)
+    expect(listed(mine)).toEqual([[1, 'merged', '1 of 1']])
+
     push(mine, 'two', 'c2')
-    const quiet = pull(2, 'two', ['c2'])
-    await later(10 * MINUTE)
+    const forgotten = pull(2, 'two', ['c2'])
+    expect(await asks(HOUR)).toBeLessThan(45)
+    await later(HOUR)
     expect(await asks(HOUR)).toBe(6)
-    quiet.state = 'CLOSED'
+    forgotten.state = 'CLOSED'
     await later(10 * MINUTE)
     expect(listed(mine).at(-1)).toEqual([2, 'closed'])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('follows checks that ran at a restart, and gives up on ones of a merged pull request that never end', async () => {
+    const mine = thread()
+    push(mine, 'one', 'c1')
+    const merged = pull(1, 'one', ['c1'], { state: 'MERGED', checks: { IN_PROGRESS: 2, SUCCESS: 1 } })
+    await later(5_000)
+    await service.stop()
+    service = make()
+    service.start()
+    await later(5 * HOUR)
+    merged.checks = { IN_PROGRESS: 1, SUCCESS: 2 }
+    await later(10 * MINUTE)
+    expect(listed(mine)).toEqual([[1, 'merged', '2 of 3']])
+    await later(6 * HOUR + 10 * MINUTE)
     expect(vi.getTimerCount()).toBe(0)
   })
 
@@ -255,15 +293,15 @@ describe('the pull requests of threads', () => {
 
   it('keeps an unlinked pull request off the list until it is linked by hand', async () => {
     const mine = thread()
-    const link = { number: 1, url: 'https://github.com/acme/app/pull/1', host: 'github.com', nameWithOwner: 'acme/app', headRefName: 'one', baseRefName: 'main', headRepository: 'acme/app', isCrossRepository: false, linkedAt: '2026-12-31T08:00:00Z' }
-    threads.updateThreadMeta(mine, { pullRequest: link })
+    threads.updateThreadMeta(mine, { pullRequest: link(1, 'one') })
     threads.updateThreadMeta(mine, { pullRequest: undefined })
     pull(1, 'one', ['c1'])
     push(mine, 'one', 'c1')
     await later(5_000)
     expect(listed(mine)).toEqual([])
-    threads.updateThreadMeta(mine, { pullRequest: link })
-    expect(listed(mine)).toEqual([[1, undefined]])
+    threads.updateThreadMeta(mine, { pullRequest: link(1, 'one') })
+    // As the host said while it was off the list.
+    expect(listed(mine)).toEqual([[1, 'open']])
     expect(threads.getThread(mine)?.unlinkedPullRequests).toBeUndefined()
   })
 
@@ -279,15 +317,82 @@ describe('the pull requests of threads', () => {
     expect(existsSync(join(folder, 'thread-pushes.json'))).toBe(true)
   })
 
-  it('never puts an older answer over a newer one', () => {
+  const link = (number: number, branch: string) => ({ number, url: `https://github.com/acme/app/pull/${number}`, host: 'github.com', nameWithOwner: 'acme/app', headRefName: branch, baseRefName: 'main', headRepository: 'acme/app', isCrossRepository: false, linkedAt: '2026-12-31T08:00:00Z' })
+  const standing = (askedAt: number, more: Partial<PullRequestStanding> = {}) => ({ url: 'https://github.com/acme/app/pull/1', number: 1, nameWithOwner: 'acme/app', title: 'One', state: 'open' as const, isDraft: false, checkCounts: { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 }, askedAt, ...more })
+
+  it('follows one that was linked by hand, and again once its thread is out of the archive', async () => {
     const mine = thread()
-    const standing = { url: 'https://github.com/acme/app/pull/1', number: 1, nameWithOwner: 'acme/app', title: 'One', state: 'open' as const, isDraft: false, checkCounts: { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 } }
-    threads.addPullRequests(mine, [standing], 1_500)
-    threads.notePullRequestStates([{ ...standing, state: 'merged' }], 2_000)
-    threads.notePullRequestStates([standing], 1_000)
+    const linked = pull(1, 'one', ['c1'], { checks: { IN_PROGRESS: 1 } })
+    // The host answers before the thread has the link.
+    threads.updateThreadMeta(mine, { pullRequest: link(1, 'one') }, { pullRequestInfo: standing(Date.now(), { checkCounts: { passed: 0, failed: 0, pending: 1, waiting: 0, total: 1 } }) })
+    linked.checks = { SUCCESS: 1 }
+    await later(MINUTE)
+    expect(listed(mine)).toEqual([[1, 'open', '1 of 1']])
+    threads.setThreadArchived(mine, true)
+    await later(11 * MINUTE)
+    expect(vi.getTimerCount()).toBe(0)
+    linked.state = 'MERGED'
+    threads.setThreadArchived(mine, false)
+    await later(5_000)
+    expect(listed(mine)).toEqual([[1, 'merged', '1 of 1']])
+  })
+
+  it('is not kept from asking by a list that never rests', async () => {
+    const mine = thread()
+    push(mine, 'one', 'c1')
+    pull(1, 'one', ['c1'])
+    for (let index = 0; index < 50; index++) {
+      threads.emit('list-changed', {})
+      await later(100)
+    }
+    expect(listed(mine)).toEqual([[1, 'open']])
+  })
+
+  it('keeps a push until its pull request is written, and one the host did not answer about', async () => {
+    const mine = thread()
+    push(mine, 'one', 'c1')
+    push(mine, 'fix', 'x', { nameWithOwner: 'acme/gone' })
+    push(mine, 'fix', 'y', { nameWithOwner: 'acme/gone' })
+    pull(1, 'one', ['c1'])
+    const write = vi.spyOn(threads, 'addPullRequests').mockImplementationOnce(() => { throw new Error('disk full') })
+    await later(5_000)
+    expect(listed(mine)).toEqual([])
+    const kept = () => (JSON.parse(readFileSync(join(folder, 'thread-pushes.json'), 'utf8')) as { pushes: ThreadPush[] }).pushes.map(({ commit }) => commit)
+    expect(kept()).toEqual(['c1', 'x', 'y'])
+    write.mockRestore()
+    await later(MINUTE)
+    expect(listed(mine)).toEqual([[1, 'open']])
+    expect(kept()).toEqual(['x', 'y'])
+  })
+
+  it('keeps what was pushed right before a stop, and starts with whatever its file holds', async () => {
+    const mine = thread()
+    late = [pushOf(mine, 'one', 'c1')]
+    await service.stop()
+    const file = join(folder, 'thread-pushes.json')
+    const { pushes: [kept] } = JSON.parse(readFileSync(file, 'utf8')) as { pushes: object[] }
+    expect(kept).toMatchObject({ threadId: mine, branch: 'one', commit: 'c1' })
+    writeFileSync(file, JSON.stringify({ pushes: [null, 'x', { ...kept, at: null }, { ...kept, askedAt: 'x' }, { ...kept, branch: '' }, kept] }))
+    pull(1, 'one', ['c1'])
+    service = make()
+    service.start()
+    await later(5_000)
+    expect(github.asked.map(({ branches }) => branches)).toEqual([['one']])
+    expect(listed(mine)).toEqual([[1, 'open']])
+  })
+
+  it('never puts an older answer over a newer one, on any thread', () => {
+    const [mine, other, third] = [thread(), thread(), thread()]
+    threads.addPullRequests(mine, [standing(1_500)])
+    threads.notePullRequestStates([standing(2_000, { state: 'merged' })])
+    threads.notePullRequestStates([standing(1_000)])
     expect(listed(mine)).toEqual([[1, 'merged']])
-    // Found again by a later push, with an answer from before.
-    threads.addPullRequests(mine, [standing], 1_500)
-    expect(listed(mine)).toEqual([[1, 'merged']])
+    // Found by a push of another thread, or linked there, with an answer from before.
+    threads.addPullRequests(other, [standing(1_500)])
+    threads.updateThreadMeta(third, { pullRequest: link(1, 'one') }, { pullRequestInfo: standing(1_500) })
+    expect([listed(other), listed(third)]).toEqual([[[1, 'merged']], [[1, 'merged']]])
+    // Said again: since when it stands so stays.
+    threads.notePullRequestStates([standing(3_000, { state: 'merged' })])
+    expect(threads.getThread(mine)?.pullRequests?.[0].askedAt).toBe(2_000)
   })
 })

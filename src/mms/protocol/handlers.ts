@@ -59,7 +59,7 @@ import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
 import { COMMIT_SHA } from '../../shared/pullRequestFiles'
-import { parseRepositoryPage, pullRequestIdentityKey, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestStanding, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parseRepositoryPage, pullRequestIdentityKey, sameLinkedPullRequest, threadPullRequestsOf, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestStanding, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import { parsePullRequestChange, type PullRequestChange } from '../../shared/pullRequestChanges'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
@@ -1248,6 +1248,15 @@ async function pullRequestBranchContext(
   return { root, branch, originThreadId, projectId }
 }
 
+/** Whether the folder is where the thread works: its own, or its project's checkout. */
+function worksIn(ctx: HandlerContext, threadId: string, root: string): boolean {
+  try {
+    return samePath(projectRootContext(ctx, { threadId }), root)
+  } catch {
+    return false
+  }
+}
+
 function samePath(a: string, b: string): boolean {
   const normalize = (value: string) => (process.platform === 'win32' ? resolve(value).toLowerCase() : resolve(value))
   return normalize(a) === normalize(b)
@@ -1321,11 +1330,12 @@ async function viewedIdentity(ctx: HandlerContext, params: unknown, what: 'pull 
   return { identity, force: asOptionalBoolean(p.force, 'force') === true }
 }
 
-/** Whether the thread is linked to the pull request, or a message of it links the pull request or issue. */
+/** Whether the thread lists the pull request, or a message of it links the pull request or issue. */
 async function threadNames(ctx: HandlerContext, threadId: string, identity: PullRequestIdentity): Promise<boolean> {
   const thread = ctx.mms.threads.getThread(threadId)
   if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-  return sameLinkedPullRequest(thread.pullRequest, identity) || threadLinksNumber(ctx, threadId, identity)
+  const address = `https://${identity.host}/${identity.nameWithOwner}/pull/${identity.number}`.toLowerCase()
+  return threadPullRequestsOf(thread).some(({ url }) => url.toLowerCase() === address) || threadLinksNumber(ctx, threadId, identity)
 }
 
 /** The pull request or issue a call names by `host`, `nameWithOwner` and `number`. */
@@ -6607,9 +6617,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asOptionalString(p.threadId, 256)
       const prTarget = workspace && threadId ? await pullRequestPushTarget(ctx, threadId, root) : null
       const toPullRequest = prTarget?.remote && prTarget.branch ? { toRemote: prTarget.remote, toBranch: prTarget.branch } : {}
-      const startedAt = Date.now()
-      await followedGitAction(ctx, p, root, 'push', (request) => ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...toPullRequest, ...request }))
-      if (threadId) void threadPushes.made(threadId, root, startedAt)
+      const pushed = await followedGitAction(ctx, p, root, 'push', (request) => ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...toPullRequest, ...request }))
+      const pusher = threadId ?? asOptionalString(p.originThreadId, 256)
+      if (pushed && pusher && worksIn(ctx, pusher, root)) void threadPushes.made(pusher, root, pushed)
       // A push sends commits. A thread's files that are not committed are not in them, and it says so.
       const uncommitted = workspace ? (await workspaceGitAsync(root, ['status', '--porcelain', '--untracked-files=all']).catch(() => '')).split(/\r?\n/).filter(Boolean).length : 0
       const notice = uncommitted ? uncommittedNotPushedNotice(uncommitted) : undefined

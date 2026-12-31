@@ -413,7 +413,7 @@ export function GitSectionView({
     if (!begin('push')) return
     setActionError(null)
     try {
-      await pushGitBranch(path, scope)
+      await pushGitBranch(path, scope, ownThreadId)
     } catch (error) {
       if (!isGitCancelled(error)) setActionError(gitErrorMessage(error))
     } finally {

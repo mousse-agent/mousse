@@ -158,10 +158,11 @@ function goalRow(raw: unknown): ThreadGoal | undefined {
 
 export { isListedComputer } from '../../../shared/net/listedComputer'
 
-/** The thread's pull requests as the other computer lists them; one without an address or number is left out. */
+/** The thread's pull requests as the other computer lists them; one that is not whole, or in a state unknown here, is left out. */
 function pullRequestRows(raw: unknown): ThreadPullRequestSummary[] {
   return (Array.isArray(raw) ? raw.slice(0, MAX_THREAD_PULL_REQUESTS) : [])
-    .filter((entry) => isRecord(entry) && typeof entry.url === 'string' && typeof entry.number === 'number' && typeof entry.nameWithOwner === 'string') as ThreadPullRequestSummary[]
+    .filter((entry) => isRecord(entry) && typeof entry.url === 'string' && typeof entry.number === 'number' && typeof entry.nameWithOwner === 'string'
+      && (entry.state === undefined || entry.state === 'open' || entry.state === 'merged' || entry.state === 'closed')) as ThreadPullRequestSummary[]
 }
 
 /** One thread row of a (qualified) lists snapshot as a row of the merged lists, with its place. */

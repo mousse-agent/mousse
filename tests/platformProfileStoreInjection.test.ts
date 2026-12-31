@@ -181,6 +181,7 @@ describe('profile start order (H4)', () => {
       meetings,
       config: { getScheduledSection: () => ({ enabled: true }) },
       pullRequestWatch: { start: () => undefined },
+      threadPullRequests: { start: () => undefined },
       storagePolicy: { initialize: () => undefined },
       storageCleanup: { start: () => undefined },
       storageUsage: { start: () => undefined },

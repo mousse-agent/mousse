@@ -3,11 +3,12 @@
  * for SSH, so the addresses are GitHub's.
  */
 import { execFile, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { gitHubRunner } from '../src/mms/git/ghRunner'
 import { gitCommandOf, ThreadPushes, type ThreadPush } from '../src/mms/git/threadPushes'
 
 const run = promisify(execFile)
@@ -34,9 +35,10 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
   const nextSecond = () => new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000)))
   const seen = async () => {
     await pushes.collect()
-    return told.map(({ threadId, nameWithOwner, host, branch, commit: at }) => ({ threadId, to: `${host}/${nameWithOwner}`, branch, commit: at }))
-      .sort((a, b) => a.branch.localeCompare(b.branch))
+    return all()
   }
+  const all = () => told.map(({ threadId, nameWithOwner, host, branch, commit: at }) => ({ threadId, to: `${host}/${nameWithOwner}`, branch, commit: at }))
+    .sort((a, b) => a.branch.localeCompare(b.branch))
 
   beforeEach(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-pushes-test-')))
@@ -58,7 +60,7 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     // Long before the test's own, as the repository's log has it.
     await inThread(null, app, 'GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git push -q origin main')
     told = []
-    stop = pushes.onPush((push) => { told.push(push) })
+    stop = pushes.onPush((news) => { told.push(...news) })
   })
   afterEach(() => {
     stop()
@@ -134,6 +136,20 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     expect(files()).toEqual([])
   })
 
+  it('gives a thread no branch that moved for another reason while it pushed: a push from outside, or one it had pushed already', async () => {
+    const folder = await worktree('inside')
+    await commit('t1', folder, 'inside')
+    const outside = await worktree('outside')
+    await commit(null, outside, 'outside')
+    await inThread('t2', folder, 'git push -q origin HEAD:old')
+    expect((await seen()).map(({ threadId, branch }) => [threadId, branch])).toEqual([['t2', 'old']])
+    told.length = 0
+    await nextSecond()
+    await run('git', ['push', '-q', 'origin', 'outside'], { cwd: outside, env: base })
+    await inThread('t1', folder, 'git push -q origin inside')
+    expect((await seen()).map(({ threadId, branch }) => [threadId, branch])).toEqual([['t1', 'inside']])
+  })
+
   it('tells apart two threads that push from one repository at once: by the name in the command, then by the branch checked out, else not at all', async () => {
     const [one, two] = [await worktree('one'), await worktree('two')]
     const [first, second] = [await commit('t1', one, 'one'), await commit('t2', two, 'two')]
@@ -149,19 +165,71 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     await inThread(null, one, "git config remote.origin.push 'refs/heads/one:refs/heads/quiet'")
     await commit('t1', one, 'more')
     await commit('t2', two, 'more')
-    expect((await together('git push -q', 'git push -q origin HEAD')).map(([threadId, branch]) => [threadId, branch])).toEqual([['t2', 'two']])
+    expect((await together('git push -q', 'git push -q origin HEAD')).map(([threadId, branch]) => [threadId, branch])).toEqual([['t1', 'quiet'], ['t2', 'two']])
+    // The same commit checked out in both, and neither says which branch.
+    await inThread('t2', two, 'git reset -q --hard one && git config --worktree push.default current 2>/dev/null; git commit -q --allow-empty -m same')
+    await inThread('t1', one, 'git reset -q --hard two')
+    await inThread(null, one, "git config remote.origin.push 'HEAD:refs/heads/either'")
+    expect(await together('git push -q', 'sleep 0.1; git push -q origin HEAD:refs/heads/other; git push -q')).toEqual([['t2', 'other', expect.any(String)]])
   })
 
-  it('goes on in a new folder when something cleaned the temporary one up', async () => {
+  it('goes on in the same place, which running processes have the address of, when something cleaned it up', async () => {
     const events = pushes.env('t1', {}).GIT_TRACE2_EVENT!
-    rmSync(events, { recursive: true })
+    rmSync(join(events, '..'), { recursive: true })
     await pushes.collect()
-    expect(pushes.env('t1', {}).GIT_TRACE2_EVENT).not.toBe(events)
+    expect(pushes.env('t1', {}).GIT_TRACE2_EVENT).toBe(events)
+    expect(statSync(join(events, '..')).mode & 0o777).toBe(0o700)
     const folder = await worktree('after')
     await commit('t1', folder, 'after')
     await inThread('t1', folder, 'git push -q origin after')
     expect((await seen()).map(({ branch }) => branch)).toEqual(['after'])
     expect(readdirSync(join(root, 'temp'))).toHaveLength(1)
+  })
+
+  it('waits for nothing at a stop, and goes on waiting for others after it', async () => {
+    stop()
+    pushes = new ThreadPushes(undefined, join(root, 'temp'), 60_000)
+    stop = pushes.onPush((news) => { told.push(...news) })
+    const folder = await worktree('last')
+    await commit('t1', folder, 'last')
+    await inThread('t1', folder, 'git push -q origin last')
+    const collected = pushes.collect()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(told).toEqual([])
+    await pushes.flush()
+    await collected
+    expect(told.map(({ branch }) => branch)).toEqual(['last'])
+  })
+
+  it('is not held up by what else is put in its folder, and keeps nothing of a command that never ended', async () => {
+    const events = pushes.env('t1', {}).GIT_TRACE2_EVENT!
+    const old = new Date(Date.now() - 2 * 60 * 60_000)
+    const kept = join(root, 'mine')
+    writeFileSync(kept, 'mine')
+    writeFileSync(join(events, 'large'), Buffer.alloc(2 * 1024 * 1024, 'x'))
+    symlinkSync(kept, join(events, 'link'))
+    mkdirSync(join(events, 'folder'))
+    for (const name of ['killed', 'running']) writeFileSync(join(events, name), '{"event":"start"}\n')
+    utimesSync(join(events, 'killed'), old, old)
+    await pushes.collect()
+    expect(readdirSync(events)).toEqual(['running'])
+    expect(readFileSync(kept, 'utf8')).toBe('mine')
+  })
+
+  it('says which host a name of the person’s SSH settings is', async () => {
+    stop()
+    pushes = new ThreadPushes(async (executable, args, options) => executable === 'ssh'
+      ? { stdout: `user git\nhostname ${{ work: 'GitHub.com', '443': 'ssh.github.com' }[args.at(-1)!] ?? args.at(-1)}\n`, stderr: '' }
+      : gitHubRunner(executable, args, options), join(root, 'temp'), 20)
+    stop = pushes.onPush((news) => { told.push(...news) })
+    const folder = await worktree('named')
+    for (const host of ['work', '443', 'git.acme.com']) {
+      await inThread(null, folder, `git remote add ${host} git@${host}:acme/app.git`)
+      await pushes.made('t1', folder, { remote: host, branch: 'named', commit: 'c1' })
+    }
+    await inThread(null, folder, 'git remote add web https://work/acme/app')
+    await pushes.made('t1', folder, { remote: 'web', branch: 'named', commit: 'c1' })
+    expect(told.map(({ host }) => host)).toEqual(['github.com', 'github.com', 'git.acme.com', 'work'])
   })
 
   it('says where a push came from when its process serves several threads, and hears of Mousse’s own', async () => {
@@ -170,12 +238,8 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     await inThread(null, folder, 'git push -q origin shared')
     await pushes.collect()
     expect(told).toMatchObject([{ threadId: null, folder, branch: 'shared' }])
-    // Two threads that push from one checkout within a second cannot be told apart.
-    await nextSecond()
-    const startedAt = Date.now()
-    await run('/bin/sh', ['-c', 'git push -q origin HEAD:button'], { cwd: folder, env: base })
-    await pushes.made('t9', folder, startedAt)
-    expect(told.at(-1)).toMatchObject({ threadId: 't9', branch: 'button' })
+    await pushes.made('t9', folder, { remote: 'origin', branch: 'button', commit: 'c1' })
+    expect(told.at(-1)).toMatchObject({ threadId: 't9', folder, host: 'github.com', nameWithOwner: 'acme/app', branch: 'button', commit: 'c1' })
   })
 
   it('leaves Git alone while nobody listens, once it stopped, and where the person traces Git themselves', async () => {
@@ -199,6 +263,14 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     stop = pushes.onPush(() => {})
     expect(readdirSync(join(root, 'temp')).filter((name) => name.endsWith('-x'))).toEqual([`mousse-git-${process.ppid}-x`])
   })
+})
+
+it('keeps of a command line only the branches it can name', () => {
+  const events = (...argv: string[]) => ['{"event":"def_repo","worktree":"/app"}', { event: 'start', time: '2026-12-31T00:00:00Z', argv: ['git', ...argv] }, { event: 'cmd_name', name: 'push' }, { event: 'atexit', sid: 'mousse:t1/a', time: '2026-12-31T00:00:01Z' }]
+    .map((line) => typeof line === 'string' ? line : JSON.stringify(line)).join('\n')
+  const command = gitCommandOf(events('-c', 'http.extraHeader=Authorization: Bearer hunter2', 'push', '--push-option=hunter2', 'origin', '+HEAD:refs/heads/one', 'two'))
+  expect(command).toMatchObject({ push: { threadId: 't1', names: new Set(['origin', 'one', 'two']) } })
+  expect(JSON.stringify(command, (_, value: unknown) => value instanceof Set ? [...value] : value)).not.toContain('hunter2')
 })
 
 it('reads nothing into another command’s events', () => {

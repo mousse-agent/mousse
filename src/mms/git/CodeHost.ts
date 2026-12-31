@@ -54,16 +54,15 @@ export interface LinkSubjectQuery {
 export interface CodeHost {
   /**
    * Tells `listener` what every read here says about pull requests, once per answer of the host (a value served again
-   * from a cache is not told again), with when it was asked: of two answers, the one asked for later is newer. Returns
-   * how to stop.
+   * from a cache is not told again), with when it was asked (`askedAt`). Returns how to stop.
    */
-  onPullRequests(listener: (standings: readonly PullRequestStanding[], askedAt: number) => void): () => void
+  onPullRequests(listener: (standings: readonly PullRequestStanding[]) => void): () => void
   /**
    * In one request to `host`: for each of `pushes`, the pull requests from that branch that hold the pushed commit and
-   * were not over before it, in the order given; and where the pull requests at `urls` stand, which only `onPullRequests` tells. Not cached; a repository
-   * that is gone has none, any other failure throws as a detail read does.
+   * were not over before it, in the order given, or null for one the host gave no answer about; and where the pull
+   * requests at `urls` stand, which only `onPullRequests` tells. Not cached; throws as a detail read does.
    */
-  followPullRequests(host: string, pushes: readonly PushedBranch[], urls: readonly string[]): Promise<FoundPullRequest[][]>
+  followPullRequests(host: string, pushes: readonly PushedBranch[], urls: readonly string[]): Promise<Array<FoundPullRequest[] | null>>
   /** Host and `owner/repo` of the folder's repository; cached for 10 minutes per folder. */
   repositoryIdentity(cwd: string): Promise<RepositoryIdentity>
   /**

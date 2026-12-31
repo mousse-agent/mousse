@@ -98,6 +98,16 @@ describe('GitService configured upstream and push behavior', () => {
     expect(git(fixture[remote], 'rev-parse', ref)).toBe(fixture.local)
   })
 
+  it('says what the server took and where, and nothing when it had that already', async () => {
+    const fixture = repo()
+    const service = new GitService()
+    const elsewhere = { toRemote: 'origin', toBranch: 'pr-branch' }
+    expect(await service.push(fixture.cwd, USER, elsewhere)).toEqual({ remote: 'origin', branch: 'pr-branch', commit: fixture.local })
+    expect(await service.push(fixture.cwd, USER, elsewhere)).toBeNull()
+    expect(await service.push(fixture.cwd, USER)).toEqual({ remote: 'team', branch: 'release', commit: fixture.local })
+    expect(await service.push(fixture.cwd, USER)).toBeNull()
+  })
+
   it('publishes an unpublished branch the folder has already left', async () => {
     const fixture = repo()
     git(fixture.cwd, 'branch', '--unset-upstream', 'feature')

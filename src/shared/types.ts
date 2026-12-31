@@ -2757,6 +2757,8 @@ export interface GitPushOptions {
   expectedBranch?: string
   /** Names the action so its live output reaches the caller and Cancel can find it. */
   operationId?: string
+  /** The thread it is pushed from when that works in its project's folder, which names no thread itself. */
+  originThreadId?: string | null
 }
 
 export interface GitCheckoutOptions {

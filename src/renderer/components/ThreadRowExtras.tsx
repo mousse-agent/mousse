@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject, type SyntheticEvent } from 'react'
 import { GitMerge, GitPullRequest, GitPullRequestClosed } from '../lib/icons'
-import { pullRequestIdentityKey, type ThreadPullRequestSummary } from '../../shared/pullRequests'
+import { asListed, pullRequestIdentityKey, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { openThreadOnScreen } from '../lib/openThread'
 import { isQualifiedId } from '../../shared/threadRef'
@@ -104,7 +104,8 @@ function ThreadPullRequestPopover({ threadId, pullRequests, anchorRef, onKeep, o
   }, [identities])
   const groups = pullRequestGroups(pullRequests, (entry) => {
     const identity = identities.get(entry.url)
-    return identity ? viewed[pullRequestIdentityKey(identity)]?.detail : null
+    const read = identity && viewed[pullRequestIdentityKey(identity)]
+    return read?.detail && asListed(read.detail, [entry], read.askedAt)
   })
   const lines = groups.flatMap((group) => group.lines)
   const openLine = (line: PullRequestLine, inBrowser: boolean) => {

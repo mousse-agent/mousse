@@ -152,6 +152,17 @@ describe('GitHubCodeHost.lookupPullRequest', () => {
 })
 
 describe('GitHubCodeHost shared read cache', () => {
+  it('says when the host was asked, also of an answer served again, and tells each answer once', async () => {
+    let now = 1_000
+    const host = new GitHubCodeHost(runner({ pr: async () => { now += 500; return ok(`[${prJson}]`) } }), () => now)
+    const heard: Array<number | undefined> = []
+    host.onPullRequests((standings) => { heard.push(...standings.map(({ askedAt }) => askedAt)) })
+    expect(await host.lookupPullRequest('/repo')).toMatchObject({ state: 'found', pullRequest: { askedAt: 1_000 } })
+    now += 5_000
+    expect(await host.lookupPullRequest('/repo')).toMatchObject({ state: 'found', pullRequest: { askedAt: 1_000 } })
+    expect(heard).toEqual([1_000])
+  })
+
   it('does not share entries between two hosts with the same owner and repository', async () => {
     const run = runner({
       identity: (cwd) => (cwd === '/enterprise' ? identityJson('https://ghe.example.com/acme/app') : identityJson())

@@ -23,6 +23,8 @@ export interface GitPullRequestInfo {
   checks: PullRequestCheckState
   /** `waiting` counts checks that need a maintainer's approval to run; they are also in `pending`. */
   checkCounts: { passed: number; failed: number; pending: number; waiting: number; total: number }
+  /** When the host was asked, in ms by the clock of the computer that asked: of two answers the one asked for later is newer. */
+  askedAt?: number
 }
 
 export type GitPullRequestLookup =
@@ -484,12 +486,12 @@ export function checkStateOf({ failed, pending, total }: GitPullRequestInfo['che
 }
 
 /** Where a pull request stands, as every read of the host says it. */
-export type PullRequestStanding = Pick<GitPullRequestInfo, 'url' | 'title' | 'state' | 'isDraft' | 'checkCounts'>
+export type PullRequestStanding = Pick<GitPullRequestInfo, 'url' | 'title' | 'state' | 'isDraft' | 'checkCounts' | 'askedAt'>
 
 /**
  * A pull request of a thread, as its sidebar row and side card show it (`Thread.pullRequests`): one it was linked to, or
- * one that came from what it pushed. Kept in the thread's own metadata, so the list never asks the host. `title`,
- * `state` and `checkCounts` are as the host last said; no `checkCounts` means it has no checks.
+ * one that came from what it pushed. Kept in the thread's own metadata, so the list never asks the host. The rest is as
+ * the host last said, all of it at once: with a `state`, no `checkCounts` means it has no checks.
  */
 export interface ThreadPullRequestSummary {
   number: number
@@ -499,6 +501,8 @@ export interface ThreadPullRequestSummary {
   state?: GitPullRequestInfo['state']
   isDraft?: true
   checkCounts?: GitPullRequestInfo['checkCounts']
+  /** When the host was asked and first said this. */
+  askedAt?: number
 }
 
 /** The most pull requests a thread keeps in its list; past it the oldest leaves. */
@@ -508,13 +512,14 @@ const SUMMARY_TITLE_CHARS = 120
 const sameUrl = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 /** What the host said about a pull request, as a summary's fields. */
-export function pullRequestSummaryFields(info: Partial<PullRequestStanding>): Pick<ThreadPullRequestSummary, 'title' | 'state' | 'isDraft' | 'checkCounts'> {
-  const title = info.title?.replace(/\s+/g, ' ').trim()
+export function pullRequestSummaryFields(info: PullRequestStanding): Omit<ThreadPullRequestSummary, 'number' | 'url' | 'nameWithOwner'> {
+  const title = info.title.replace(/\s+/g, ' ').trim()
   return {
     ...(title ? { title: [...title].length > SUMMARY_TITLE_CHARS ? `${[...title].slice(0, SUMMARY_TITLE_CHARS - 1).join('')}…` : title } : {}),
-    ...(info.state ? { state: info.state } : {}),
+    state: info.state,
     ...(info.isDraft ? { isDraft: true as const } : {}),
-    ...(info.checkCounts?.total ? { checkCounts: info.checkCounts } : {})
+    ...(info.checkCounts.total ? { checkCounts: info.checkCounts } : {}),
+    ...(info.askedAt ? { askedAt: info.askedAt } : {})
   }
 }
 
@@ -524,17 +529,19 @@ export function summaryOfLink(link: Pick<ThreadPullRequestLink, 'number' | 'url'
 }
 
 /**
- * The list with `entry` in it: an entry of the same pull request (by URL) takes what `entry` knows and keeps the rest, in
- * its place; a new one goes last, and the oldest leaves past `MAX_THREAD_PULL_REQUESTS`.
+ * The list with `entry` in it: what the host said in `entry` takes the place of all it said before of the same pull
+ * request (by URL); a new one goes last, and the oldest leaves past `MAX_THREAD_PULL_REQUESTS`. The list itself when it
+ * says nothing new.
  */
-export function withThreadPullRequest(list: readonly ThreadPullRequestSummary[], entry: ThreadPullRequestSummary): ThreadPullRequestSummary[] {
+export function withThreadPullRequest(list: ThreadPullRequestSummary[], entry: ThreadPullRequestSummary): ThreadPullRequestSummary[] {
   const at = list.findIndex((known) => sameUrl(known.url, entry.url))
   if (at < 0) return [...list, entry].slice(-MAX_THREAD_PULL_REQUESTS)
-  const merged = { ...list[at], ...entry }
-  if (entry.state && !entry.isDraft) delete merged.isDraft
-  if (entry.state && !entry.checkCounts) delete merged.checkCounts
+  const known = list[at]
+  if (!entry.state) return list
+  const said = { ...summaryOfLink(known), ...(known.title ? { title: known.title } : {}), ...entry }
+  if (JSON.stringify({ ...said, askedAt: known.askedAt }) === JSON.stringify(known)) return list
   const next = list.slice()
-  next[at] = merged
+  next[at] = said
   return next
 }
 
@@ -549,13 +556,10 @@ export function threadPullRequestsOf(thread: { pullRequest?: ThreadPullRequestLi
   return [...list, summaryOfLink(link)]
 }
 
-/**
- * A pull request as read here before, with the state and checks the thread's list has now: the service keeps those right,
- * and hears of every read. One the thread does not list stays as read.
- */
-export function asListed<T extends GitPullRequestInfo>(pullRequest: T, listed: readonly ThreadPullRequestSummary[]): T {
+/** A pull request as read when the host was asked at `askedAt`, with the state and checks the thread's list has, when it heard those later. */
+export function asListed<T extends GitPullRequestInfo>(pullRequest: T, listed: readonly ThreadPullRequestSummary[], askedAt = pullRequest.askedAt): T {
   const entry = listed.find((known) => sameUrl(known.url, pullRequest.url))
-  if (!entry?.state) return pullRequest
+  if (!entry?.state || (entry.askedAt ?? 0) <= (askedAt ?? 0)) return pullRequest
   const checkCounts = entry.checkCounts ?? { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 }
   return { ...pullRequest, state: entry.state, isDraft: entry.isDraft === true, checkCounts, checks: checkStateOf(checkCounts) }
 }

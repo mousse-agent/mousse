@@ -2477,7 +2477,7 @@ export class MmsProfileServices {
       pushes: threadPushes,
       threadOf: async (folder) => {
         const owner = (await this.worktreeList.atPath(folder))?.owner
-        return owner?.kind === 'thread' && owner.profileId === this.profileId ? owner.threadId : undefined
+        return (owner?.kind === 'thread' || owner?.kind === 'subagent') && owner.profileId === this.profileId ? owner.threadId : undefined
       },
       onRunEnd: (listener) => this.onRunEnd(listener),
       file: join(homeDir, 'thread-pushes.json')

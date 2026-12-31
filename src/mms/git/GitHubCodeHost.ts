@@ -818,8 +818,8 @@ class ReadCache<T> {
   private readonly values = new Map<string, { at: number; from: number; ttlMs: number; result: { value: T } | { error: unknown } }>()
   private readonly flights = new Map<string, { promise: Promise<T>; from: number }>()
 
-  /** `onAnswer` gets each value the host answered with, once, and when the read that gave it started. */
-  constructor(private readonly ttlMs: number, private readonly clock: () => number, private readonly onAnswer?: (value: T, askedAt: number) => void) {}
+  /** `heard` gets each value the host answered with, once, with when the read that gave it started; the value it returns is the answer. */
+  constructor(private readonly ttlMs: number, private readonly clock: () => number, private readonly heard: (value: T, askedAt: number) => T = (value) => value) {}
 
   /**
    * `cacheable` decides whether a value is kept; `shortLived` keeps one only briefly (a failure
@@ -855,8 +855,8 @@ class ReadCache<T> {
     // A read that was invalidated, or overtaken by a later one, while it ran describes the state before it.
     const current = () => this.flights.get(key)?.promise === started
     const started: Promise<T> = load().then(
-      (value) => {
-        this.onAnswer?.(value, from)
+      (answer) => {
+        const value = this.heard(answer, from)
         if (current()) {
           this.flights.delete(key)
           if (!options.cacheable || options.cacheable(value)) {
@@ -914,7 +914,7 @@ export class GitHubCodeHost implements CodeHost {
   private readonly tabLists: ReadCache<RepositoryListRead>
   private readonly viewers: ReadCache<string>
   private readonly linkSubjects: ReadCache<LinkSubject | null>
-  private readonly pullRequestListeners = new Set<(standings: readonly PullRequestStanding[], askedAt: number) => void>()
+  private readonly pullRequestListeners = new Set<(standings: readonly PullRequestStanding[]) => void>()
 
   constructor(
     private readonly runExecutable: ExecutableRunner = gitHubRunner,
@@ -922,37 +922,46 @@ export class GitHubCodeHost implements CodeHost {
   ) {
     this.identities = new ReadCache(IDENTITY_TTL_MS, clock)
     this.lookups = new ReadCache(LOOKUP_TTL_MS, clock, (lookup, askedAt) => {
-      if (lookup.state === 'found') this.tell([lookup.pullRequest, ...(lookup.others ?? [])], askedAt)
+      if (lookup.state !== 'found') return lookup
+      const [pullRequest, ...others] = this.heard([lookup.pullRequest, ...(lookup.others ?? [])], askedAt)
+      return { ...lookup, pullRequest, ...(lookup.others ? { others } : {}) }
     })
-    this.details = new ReadCache(LOOKUP_TTL_MS, clock, (detail, askedAt) => this.tell([detail], askedAt))
+    this.details = new ReadCache(LOOKUP_TTL_MS, clock, (detail, askedAt) => this.heard([detail], askedAt)[0])
     this.issues = new ReadCache(LOOKUP_TTL_MS, clock)
     this.choices = new ReadCache(LOOKUP_TTL_MS, clock)
     this.fileLists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.commitPages = new ReadCache(LOOKUP_TTL_MS, clock)
     this.lists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.tabLists = new ReadCache(LOOKUP_TTL_MS, clock, (list, askedAt) => {
-      this.tell(Object.values(list.parts).flatMap(({ rows }) => rows.filter((row) => row.kind === 'pull')), askedAt)
+      this.heard(Object.values(list.parts).flatMap(({ rows }) => rows.filter((row) => row.kind === 'pull')), askedAt)
+      return list
     })
     this.viewers = new ReadCache(IDENTITY_TTL_MS, clock)
     this.linkSubjects = new ReadCache(LOOKUP_TTL_MS, clock)
   }
 
-  onPullRequests(listener: (standings: readonly PullRequestStanding[], askedAt: number) => void): () => void {
+  onPullRequests(listener: (standings: readonly PullRequestStanding[]) => void): () => void {
     this.pullRequestListeners.add(listener)
     return () => { this.pullRequestListeners.delete(listener) }
   }
 
-  private tell(standings: readonly PullRequestStanding[], askedAt: number): void {
-    if (standings.length) for (const listener of this.pullRequestListeners) listener(standings, askedAt)
+  private tell(standings: readonly PullRequestStanding[]): void {
+    if (standings.length) for (const listener of this.pullRequestListeners) listener(standings)
   }
 
-  async followPullRequests(host: string, pushes: readonly PushedBranch[], urls: readonly string[]): Promise<FoundPullRequest[][]> {
+  /** Tells what the host answered, and gives it back with when it was asked. */
+  private heard<T extends PullRequestStanding>(answers: readonly T[], askedAt: number): T[] {
+    const pullRequests = answers.map((answer) => ({ ...answer, askedAt }))
+    this.tell(pullRequests)
+    return pullRequests
+  }
+
+  async followPullRequests(host: string, pushes: readonly PushedBranch[], urls: readonly string[]): Promise<Array<FoundPullRequest[] | null>> {
     const probe = await this.probeGh()
     if (!probe.ok) throw new PullRequestReadError(probe.message, probe.reason)
-    const askedAt = this.clock()
     try {
-      const { found, standings } = await followGitHubPullRequests(this.runExecutable, host, pushes, urls)
-      this.tell(standings, askedAt)
+      const { found, standings } = await followGitHubPullRequests(this.runExecutable, host, pushes, urls, this.clock())
+      this.tell(standings)
       return found
     } catch (error) {
       rethrowGitPolicyError(error)
@@ -1531,8 +1540,8 @@ export class GitHubCodeHost implements CodeHost {
     const readBack = await this.runExecutable('gh', ['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS], { cwd })
       .then((result) => parsePullRequestJson(result.stdout))
       .catch(() => null)
-    if (readBack) this.tell([readBack], askedAt)
-    return readBack ?? {
+    if (readBack) return this.heard([readBack], askedAt)[0]
+    return {
       number,
       title,
       url,
@@ -1592,8 +1601,7 @@ export class GitHubCodeHost implements CodeHost {
     const { stdout } = await this.runExecutable('gh', ['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS], { cwd })
     const pullRequest = parsePullRequestJson(stdout)
     if (!pullRequest) throw new Error('GitHub CLI returned an unexpected pull request response.')
-    this.tell([pullRequest], askedAt)
-    return pullRequest
+    return this.heard([pullRequest], askedAt)[0]
   }
 
   async listBaseBranches(cwd: string): Promise<PullRequestBaseBranches> {

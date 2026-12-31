@@ -5,7 +5,7 @@
  *
  * Inputs: the link's repository (the folder's, in another case too, or another one), what the folder's repository has
  * under that number (nothing, or an open pull request ready to merge), and where the thread is (here, another computer).
- * The state and checks shown are those of the thread's list, which the service keeps right, also over an older read.
+ * The state and checks shown are the newer of what the card read and what the thread's list, which the service keeps right, heard.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -164,21 +164,26 @@ it('the card follows the thread\'s list: running checks over an older read, then
     const entry = { number: 303, url: `https://github.com/${FOLDER_REPO}/pull/303`, nameWithOwner: FOLDER_REPO, ...standing }
     useAppStore.setState((state) => ({ threads: state.threads.map((thread) => ({ ...thread, pullRequests: [entry] })) }))
   })
-  inFolder = pull(FOLDER_REPO, 'App change')
+  inFolder = { ...pull(FOLDER_REPO, 'App change'), askedAt: 1_000 }
   branch = 'feature'
   await show(linkTo(FOLDER_REPO))
   expect(card().querySelector('.side-card-git-pr-checks')?.getAttribute('data-checks')).toBe('passing')
+  // Heard before that read: a list that was not written since.
+  await listed({ state: 'closed', askedAt: 999 })
+  await settle()
+  expect(card().querySelector('.side-card-git-pr-checks')?.getAttribute('data-checks')).toBe('passing')
+  expect(card().querySelector('.side-card-git-pr-merge')).not.toBeNull()
   const detail = vi.spyOn(window.mousse.pullRequests, 'detail')
-  await listed({ state: 'open', checkCounts: { passed: 5, failed: 0, pending: 3, waiting: 0, total: 8 } })
+  await listed({ state: 'open', checkCounts: { passed: 5, failed: 0, pending: 3, waiting: 0, total: 8 }, askedAt: 1_001 })
   expect(card().querySelector('.side-card-git-pr-checks')?.textContent).toBe('5 of 8')
   await settle()
   expect(detail).toHaveBeenCalledTimes(1)
   // One more check done is the list's to say; nothing else about it changed.
-  await listed({ state: 'open', checkCounts: { passed: 6, failed: 0, pending: 2, waiting: 0, total: 8 } })
+  await listed({ state: 'open', checkCounts: { passed: 6, failed: 0, pending: 2, waiting: 0, total: 8 }, askedAt: 1_002 })
   await settle()
   expect(card().querySelector('.side-card-git-pr-checks')?.textContent).toBe('6 of 8')
   expect(detail).toHaveBeenCalledTimes(1)
-  await listed({ state: 'merged' })
+  await listed({ state: 'merged', askedAt: 1_003 })
   expect(card().querySelector('.side-card-git-pr-meta')?.textContent).toMatch(/^#303Merged/)
   expect(card().querySelector('.side-card-git-pr-merge')).toBeNull()
   await settle()

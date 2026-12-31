@@ -15,7 +15,6 @@ import {
 import { basename, dirname, join, resolve } from 'path'
 import { cacheSignature } from './FileSignature'
 import { EventEmitter } from 'events'
-import { isDeepStrictEqual } from 'node:util'
 import { v4 as uuidv4, v5 as uuidv5, validate as uuidValidate, version as uuidVersion } from 'uuid'
 import type {
   Agent,
@@ -361,19 +360,21 @@ const SEARCH_INDEX_RECONCILE_MS = 60 * 60 * 1000
 
 /** The addresses of unlinked pull requests a thread keeps; past it the oldest leaves. */
 const MAX_UNLINKED_PULL_REQUESTS = 50
+/** The pull requests of any repository whose standing is kept in memory; past it the one heard of longest ago leaves. */
+const MAX_PULL_REQUEST_STANDINGS = 1_000
 
 /**
  * The thread's pull request list after its link is written: a new link joins it (or updates its entry), an unlink takes
  * the unlinked pull request out and remembers it, so what the thread pushed does not list it again. A thread linked
  * before the list was kept starts it from its old link.
  */
-function linkedPullRequests(base: Thread, link: ThreadPullRequestLink | undefined, info: Partial<PullRequestStanding> | undefined): Pick<Thread, 'pullRequests' | 'unlinkedPullRequests'> {
+function linkedPullRequests(base: Thread, link: ThreadPullRequestLink | undefined, standing: PullRequestStanding | undefined): Pick<Thread, 'pullRequests' | 'unlinkedPullRequests'> {
   const list = threadPullRequestsOf(base)
   const address = (link ?? base.pullRequest)?.url.toLowerCase()
   const unlinked = (base.unlinkedPullRequests ?? []).filter((url) => url !== address)
   if (!link && address) unlinked.push(address)
   const kept = link
-    ? withThreadPullRequest(list, { ...summaryOfLink(link), ...pullRequestSummaryFields(info ?? {}) })
+    ? withThreadPullRequest(list, { ...summaryOfLink(link), ...(standing ? pullRequestSummaryFields(standing) : {}) })
     : list.filter((entry) => entry.url.toLowerCase() !== address)
   return {
     pullRequests: kept.length ? kept : undefined,
@@ -485,8 +486,8 @@ export class ThreadDataStore extends EventEmitter {
   private readonly loadedDirs = new Map<string, string>()
   private threadsInUse?: (threadId: string) => boolean
   private threadDataClock?: () => number
-  /** When the host was asked for what the lists keep of each pull request, by address (`notePullRequestStates`). */
-  private readonly pullRequestsAskedAt = new Map<string, number>()
+  /** The newest the host said of a pull request, by address: of one on no list too, which a thread may list later. */
+  private readonly pullRequestStandings = new Map<string, PullRequestStanding>()
 
   private threadDb(): ThreadDbStore {
     if (!this.threadDbStore) {
@@ -1751,7 +1752,7 @@ export class ThreadDataStore extends EventEmitter {
   updateThreadMeta(
     id: string,
     partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled' | 'firstSendPending'>>,
-    opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: Partial<PullRequestStanding> } = {}
+    opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: PullRequestStanding } = {}
   ): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -1760,6 +1761,7 @@ export class ThreadDataStore extends EventEmitter {
     if (partial.name !== undefined && partial.name !== thread.name) this.nameGuard?.(thread, partial.name)
 
     const now = new Date().toISOString()
+    const linked = partial.pullRequest && this.newestStanding(partial.pullRequest.url, opts.pullRequestInfo)
     const updated = this.writeThreadMeta(thread, (base) => {
       // A conditional change (`ifRevision`) is compared with the thread as it is written from: on disk under the list
       // lock when this store's list is not trusted, so a change another process made is never written over.
@@ -1769,7 +1771,7 @@ export class ThreadDataStore extends EventEmitter {
         ...partial,
         ...(partial.startedFrom ? { startedFrom: this.withComputer(partial.startedFrom) } : {}),
         ...(partial.sentFrom ? { sentFrom: this.withComputer(partial.sentFrom) } : {}),
-        ...('pullRequest' in partial ? linkedPullRequests(base, partial.pullRequest, opts.pullRequestInfo) : {}),
+        ...('pullRequest' in partial ? linkedPullRequests(base, partial.pullRequest, linked) : {}),
         // Every write of the model or the permission mode, by any route, moves the revision on (`ifRevision`).
         ...('modelOverride' in partial || 'permissionMode' in partial ? { settingsRevision: (base.settingsRevision ?? 0) + 1 } : {}),
         updatedAt: opts.touch === false ? base.updatedAt : now
@@ -1863,56 +1865,58 @@ export class ThreadDataStore extends EventEmitter {
     return true
   }
 
+  /** The newer of what is kept of the pull request and `heard`, which is kept from here on. */
+  private newestStanding(address: string, heard?: PullRequestStanding): PullRequestStanding | undefined {
+    const url = address.toLowerCase()
+    const kept = this.pullRequestStandings.get(url)
+    if (!heard || (kept && (kept.askedAt ?? 0) > (heard.askedAt ?? 0))) return kept
+    this.pullRequestStandings.delete(url)
+    this.pullRequestStandings.set(url, { url: heard.url, title: heard.title, state: heard.state, isDraft: heard.isDraft, checkCounts: heard.checkCounts, askedAt: heard.askedAt })
+    if (this.pullRequestStandings.size > MAX_PULL_REQUEST_STANDINGS) this.pullRequestStandings.delete(this.pullRequestStandings.keys().next().value!)
+    return heard
+  }
+
   /**
-   * What the host said about pull requests, kept on every thread whose list holds one of them (matched by URL). `askedAt`
-   * is when it was asked: an answer to an earlier question than the one kept is older, and changes nothing. Threads whose
-   * entries already say so are not written.
+   * What the host said about pull requests, kept on every thread whose list holds one of them (matched by URL); an older
+   * answer than the one kept changes nothing. Threads whose entries already say so are not written.
    */
-  notePullRequestStates(standings: readonly PullRequestStanding[], askedAt: number): void {
-    const news = new Map(standings
-      .map((standing) => [standing.url.toLowerCase(), standing] as const)
-      .filter(([url]) => url && askedAt >= (this.pullRequestsAskedAt.get(url) ?? 0)))
+  notePullRequestStates(standings: readonly PullRequestStanding[]): void {
+    const news = new Map(standings.filter(({ url }) => url).map((standing) => [standing.url.toLowerCase(), this.newestStanding(standing.url, standing)!]))
     if (!news.size) return
     const written: string[] = []
     for (const thread of this.listAllThreads()) {
-      const listed = threadPullRequestsOf(thread).flatMap((entry) => {
-        const url = entry.url.toLowerCase()
-        const standing = news.get(url)
-        if (!standing) return []
-        this.pullRequestsAskedAt.set(url, askedAt)
-        return [{ ...summaryOfLink(entry), ...pullRequestSummaryFields(standing) }]
+      const said = threadPullRequestsOf(thread).flatMap((entry) => {
+        const standing = news.get(entry.url.toLowerCase())
+        return standing ? [{ ...summaryOfLink(entry), ...pullRequestSummaryFields(standing) }] : []
       })
-      if (listed.length && this.writePullRequests(thread, listed)) written.push(thread.id)
+      try {
+        if (said.length && this.writePullRequests(thread, said)) written.push(thread.id)
+      } catch {
+        // A thread that cannot be written now keeps its older state until the next read.
+      }
     }
     if (written.length) this.emit('list-changed', written.length === 1 ? { id: written[0] } : {})
   }
 
-  /**
-   * Lists pull requests that came from what the thread pushed, except those the person unlinked; what the host said of one
-   * already listed is `notePullRequestStates`' to keep. The thread's main link stays.
-   */
-  addPullRequests(id: string, found: ReadonlyArray<PullRequestStanding & Pick<ThreadPullRequestSummary, 'number' | 'nameWithOwner'>>, askedAt: number): void {
+  /** Lists pull requests that came from what the thread pushed, except those the person unlinked. The thread's main link stays. Throws when it cannot be written. */
+  addPullRequests(id: string, found: ReadonlyArray<PullRequestStanding & Pick<ThreadPullRequestSummary, 'number' | 'nameWithOwner'>>): void {
     const thread = this.getThread(id)
     if (!thread) return
-    const known = new Set([...thread.unlinkedPullRequests ?? [], ...threadPullRequestsOf(thread).map(({ url }) => url.toLowerCase())])
-    const news = found.filter(({ url }) => !known.has(url.toLowerCase()))
-    if (!news.length || !this.writePullRequests(thread, news.map((pullRequest) => ({ ...summaryOfLink(pullRequest), ...pullRequestSummaryFields(pullRequest) })))) return
-    for (const { url } of news) this.pullRequestsAskedAt.set(url.toLowerCase(), Math.max(askedAt, this.pullRequestsAskedAt.get(url.toLowerCase()) ?? 0))
-    this.emit('list-changed', { id })
+    const entries = found
+      .filter(({ url }) => !thread.unlinkedPullRequests?.includes(url.toLowerCase()))
+      .map((pullRequest) => ({ ...summaryOfLink(pullRequest), ...pullRequestSummaryFields(this.newestStanding(pullRequest.url, pullRequest)!) }))
+    if (this.writePullRequests(thread, entries)) this.emit('list-changed', { id })
   }
 
-  /** Writes `entries` into the thread's list; false when it already says so, or cannot be written now (the next read tries again). */
+  /** Writes `entries` into the thread's list; false when it already says so. */
   private writePullRequests(thread: Thread, entries: readonly ThreadPullRequestSummary[]): boolean {
-    const listed = (base: Thread) => entries.reduce(withThreadPullRequest, threadPullRequestsOf(base))
-    if (isDeepStrictEqual(listed(thread), threadPullRequestsOf(thread))) return false
-    try {
-      const updated = this.writeThreadMeta(thread, (base) => ({ ...base, pullRequests: listed(base) }))
-      if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
-      this.patchListCache(updated)
-      return true
-    } catch {
-      return false
-    }
+    const listed = (before: ThreadPullRequestSummary[]) => entries.reduce(withThreadPullRequest, before)
+    const before = threadPullRequestsOf(thread)
+    if (listed(before) === before) return false
+    const updated = this.writeThreadMeta(thread, (base) => ({ ...base, pullRequests: listed(threadPullRequestsOf(base)) }))
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    return true
   }
 
   /**
