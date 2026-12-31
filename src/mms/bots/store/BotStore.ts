@@ -2808,8 +2808,10 @@ export class BotStore {
     const tells = ({ fired, dueAt }: BotReminderRow) =>
       // By the run it saw end. One that names none (the thread was archived, or an older build fired it) counts by its time.
       fired?.kind === 'thread' && (fired.runId ? runIds.includes(fired.runId) : dueAt >= since) ? { told: fired.status, ...(fired.settled ? { settled: true as const } : {}) } : undefined
-    return wakes.filter((wake) => wake.status === 'delivered').map(tells).find(Boolean)
-      ?? (wakes.some((wake) => wake.status === 'waiting' && (!wake.fired || tells(wake))) ? 'waits' : undefined)
+    const told = wakes.filter((wake) => wake.status === 'delivered').flatMap((wake) => tells(wake) ?? [])
+    // One that said the thread was done told all there is; one that told of the run alone leaves the end to a wake that still waits.
+    return told.find((wake) => wake.settled)
+      ?? (wakes.some((wake) => wake.status === 'waiting' && (!wake.fired || tells(wake))) ? 'waits' : told[0])
   }
 
   /** The wakes that told the bot, since `since`, that thread `threadId` was done, each by the last run it named, when it named one. */

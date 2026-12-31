@@ -853,6 +853,34 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.store.job(jobId)?.state).toBe('done')
   })
 
+  it.each([
+    ['fires', 0],
+    ['is cancelled', 1]
+  ] as const)('a wake told of the reply and another waits for the thread to be done: the end is that one\'s, told once when it %s', async (then, count) => {
+    const { w, threadId, owner, notices, followed, jobId } = await onTheMac()
+    const [work] = followed()
+    const at = () => new Date(w.f.clock.now).toISOString()
+    const set = (id: string, event: { runId: string } | { on: 'settled' }) => w.f.store.insertReminder({ id, botId: w.botId, dueAt: new Date(w.f.clock.now + 3_600_000).toISOString(), text: 'Look.', work: null, replyTo: null, createdAt: at(), wake: true, event: { kind: 'thread', threadId, ...event }, starter: 'local' })
+    const fires = (id: string, settled: boolean) => w.f.store.run("UPDATE bot_reminders SET fired_json = ?, due_at = ?, status = 'delivered' WHERE id = ?", JSON.stringify({ kind: 'thread', threadId, status: 'completed', runId: work!.runId, ...(settled ? { settled } : {}) }), at(), id)
+    set('rem_turn', { runId: work!.runId })
+    set('rem_done', { on: 'settled' })
+    fires('rem_turn', false)
+    w.f.bots.resultRead(w.botId, owner.id, { runId: work!.runId, goesOn: true })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'It is on its way.' })
+    // The follower sees the end first.
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    expect(notices()).toEqual([])
+    expect(w.f.store.job(jobId)?.state).toBe('running')
+    if (then === 'fires') fires('rem_done', true)
+    else w.f.store.run("UPDATE bot_reminders SET status = 'cancelled' WHERE id = 'rem_done'")
+    await w.f.bots.maintain()
+    for (const open of followed()) w.f.bots.remoteWorkEnded(open, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    expect(notices()).toHaveLength(count)
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
   it('a computer that goes back to an older Mousse leaves in doubt whether its subagents still work', async () => {
     const { w, owner, notices, followed } = await onTheMac()
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
