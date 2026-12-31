@@ -967,6 +967,11 @@ export class GroupResponders {
     this.tell()
     // Numbers from before the server was restored say nothing of those after it.
     if (run.since) run.since.head = page.reset ? page.head : (run.since.head ?? page.head)
+    if (!page.mentions.length) {
+      // Kept without a question too: the number that an earlier Mousse kept can't tell that the server was restored.
+      if (page.place !== from) this.commit(run, { cursor: page.place })
+      return false
+    }
     let passed = false
     for (const mention of page.mentions) {
       const answered = await this.answer(run, mention)

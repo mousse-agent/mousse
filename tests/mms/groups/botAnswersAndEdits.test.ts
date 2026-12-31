@@ -296,6 +296,20 @@ it('goes on with what is asked after the server was restored from a backup, and 
   expect(store().load('acc1')[0]!.cursor).toBe(group.placeOf(4))
 })
 
+it('keeps a place for the number of an earlier Mousse at once, before anybody asks', async () => {
+  group.mention(bot, ANN, 'One')
+  await settled()
+  running[0]!.stop()
+  store().save({ ...store().load('acc1')[0]!, cursor: '1' })
+  await restart()
+  expect(store().load('acc1')[0]!.cursor).toBe(group.placeOf(1))
+  // The next question gets the number that the bot had come to.
+  group.restore(0)
+  group.mention(bot, ANN, 'Two')
+  await settled()
+  expect(asked.map(({ text }) => text.split('\n').at(-1))).toEqual(['One', 'Two'])
+})
+
 describe('what a personal bot does outside the Group', () => {
   let questions: GroupQuestion[]
   let personal: string
