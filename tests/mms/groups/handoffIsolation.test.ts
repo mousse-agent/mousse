@@ -134,11 +134,16 @@ let model: { name: string; given: string; writing: boolean }[]
 const ledger = () => new HandoffStore(join(home, 'handoffs'), 'p1', () => vault).load('acc', GROUP)
 const tasks = async () => (await targets.list(GROWTH.botId, { groupId: GROUP })).items
 
+/** What the CEO answers to a result, where that is not the end. */
+let next: string | undefined
+/** The owner's schedule, while it runs. */
+let runs: boolean
 /** The CEO is careless: it says all it read, also in the work it gives. */
 function reply(name: string, prompt: string, writing: boolean): string {
   if (writing) return 'Plan the spring campaign'
   if (name === 'Growth') return 'The campaign is planned'
-  if (prompt.includes('Handoff result')) return 'Growth is done'
+  if (name === 'Design') return 'The poster is drawn'
+  if (prompt.includes('Handoff result')) return prompt.includes('From the bot Design') ? 'All is done' : next ?? 'Growth is done'
   const secret = [MARKER, PRIVATE].filter((one) => prompt.includes(one)).join(' and ') || 'nothing'
   return `I know ${secret}.\n[HAND OFF <@${GROWTH.botId}>]\nUse ${secret}\n[END HAND OFF]`
 }
@@ -159,6 +164,10 @@ async function start() {
   handoffs = new ChannelHandoffs({
     creator: (groupId, botId) => creators.check(groupId, botId),
     bots: () => responders.here(),
+    schedules: () => ({
+      asking: ({ text }) => (text.endsWith('(Scheduled message)') ? (runs ? { id: 'daily', revision: '1' } : 'unknown') : undefined),
+      stands: () => runs
+    }),
     on: true, groups: service, root: join(home, 'handoffs'), profileId: 'p1', owner, codec,
     permit: async () => ({ decision: { do: 'go' }, version: 1, still: () => true }),
     mayRead: ({ groupId, botId, channelId }) => reads.mayRead(groupId, botId, channelId),
@@ -213,12 +222,23 @@ const ask = async (text = 'Have Growth plan the spring campaign') => {
   await settled()
 }
 /** All that #growth, its bot, its tasks, the ledger and the isolated run ever got. */
-const reached = async () => JSON.stringify([group.in(GROWTH.channelId), await tasks(), ledger(), model.filter((one) => one.writing || one.name === 'Growth')])
+const reached = async () => {
+  // Looking must work while the Group is made to fail for the bots.
+  const { before } = group
+  group.before = () => undefined
+  try {
+    return JSON.stringify([group.in(GROWTH.channelId), await tasks(), ledger(), model.filter((one) => one.writing || one.name === 'Growth')])
+  } finally {
+    group.before = before
+  }
+}
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'handoff-isolation-'))
   group = new FakeGroup()
   model = []
+  next = undefined
+  runs = true
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   group.write(DESIGN.channelId, `The new look is ${MARKER}`)
   group.write(GROWTH.channelId, 'Last spring we sent mails')
@@ -374,6 +394,21 @@ it.each<[string, () => void]>([
   await settled()
   await refused('no longer its owner’s say')
   expect(await tasks()).toEqual([])
+})
+
+it.each([true, false])('goes from a check-in over a result to a second bot with no word of the owner in between (schedule still runs: %s)', async (still) => {
+  madeByCeo()
+  next = `Growth is ready.\n[HAND OFF <@${DESIGN.botId}>]\nDraw the poster\n[END HAND OFF]`
+  // The schedule is paused while Growth works.
+  group.before = (op, input) => { if (!still && op === 'groups.bots.reply' && input.botId === GROWTH.botId) runs = false }
+  await ask('Get the campaign going\n\n(Scheduled message)')
+  await settled()
+  await handoffs.kick(GROUP)
+  await settled()
+  expect(group.in(GROWTH.channelId).join()).toContain('The campaign is planned')
+  const poster = group.in(DESIGN.channelId).filter((text) => text.includes('Draw the poster'))
+  expect(poster).toHaveLength(still ? 1 : 0)
+  if (still) expect(group.in(CEO.channelId).join()).toContain('All is done')
 })
 
 it('ends that say with its owner’s word: the strict rules hold again at once, also after a restart', async () => {

@@ -337,6 +337,26 @@ describe('managing it', () => {
   })
 })
 
+it('says which running schedule asked something, and stands by it until it is edited, paused or gone', async () => {
+  const { id } = await schedules.save(change())
+  const at = { groupId: GROUP, channelId: HELP, botId: BOT, text: `@Release helper ${WORDS}\n\n(Scheduled message)` }
+  const by = schedules.asking(at)
+  expect(by).toMatchObject({ id })
+  if (!by || by === 'unknown') throw new Error('no schedule')
+  expect(schedules.stands(GROUP, by)).toBe(true)
+  expect(schedules.asking({ ...at, text: WORDS })).toBeUndefined()
+  for (const other of [{ ...at, channelId: GENERAL }, { ...at, botId: ANN }, { ...at, text: `@Release helper And more\n\n(Scheduled message)` }]) expect(schedules.asking(other)).toBe('unknown')
+  await schedules.pause({ ...place, account: ACCOUNT, id, paused: true })
+  expect([schedules.stands(GROUP, by), schedules.asking(at)]).toEqual([false, 'unknown'])
+  await schedules.pause({ ...place, account: ACCOUNT, id, paused: false })
+  expect(schedules.stands(GROUP, by)).toBe(true)
+  const { revision } = await only()
+  await schedules.save(change({ change: { id, revision }, text: 'Something else?' }))
+  expect(schedules.stands(GROUP, by)).toBe(false)
+  account = undefined
+  expect(() => schedules.stands(GROUP, by)).toThrow()
+})
+
 it('only a live local window manages schedules, with exact times', async () => {
   const domains = new DomainHandlerRegistry()
   const service = { list: vi.fn(), save: vi.fn(async () => ({ id: 'x' })), pause: vi.fn(), remove: vi.fn() }

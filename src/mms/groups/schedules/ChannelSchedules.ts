@@ -90,7 +90,10 @@ function timeOf({ expr, timeZone }: JobSchedule): ScheduleTime | undefined {
 }
 
 /** The message as the channel gets it. It says that nobody typed it just now. */
-export const scheduledMessage = (botName: string, text: string) => `@${botName} ${text}\n\n(Scheduled message)`
+const SCHEDULED = '\n\n(Scheduled message)'
+export const scheduledMessage = (botName: string, text: string) => `@${botName} ${text}${SCHEDULED}`
+/** Which schedule asked something, and the version of it that did. */
+export type AskedBy = { id: string; revision: string }
 
 /**
  * The schedules of Group channels, kept as jobs of the one scheduler (`ScheduledJobService.channels`).
@@ -117,6 +120,24 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const schedules = this.listed(account, place).flatMap(({ kept, ...shown }): ChannelSchedule[] =>
       kept.rollup ? [] : [{ ...shown, botId: kept.botId, text: kept.text }])
     return { account, schedules }
+  }
+
+  /**
+   * The schedule of this owner that asked that bot these words there. Undefined: they do not look like a schedule's.
+   * `unknown`: they do, and no running one has them now.
+   */
+  asking({ groupId, channelId, botId, text }: { groupId: string; channelId: string; botId: string; text: string }): AskedBy | 'unknown' | undefined {
+    if (!text.endsWith(SCHEDULED)) return undefined
+    const job = this.jobsOf(this.mine(), groupId).find((one) => {
+      const kept = one.enabled ? this.open(one.channel) : undefined
+      return kept?.channelId === channelId && kept.botId === botId && text.startsWith('@') && text.endsWith(` ${kept.text}${SCHEDULED}`)
+    })
+    return job ? { id: job.id, revision: revisionOf(job) } : 'unknown'
+  }
+
+  /** Whether that schedule still runs and nobody changed it. Asks nobody. */
+  stands(groupId: string, { id, revision }: AskedBy): boolean {
+    return this.jobsOf(this.mine(), groupId).some((job) => job.id === id && job.enabled && revisionOf(job) === revision)
   }
 
   /** The schedules that post a rollup, which `list` leaves out. */
