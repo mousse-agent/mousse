@@ -11,8 +11,9 @@ import type { GroupView } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Checkbox } from '../ui/Tick'
 import { AudienceLine, useChannelAudience } from './GroupAudience'
+import { useAnswers } from './ChosenAnswer'
 import { GroupChatComposer, GroupTranscript, ownWords, showMessageIn, useEarlierMessages, type GroupDisplayMessage } from './GroupConversation'
-import { senderName } from './GroupFaces'
+import { nameOrYou } from './GroupFaces'
 import { useComposerFiles } from './GroupMessageFiles'
 import { onPanelEscape } from './groupPanel'
 import { useGroupReactions } from './GroupReactions'
@@ -69,10 +70,19 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
   }, [])
   // Opened again it is the same panel, and the person wants to write in it.
   useEffect(focusBox, [at, focusBox])
-  // Opened from a reply that stands in the channel too: that one is shown, where it is loaded.
+  // Opened for one of them, such as the chosen answer: that one is shown, once the ones after it are read.
   const ready = !!messages
   useEffect(() => {
-    if (ready && log && reply && log.querySelector(`[data-message-id="${CSS.escape(reply)}"]`)) showMessageIn(log, reply)
+    if (!ready || !log || !reply) return
+    let here = true
+    const row = () => log.querySelector(`[data-message-id="${CSS.escape(reply)}"]`)
+    const read = () => !here || !!chat.history.store.getState().channels.get(id)?.copy.messages.has(reply)
+    void (row() ? Promise.resolve() : chat.history.earlier.upTo(view, parentId, read)).then(() => requestAnimationFrame(() => here && row() && showMessageIn(log, reply)))
+    return () => {
+      here = false
+    }
+    // Another state of the channel is not another wish to see it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, log, reply, at])
 
   const reactions = useGroupReactions(chat, view)
@@ -113,6 +123,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
   }, [chat, parentId])
   const files = useComposerFiles(box, view)
   const changes = useMessageChanges(chat, view, copy, parentId)
+  const answers = useAnswers(chat, view, copy)
   const lastPrompt = () => void changes.editLast(sending?.filter((m) => own.shows(m.input)))
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const count = Math.max(parent?.replies?.count ?? 0, messages?.filter((m) => !m.removed).length ?? 0) + waiting
@@ -161,6 +172,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
           about={about}
           reactions={reactions}
           changes={changes.rows}
+          answers={answers}
           earlier={earlier}
           files={chat.files}
           onLeave={focusBox}
@@ -210,7 +222,7 @@ function ParentStrip({ log, parent, view }: { log: HTMLElement | null; parent?: 
   }
   return (
     <button type="button" className="group-parent-strip" title="Go to the message" onClick={show}>
-      <strong>{senderName(parent, view.group)}</strong>
+      <strong>{nameOrYou(parent, view.group)}</strong>
       <span dir="auto">{groupLine(ownWords(parent))}</span>
     </button>
   )

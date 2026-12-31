@@ -511,8 +511,7 @@ const unsentInputs: Record<GroupUnsentMethod, Rule> = {
 }
 
 const changeRequest = (more: Fields = {}, optional: Fields = {}): Rule => (v) =>
-  exact({ kind: (k) => k === 'edit', input: messageInputs['groups.messages.edit'], ...more }, optional)(v) ||
-  exact({ kind: (k) => k === 'remove', input: messageInputs['groups.messages.remove'], ...more }, optional)(v)
+  (['edit', 'remove', 'answer'] as const).some((kind) => exact({ kind: (k) => k === kind, input: messageInputs[`groups.messages.${kind}`], ...more }, optional)(v))
 const keptChange = changeRequest({ order: written, state: (s) => s === 'waiting' || s === 'refused' }, { why: (w) => typeof w === 'string', message })
 /** A change as it is kept (`MessageChanges`). */
 export const validChange = (value: unknown): value is GroupChange => keptChange(value)

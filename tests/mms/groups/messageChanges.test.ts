@@ -8,7 +8,7 @@ import type { GroupChangeResult, GroupMessage } from '../../../src/shared/groupM
 import { osVault } from './sealedFolder'
 import { wireMessage } from '../../fixtures/groups/messages'
 
-// What decides whether an edit or a removal arrives, once, and whether the person's words stay:
+// What decides whether an edit, a removal or a chosen answer arrives, once, and whether the person's words stay:
 // - when the connection drops or Mousse stops: before the server has it, after it has it but before its answer
 // - what else waits for that message: nothing, an edit no try was made of, one that may have arrived, a removal
 // - what the server says: saved, somebody was faster, the message is gone, a refusal, nothing
@@ -25,6 +25,8 @@ const codeOf = (run: () => unknown) => {
 }
 const at = (n: number, messageId = M) => ({ groupId: G, channelId: GENERAL, messageId, opId: hex(0x100 + n), createdAt: 1_790_000_000_000 + n })
 const edit = (n: number, text: string, seen = '0'): GroupChangeCalls['groups.changes.make'][0] => ({ kind: 'edit', owner: MINA, input: { ...at(n), seen, text, mentions: [] } })
+/** Mina asked `M`, and chooses the reply with this number. */
+const choice = (n: number, reply: number | null, seen = '0'): GroupChangeCalls['groups.changes.make'][0] => ({ kind: 'answer', owner: MINA, input: { ...at(n), seen, answer: reply && { messageId: hex(reply), version: '0' } || null } })
 const removal = (n: number, hold?: true): GroupChangeCalls['groups.changes.make'][0] => ({ kind: 'remove', owner: MINA, input: at(n), ...(hold ? { hold } : {}) })
 
 /** The Group's server with one message, which keeps its first receipts and refuses to overwrite words nobody saw. */
@@ -43,6 +45,10 @@ function group() {
     remove() {
       server.message = { ...server.message!, text: '', removed: { by: ME, at: 1 } }
     },
+    choose(reply: string | null) {
+      const version = 'a' + (Number(server.message!.answer?.version.slice(1) || '0') + 1)
+      server.message = { ...server.message!, answer: reply === null ? { version, state: 'none' } : { version, state: 'chosen', by: ME, at: 1, message: wireMessage({ sequence: '2', messageId: reply, memberId: ME, text: 'I do' }) } }
+    },
     async take({ kind, input }: GroupChangeRequest, still: () => boolean): Promise<GroupChangeResult> {
       if (!still()) throw Object.assign(new Error(), { code: 'withdrawn' })
       server.asked.push(input)
@@ -54,6 +60,10 @@ function group() {
           if (server.message.removed) return { state: 'gone', messageId: M, reason: 'removed' }
           if (input.seen !== server.message.version) return { state: 'changed', message: server.message }
           server.write(input.text)
+        } else if (kind === 'answer') {
+          if (server.message.removed) return { state: 'gone', messageId: M, reason: 'removed' }
+          if (input.seen !== (server.message.answer?.version ?? '0')) return { state: 'changed', message: server.message }
+          server.choose(input.answer && input.answer.messageId)
         } else if (!server.message.removed) server.remove()
         receipts.add(input.opId)
         return { state: 'saved', message: server.message }
@@ -335,4 +345,46 @@ it('takes the same change twice, and never another one under its ID', async () =
   expect(codeOf(() => run.make(edit(1, 'Meet at two')))).toBe('id_conflict')
   await settled()
   expect(server.asked).toHaveLength(1)
+})
+
+it('sends only the last choice made while nothing gets through, and one after a choice that may have arrived names that one', async () => {
+  server.way = 'unavailable'
+  const run = start()
+  run.make(choice(1, 2))
+  await settled()
+  // An edit of the question waits as well. Neither takes the place of the other.
+  run.make(edit(2, 'Who has the keys?'))
+  run.make(choice(3, 3, 'any'))
+  run.make(choice(4, null, 'any'))
+  expect(waiting(run).map((one) => one.input.opId)).toEqual([hex(0x101), hex(0x102), hex(0x104)])
+  server.way = 'good'
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(server.asked.slice(-3)).toEqual([choice(1, 2).input, edit(2, 'Who has the keys?').input, { ...choice(4, null).input, seen: 'a1' }])
+  expect(server.message).toMatchObject({ text: 'Who has the keys?', answer: { version: 'a2', state: 'none' } })
+  expect(waiting(run)).toEqual([])
+})
+
+it('says when another device chose first, unless it chose the same', async () => {
+  const run = start()
+  server.choose(hex(3))
+  run.make(choice(1, 2))
+  await settled()
+  expect(waiting(run)).toEqual([expect.objectContaining({ kind: 'answer', state: 'refused', why: 'changed', message: expect.objectContaining({ answer: expect.objectContaining({ version: 'a1' }) }) })])
+  // The next choice takes its place.
+  run.make(choice(2, 2, 'a1'))
+  await settled()
+  expect(waiting(run)).toEqual([])
+  run.make(choice(3, 2, 'a1'))
+  await settled()
+  expect(waiting(run)).toEqual([])
+  expect(server.message!.answer!.version).toBe('a2')
+})
+
+it('lets go of a choice when its question is removed', async () => {
+  server.way = 'unavailable'
+  const run = start()
+  run.make(choice(1, 2))
+  await settled()
+  run.make(removal(2))
+  expect(waiting(run)).toEqual([expect.objectContaining({ kind: 'remove' })])
 })

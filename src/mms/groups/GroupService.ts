@@ -1972,15 +1972,13 @@ export class GroupService {
     }
   }
 
-  /** The messages written here that no server confirmed yet, and the edits and removals that wait for their answer. */
+  /** The messages written here that no server confirmed yet, and the changes of messages that wait for the server. */
   unsent?: UnsentMessages
   changes?: MessageChanges
 
   /** Asks the server for a change that is kept here. */
   change(change: GroupChangeRequest, still: () => boolean): Promise<GroupChangeResult> {
-    return change.kind === 'edit'
-      ? this.call('groups.messages.edit', change.input, undefined, true, { still })
-      : this.call('groups.messages.remove', change.input, undefined, true, { still })
+    return this.call(`groups.messages.${change.kind}`, change.input, undefined, true, { still })
   }
 
   /**

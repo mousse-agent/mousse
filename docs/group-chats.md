@@ -222,6 +222,25 @@ message. The Group's server decides (`groups.messages.edit`, `groups.messages.re
 - An edit that is refused, or whose message was deleted meanwhile, comes back the same way, or over the channel's box
   with **Write it again**. Its words stay with MMS until they are saved again or let go of.
 
+### The answer to a question
+
+When you asked something, each reply to it has **Use this answer** over its top right corner. So has a bot's answer that
+stands among the channel's messages. What you choose shows under your question with its own words and files, whose it is
+and who chose it, and the reply says "Chosen by you". Only the person who asked can choose. No bot, vote or emoji does.
+The Group's server decides (`groups.messages.answer`).
+
+- Press the answer to go to the reply. Replies before it that are not loaded yet are read first. A long answer shows its
+  first lines and **Show more**, and up to six of its files.
+- Choose another reply to put it in its place. **More**, then **Take the answer back** leaves the question without one.
+- When the reply is edited, the question says "Answer changed" and shows none of its words until you choose again. When
+  it is deleted, the question says "The answer was removed".
+- A choice names the version of the reply you had in front of you. When its writer was faster, nothing is chosen: the
+  reply shows its new words, "Changed before you chose it" and the button.
+- It shows at once and is kept until the server answers, like an edit (`messageChanges.ts`). A choice made while another
+  one waits takes its place.
+- The person who wrote the chosen reply gets a notification (`src/main/notifications/groupAlerts.ts`), unless they are
+  looking at the channel or muted it. Nothing becomes unread, and nobody else is told.
+
 ## Group settings
 
 In Chats, use **…** next to a Group for invitations, channels, people, bots and settings. Select the Group name

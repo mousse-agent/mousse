@@ -78,7 +78,7 @@ it('sits above the message box of a Group', async () => {
     },
     files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
     reactions: { store: createStore(() => ({ picks: new Map() })), react: vi.fn() },
-    changes: { store: createStore(() => ({ waiting: new Map(), editing: new Map(), removed: new Map() })), fill: vi.fn() },
+    changes: { store: createStore(() => ({ waiting: new Map(), editing: new Map(), removed: new Map(), missed: new Map() })), fill: vi.fn(), left: vi.fn() },
     outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }
   expect(await toastBottom(createElement(GroupConversation, { chat: chat as never, view: view as never }))).toBeGreaterThan(COMPOSER_HEIGHT)

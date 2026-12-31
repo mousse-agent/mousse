@@ -18,6 +18,7 @@ import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing, type TimelineRow } from '../../stores/groupOutbox'
 import { pageHidden, type ShownChannel } from '../../stores/groupHistory'
 import type { NotKept, ProfileChat } from '../../stores/profileGroups'
+import type { SeenAnswer } from '../../stores/groupChanges'
 import { GROUPS_BUSY, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, DayLine, ReplyButton, SendingIcon, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
@@ -47,6 +48,7 @@ import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './Grou
 import { senderName } from './GroupFaces'
 import { keepTabStop, onRowKeys } from './groupRowKeys'
 import { NewLine } from './RepliesLine'
+import { AnswerMark, answerWords, ChosenAnswer, shownAnswers, useAnswers, useAnswersLeft, UseThisAnswer, type RowAnswers } from './ChosenAnswer'
 import { EditedMark, RemovedRow, RowMenu, useMessageChanges, type RowChanges } from './MessageChanges'
 import { NewReplies } from './NewReplies'
 import { useNewLine, type NewFrom } from './useNewLine'
@@ -66,7 +68,7 @@ export type GroupBotRunMeta = {
 }
 
 /** A message as a transcript shows it, of a channel or of a private conversation, which says less of its messages. */
-export type GroupDisplayMessage = PrivateMessage & Partial<Omit<GroupMessage, keyof PrivateMessage>> & { botRun?: GroupBotRunMeta; waits?: true }
+export type GroupDisplayMessage = PrivateMessage & Partial<Omit<GroupMessage, keyof PrivateMessage>> & { botRun?: GroupBotRunMeta; waits?: true; answer?: SeenAnswer }
 /** The messages of a transcript, up to `head`, with the people and bots that wrote them. */
 export type TranscriptHistory = Pick<GroupInfo, 'members' | 'bots'> & { head: string; floor?: string; messages: readonly GroupDisplayMessage[] }
 /** A channel's own messages. Undefined while only replies in it were read. */
@@ -224,6 +226,7 @@ function GroupMessageRow({
   branches,
   reactions,
   changes,
+  answers,
   drafts,
   files,
   onSize,
@@ -254,6 +257,8 @@ function GroupMessageRow({
   reactions?: RowReactions
   /** Absent where nothing can be changed or taken back: in a private conversation. */
   changes?: RowChanges
+  /** Absent where nobody chooses an answer: in a private conversation. */
+  answers?: RowAnswers
   /** The files of a message this window wrote, until it is read back. */
   drafts?: readonly GroupDraftFile[]
   files?: GroupFiles
@@ -291,6 +296,7 @@ function GroupMessageRow({
   const sending = message.waits || (isOwn && outgoing?.state === 'queued')
   const mayEdit = !outgoing && changes?.may(message).edit
   const editor = changes?.editor(message)
+  const focusRow = () => row.current?.focus({ preventScroll: true })
   // Beside the name, or in the margin where there is none.
   const time = at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />
 
@@ -301,7 +307,7 @@ function GroupMessageRow({
       data-message-id={message.messageId}
       data-row={rowKey}
       tabIndex={-1}
-      aria-label={[isOwn ? 'You' : sender, said, groupLine(ownWords(message, drafts)), message.edited && 'edited'].filter(Boolean).join(', ')}
+      aria-label={[isOwn ? 'You' : sender, said, groupLine(ownWords(message, drafts)), message.edited && 'edited', answerWords(message, group)].filter(Boolean).join(', ')}
       onKeyDown={(event) => {
         if (!mayEdit || event.target !== event.currentTarget || event.key.toLowerCase() !== 'e' || event.ctrlKey || event.metaKey || event.altKey) return
         event.preventDefault()
@@ -350,6 +356,8 @@ function GroupMessageRow({
         {!!reacted?.length && (
           <GroupReactionBadges reactions={reacted} me={group.myMemberId} picked={picked} nameOf={(memberId) => senderName({ memberId }, group)} onReact={react} />
         )}
+        {answers && <AnswerMark message={message} answers={answers} group={group} focusRow={focusRow} />}
+        {answers && <ChosenAnswer message={message} group={group} files={files} at={{ groupId, channelId }} actions={answers.actions} onSize={onSize} />}
         {branches && <div className="group-branches-off">{branches}</div>}
         {outgoing?.state === 'failed' && (
           <NotSentLine
@@ -363,6 +371,7 @@ function GroupMessageRow({
         {under}
       </div>
       {!editor && <div className="group-row-tools">
+        {answers && !outgoing && <UseThisAnswer message={message} answers={answers} focusRow={focusRow} />}
         {reacted && <BotReactionBar current={mine} onPick={(emoji) => react(emoji, !mine.includes(emoji))} onPicked={() => content.current?.focus({ preventScroll: true })} />}
         {text && !isOwn && <ReadAloudButton speechKey={speechKey} markdown={text} />}
         {text && <CopyButton text={text} />}
@@ -378,7 +387,7 @@ function GroupMessageRow({
             <ArrowUpRight size={14} />
           </button>
         )}
-        {changes && !outgoing && <RowMenu message={message} changes={changes} row={() => row.current} />}
+        {changes && !outgoing && <RowMenu message={message} changes={changes} answers={answers} row={() => row.current} />}
       </div>}
     </article>
   )
@@ -806,6 +815,7 @@ export function GroupTranscript({
   replies,
   reactions,
   changes,
+  answers,
   earlier,
   files,
   lead,
@@ -832,6 +842,7 @@ export function GroupTranscript({
   replies?: UnderMessage
   reactions?: RowReactions
   changes?: RowChanges
+  answers?: RowAnswers
   /** Asked for as the reader scrolls up near the first message. */
   earlier?: EarlierMessages
   files?: GroupFiles
@@ -966,7 +977,7 @@ export function GroupTranscript({
     if (log.current && !jumping.has(log.current)) settle(log.current)
   }
   // So do reactions, and what goes under a message: at the end they would be out of sight.
-  useLayoutEffect(onSize, [reactions, changes, replies, under, about])
+  useLayoutEffect(onSize, [reactions, changes, answers, replies, under, about])
   // And with less room beside them the words take more lines.
   const sized = useRef(onSize)
   sized.current = onSize
@@ -1047,6 +1058,7 @@ export function GroupTranscript({
                 branches={replies?.(message)}
                 reactions={reactions}
                 changes={changes}
+                answers={answers}
                 drafts={drafts}
                 files={files}
                 onSize={onSize}
@@ -1114,6 +1126,7 @@ export function GroupChannelPreview({
   const id = chat.channelKey(group, channel.channelId)
   const shown = useStore(chat.history.store, (s) => s.channels.get(id))
   const history = useMemo(() => shown && transcriptOf(shown), [shown])
+  const answers = useMemo(() => shownAnswers(shown?.copy.messages), [shown])
   const draft = useStore(chat.store, (s) => draftText(s.drafts.get(id) ?? ''))
   useEffect(() => {
     void chat.history.restore(group, channel.channelId)
@@ -1129,6 +1142,7 @@ export function GroupChannelPreview({
         chatKey={id}
         channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
         history={history}
+        answers={answers}
         busy
       />
       <div className="chat-input-area group-input-area">
@@ -1276,6 +1290,8 @@ export function GroupConversation({
   const own = useUnderMessages(view, undefined, history?.messages, ask, chat)
   const replies = useReplyBranches(chat, view, shown?.copy, own.replies)
   const changes = useMessageChanges(chat, view, shown?.copy)
+  const answers = useAnswers(chat, view, shown?.copy)
+  useAnswersLeft(chat, view)
   const privacy = useNewPrivate(chat, view)
   useKeptDrafts(chat, view)
   const askPrivately = useMemo(() => ask && ((messageId: string) => ask(messageId, { memberIds: [], botIds: [] })), [ask])
@@ -1300,6 +1316,7 @@ export function GroupConversation({
         replies={replies.under}
         reactions={reactions}
         changes={changes.rows}
+        answers={answers}
         earlier={earlier}
         files={chat.files}
         onLeave={focusBox}
