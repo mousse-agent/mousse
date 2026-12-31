@@ -41,6 +41,8 @@ export type ExtensionMcpServerConfig = McpServerConfig & {
   /** Hosts from the manifest's `network:<host>` permissions. */
   allowedConnectHosts: string[]
   extensionGeneration: number
+  /** Capability-only server: hidden from agent tool discovery and never started by ordinary tool listing. */
+  privateOnly?: boolean
 }
 
 /** What MMS trusts when it launches an extension server: read from the active installed record, never from a config. */

@@ -59,9 +59,9 @@ export const WATCHER_TAIL_CHARS = 1_500
 export type BotWakeFired =
   /**
    * `archived`: the thread was archived (a wake on `archived` or `settled`); `status` is then `archived`. `settled`: it is
-   * done (a wake on `settled`), `status` its last run's.
+   * done (a wake on `settled`), `status` its last run's. `runId`: that run, when it is known.
    */
-  | { kind: 'thread'; threadId: string; status: string; title?: string; archived?: true; settled?: true }
+  | { kind: 'thread'; threadId: string; status: string; title?: string; archived?: true; settled?: true; runId?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'merged'; title?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'checks'; passed: number; failed: number; failedNames: string[]; waiting?: number; waitingNames?: string[]; headSha?: string; title?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'review'; reviewState: 'approved' | 'changes_requested' | 'commented'; reviewer: string; edited?: boolean; comment?: boolean; title?: string }

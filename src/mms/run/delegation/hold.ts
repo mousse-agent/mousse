@@ -163,9 +163,9 @@ function deliveryStoppedByUser(store: RunStore, row: InboxRecord): boolean {
   return Boolean(run && TERMINAL_RUN_STATUSES.has(run.status) && stoppedByPerson(run.outcome))
 }
 
-function actionableInbox(store: RunStore, threadId: string): boolean {
+function actionableInbox(store: RunStore, threadId: string): InboxRecord[] {
   const inbox = new Inbox(store)
-  return [...inbox.listByStatus(threadId, 'pending'), ...inbox.listByStatus(threadId, 'delivered')].some((row) =>
+  return [...inbox.listByStatus(threadId, 'pending'), ...inbox.listByStatus(threadId, 'delivered')].filter((row) =>
     isActionableRow(store, row)
   )
 }
@@ -194,7 +194,7 @@ export function childBusyInputs(store: RunStore, threadId: string, options: { co
     // a person started from it (`delegation/directFork.ts`): that review never holds it.
     store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND status = 'running' AND NOT ${BOT_WORK_ROW_SQL} AND NOT ${DIRECT_FORK_ROW_SQL} LIMIT 1`).get(threadId)
   )
-  const unconsumedInbox = actionableInbox(store, threadId)
+  const unconsumedInbox = actionableInbox(store, threadId).length > 0
   const inFlightEffects = hasInFlightDeliveryEffect(store, threadId)
   const unreadSteers = !all && (runningOutboundDelegation || unconsumedInbox || inFlightEffects) ? false : store.hasUnreadSteers(threadId)
   const threadBackgroundWork =
@@ -213,6 +213,12 @@ export function childBusyInputs(store: RunStore, threadId: string, options: { co
 export function nextTurnComes(store: RunStore, threadId: string): boolean {
   const inputs = childBusyInputs(store, threadId)
   return inputs.runningOutboundDelegation || inputs.unconsumedInbox
+}
+
+/** What `nextTurnComes` counts, by whose it is: the runs whose subagents still work for the thread, and the rows that wait for its next turn. */
+export function nextTurnWaits(store: RunStore, threadId: string): { parentRunIds: string[]; inboxIds: string[] } {
+  const rows = store.db.statement(`SELECT DISTINCT parent_run_id FROM delegations WHERE parent_thread_id = ? AND status = 'running' AND NOT ${BOT_WORK_ROW_SQL} AND NOT ${DIRECT_FORK_ROW_SQL}`).all(threadId)
+  return { parentRunIds: rows.map((row) => String(row.parent_run_id)), inboxIds: actionableInbox(store, threadId).map((row) => row.inboxId) }
 }
 
 /** The causes `inputs` hold, in `SubagentHoldReason` order. A live run is not one: its status says so. */

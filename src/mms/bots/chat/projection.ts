@@ -27,7 +27,7 @@ import { normalizeBotLook } from '../../../shared/bots/personal/look'
 import { workModelDetail } from '../../../shared/bots/personal/chips'
 import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
-import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
+import { isEmptied, outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
 import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { webImageAddress } from '../../../shared/replyImages'
@@ -324,6 +324,8 @@ export class BotChatProjection {
     classify?(message: BotChatMessage, input: Pick<PostInput, 'scheduleLine'>): 'now' | 'soon' | 'later' | null
     /** The owner's message a chat turn's reply answers as it stands now (`BotEngine.answeredOwnerMessageOf`). */
     answers?(activationId: string): string | undefined
+    /** Whether and where the chat offers Retry (`BotSummary.retry`). */
+    retry?(botId: string): { messageId?: string } | undefined
     /** A bot's schedules, from the shared store (`BotEngine.listSchedules`), for About → Runs. */
     schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string; when?: BotScheduleWhen; say?: string; createdBy?: 'owner' | 'bot' }>
     /**
@@ -749,7 +751,7 @@ export class BotChatProjection {
       ...(expiredRun?.trigger.kind === 'schedule' ? { expiredActionSchedule: expiredRun.trigger.scheduleId } : {}),
       ...(row.author === 'bot' && this.ownAccord(row.activationId) ? { aside: true as const } : {}),
       ...(row.waiting && carried.some((one) => one.status === 'open') ? { waiting: true as const } : {}),
-      ...(row.activationId && row.id.startsWith(`bm_${row.activationId}${CUT_WORDS_MARK}`) ? { cut: true as const } : {}),
+      ...(row.text && row.activationId && row.id.startsWith(`bm_${row.activationId}${CUT_WORDS_MARK}`) ? { cut: true as const } : {}),
       ...(row.streamedAs ? { streamedAs: row.streamedAs } : {}),
       seq: row.seq,
       id: row.id,
@@ -842,7 +844,7 @@ export class BotChatProjection {
   /** What a reply shows of the message it answers: who wrote it and its first line. A message that is gone shows as such. */
   private quoteOf(messageId: string): BotChatQuote {
     const quoted = this.store.message(messageId)
-    if (!quoted) return { id: messageId, author: 'owner', text: '', gone: true }
+    if (!quoted || isEmptied(quoted)) return { id: messageId, author: 'owner', text: '', gone: true }
     // Its applets by name first, then its words, or with none its files' names.
     const files = filesOf(quoted)
     const line = oneLine(wordsOf(quoted) || quoted.error?.text || plainCards(quoted.cards) || files.map((file) => file.name).join(', '), 160)
@@ -1083,6 +1085,7 @@ export class BotChatProjection {
     const offline = state === 'working' && running.length > 0 && running.every((row) => row.offline)
     const last = this.store.lastMessage(definition.id)
     const ended = this.store.lastEndedActivation(definition.id)
+    const retry = this.options.retry?.(definition.id)
     const replied = last?.author === 'bot' && last.text ? last : this.store.lastBotReply(definition.id)
     const lastReply = replied?.text ? replyPreviewText(hide(replied.text)) : undefined
     const pausedLine = !paused ? undefined : pausedHere
@@ -1136,6 +1139,7 @@ export class BotChatProjection {
       ...(last ? { last: { text: oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || ''), 200), at: last.at, author: last.author } } : {}),
       ...(lastReply ? { lastReply } : {}),
       ...(ended ? { lastOutcome: ended.status === 'done' ? 'ok' as const : ended.status === 'failed' ? 'failed' as const : 'stopped' as const } : {}),
+      ...(retry ? { retry } : {}),
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),
       createdAt: registry?.createdAt ?? new Date(now).toISOString(),
       ...(registry?.homeThreadId ? { homeThreadId: registry.homeThreadId } : {}),

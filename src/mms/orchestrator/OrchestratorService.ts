@@ -164,7 +164,7 @@ import { defaultIntegrationActor } from '../../shared/integrations/actor'
 import { DevGuiTools } from '../devgui/DevGuiTools'
 import { appletPreviewService } from '../applets/preview/AppletPreviewService'
 import { QuickActionTools, type CreatedQuickAction, type QuickActionPlace } from './QuickActionTools'
-import { WebTools } from './WebTools'
+import { WebTools, type WebSearchExtensionRoute } from './WebTools'
 import { stableStringify } from '../run/json'
 import { toolArgsDigest } from '../run/tools/argsDigest'
 import { closeStaleActivity, cutOffActivityOf, cutOffReplyOf, formatRestartNote, isOpenActivityRow, RESTART_INTERRUPTED_TEXT, RESTART_UNSENT_TEXT } from '../run/restartNote'
@@ -3844,6 +3844,13 @@ export class OrchestratorService extends EventEmitter {
     return this.session.tasks
   }
 
+  private readonly webTools: WebTools
+
+  /** Wires the extension search router (off by default until provider selection ships). */
+  setExtensionSearchRoute(route: WebSearchExtensionRoute | undefined): void {
+    this.webTools.setExtensionSearchRoute(route)
+  }
+
   constructor(
     private readonly runEngine: RunEngine,
     agents: AgentRegistry,
@@ -3862,6 +3869,7 @@ export class OrchestratorService extends EventEmitter {
   ) {
     super()
     this.questions = runtime?.questions ?? new UserQuestionService()
+    this.webTools = new WebTools(this.providerAuth.credentials)
     // Until `setHarness` binds the profile's gateway: the pi loop only, over a per-process scratch
     // home (nothing is written there unless a caller changes instance state).
     const unboundHome = join(tmpdir(), `mousse-unbound-harness-${process.pid}`)
@@ -6574,7 +6582,7 @@ export class OrchestratorService extends EventEmitter {
       monitors: () => this.monitors ?? undefined,
       threadWakes: () => this.threadWakes ?? undefined,
       pullRequestWatch: () => this.pullRequestWatch ?? undefined,
-      web: new WebTools(this.providerAuth.credentials),
+      web: this.webTools,
       devGui: new DevGuiTools(),
       appletPreview: () => appletPreviewService(),
       webPictures: () => this.webPictures?.(),

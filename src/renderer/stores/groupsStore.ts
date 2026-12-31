@@ -714,8 +714,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   let carried: GroupSummary | undefined
   let listing: number | undefined
   // A read that failed is owed: it is done again when something says that it may work now, and by itself after growing
-  // pauses when its failure passes with time. `worded`: a word asked for the next try.
-  let owedRead: { target: Target; list: boolean; refused: boolean; owner: number; nav: number; worded?: true } | null = null
+  // pauses when its failure passes with time. `worded`: a word asked for the next try. `beside`: only the list, as the
+  // open Group was read.
+  let owedRead: { target: Target | null; list: boolean; refused: boolean; beside: boolean; owner: number; nav: number; worded?: true } | null = null
   // Paces the tries of the read that is owed, until one works or something else is read.
   let retrying: ReadRetry | undefined
   type Word = 'answer' | 'list' | 'back'
@@ -747,11 +748,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     retrying = undefined
     failedBefore = false
   }
-  function owe(target: Target, list: boolean, error: unknown, refused = false) {
+  function owe(target: Target | null, list: boolean, error: unknown, refused = false, beside = false) {
     clearRetry()
     // Another request that worked says nothing about access.
     const word = refused && heard === 'answer' ? undefined : heard
-    owedRead = { target, list, refused, owner: session, nav: navigation, ...(word ? { worded: true } : {}) }
+    owedRead = { target, list, refused, beside, owner: session, nav: navigation, ...(word ? { worded: true } : {}) }
     if (typeof document !== 'undefined') {
       visibilityListener = () => void get().resumeOwed('back')
       document.addEventListener('visibilitychange', visibilityListener)
@@ -765,8 +766,20 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     if (!owed || pageHidden() || !api?.online()) return
     clearRetry()
     if (owed.owner !== session || owed.nav !== navigation) return
+    if (owed.beside) return void listBeside()
     if (owed.worded) failedBefore = true
     void load(owed.target, owed.list, true, true, !!get().view)
+  }
+  /** A list that could not be read in full stays owed, whichever Group is opened or left meanwhile. */
+  function oweList() {
+    const { listError, target, view } = get()
+    if (listError) owe(target, true, { code: 'unavailable' }, false, !!view)
+  }
+  /** Reads the list alone: a failure says nothing about the open Group. */
+  async function listBeside() {
+    const owner = session
+    await get().relist()
+    if (owner === session && !owedRead) oweList()
   }
   // Remember only opaque navigation IDs, never rosters or messages.
   const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
@@ -822,6 +835,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       view: null,
       error
     })
+    if (!target) oweList()
   }
 
   // Plus can make invitations available after connection. Keep the same adapter through later lists.
@@ -882,6 +896,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     }
     return kept
   }
+  /** The list was read in full: what was said about it goes. */
+  const listRead = () => ({
+    listError: null,
+    ...([PARTIAL_GROUPS, REFRESH_FAILED].includes(get().error ?? '') ? { error: null } : {})
+  })
   // Receipt verification collects a private snapshot. Only regular refreshes
   // own the listing marker used to coordinate pending settings writes.
   let partialList = false
@@ -982,7 +1001,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         channelRetrying: !!kept && passes(error),
         ...(listFailed ? { listError: REFRESH_FAILED, error: REFRESH_FAILED } : { error: failure.message })
       })
-      if (kept && failure.retryable) owe(kept, true, error, refused)
+      if ((kept || listFailed) && failure.retryable) owe(kept, true, error, refused)
     }
     const shownFor = (at: Target) => {
       const { view } = get()
@@ -1032,11 +1051,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           invitations: get().invitations ?? invitationsFor(port),
           invitationOps: retainedInvitations(groups),
           issuedInvites: retainedIssuedInvites(groups),
-          ...(partialList
-            ? { listError: PARTIAL_GROUPS, error: PARTIAL_GROUPS }
-            : [PARTIAL_GROUPS, REFRESH_FAILED].includes(get().error ?? '')
-              ? { listError: null, error: null }
-              : { listError: null })
+          ...(partialList ? { listError: PARTIAL_GROUPS, error: PARTIAL_GROUPS } : listRead())
         })
       } catch (error) {
         if (token !== read) return
@@ -1052,7 +1067,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         return
       }
     }
-    if (!target || !current()) return
+    if (!target || !current()) return get().listError ? oweList() : resetRetry()
     if (unanswered) return failedRead(unanswered.error, false)
     const { groupId, channelId } = target
     const group = groups.find((g) => g.groupId === groupId)
@@ -1130,6 +1145,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
             ? { error: null }
             : {})
       })
+      oweList()
     } catch (error) {
       if (!current()) return
       const code = codeOf(error)
@@ -1583,15 +1599,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const next = once([...kept, ...rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))])
       const changed = next.length !== groups.length || next.some((g, i) => g !== groups[i])
       const offered = invitations ?? invitationsFor(port)
-      if (changed || offered !== invitations)
-        set({ groups: changed ? next : groups, invitations: offered })
+      if (changed || offered !== invitations || get().listError)
+        set({ groups: changed ? next : groups, invitations: offered, ...listRead() })
       // The one that is open is listed under its own row again: it opens there, with what was being written.
       const opened = openedAs(target, groups)
       const own = opened && ownRows(next)(opened)
       if (own) {
         get().chat?.reconcile(next.filter((g) => listed.has(g.groupId)))
-        // The read that was still owed, and would have cleared this, ends here.
-        set({ listError: null })
         void get().open(own.groupId)
       }
       // Rows that this list lacks may stay on screen. What waits to be sent goes by the list alone.
@@ -1782,6 +1796,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         error: null,
         busy: false
       })
+      oweList()
     },
     connectDevices(devices, status) {
       deviceStatus = status

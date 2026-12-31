@@ -325,7 +325,7 @@ export function forgetFailedRemoteFiles(botId: string): void {
 
 /**
  * The copies of `botId`'s files this window knows, asked for again as its chat is read again: each is then the most
- * recently shown on this computer, and one let go since is read again, so Save, Show in folder and Retry find it.
+ * recently shown on this computer, and one let go since is read again, so Save and Show in folder find it.
  */
 export function recheckRemoteCopies(botId: string, read: RemoteFileRead): void {
   const prefix = `${botId}\n`
@@ -348,12 +348,6 @@ export function holdRemotePreview(botId: string, ref: string, url: string): void
     if (was && was !== url) URL.revokeObjectURL(was)
     previews.set(key, url)
   }
-}
-
-/** The files to send again (Retry), each as its copy here; a file of another computer's bot is read for it first. */
-export async function filesToSend(botId: string, files: ReadonlyArray<{ name: string; path: string; remote?: string }>, read: RemoteFileRead): Promise<BotChatAttachment[]> {
-  // Asked for again: the copy known here may have been let go since.
-  return Promise.all(files.map(async (file) => ({ name: file.name, path: file.remote ? await copyOf(botId, file.remote, read, true) : file.path })))
 }
 
 /** Forgets what this window kept for a bot of another computer that left its list: its copies, pictures and failures. */

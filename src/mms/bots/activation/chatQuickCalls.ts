@@ -26,6 +26,8 @@ export interface ChatQuickCallsOptions {
   turnMs?: number
   /** Monotonic milliseconds. */
   now?: () => number
+  /** Wall-clock epoch milliseconds for computing `deadlineAt` (default `Date.now`). */
+  wallNow?: () => number
   /** Whether an MCP tool is known to only read (`BotQuickCalls.mcpReadOnly`). */
   mcpReadOnly(tool: BotMcpTool): boolean
 }
@@ -48,11 +50,13 @@ export class ChatQuickCalls implements BotQuickCalls {
   private readonly callMs: number
   private readonly turnMs: number
   private readonly now: () => number
+  private readonly wallNow: () => number
 
   constructor(private readonly options: ChatQuickCallsOptions) {
     this.callMs = options.callMs ?? BOT_CHAT_CALL_MS
     this.turnMs = options.turnMs ?? BOT_CHAT_TOOL_MS
     this.now = options.now ?? (() => performance.now())
+    this.wallNow = options.wallNow ?? Date.now
   }
 
   mcpReadOnly(tool: BotMcpTool): boolean {
@@ -75,7 +79,7 @@ export class ChatQuickCalls implements BotQuickCalls {
     }
   }
 
-  async run<T extends { text: string; isError?: boolean }>(input: { tool: string; readOnly: boolean; stillReadOnly?(): boolean; signal: AbortSignal; call(signal: AbortSignal): Promise<T> }): Promise<T | { text: string; isError: true; callState?: 'uncertain' }> {
+  async run<T extends { text: string; isError?: boolean }>(input: { tool: string; readOnly: boolean; stillReadOnly?(): boolean; signal: AbortSignal; call(signal: AbortSignal, deadlineAt?: number): Promise<T> }): Promise<T | { text: string; isError: true; callState?: 'uncertain' }> {
     const left = this.turnMs - this.busyMs()
     if (this.spent || left <= 0) {
       return {
@@ -84,6 +88,7 @@ export class ChatQuickCalls implements BotQuickCalls {
       }
     }
     const ms = Math.min(this.callMs, left)
+    const deadlineAt = this.wallNow() + ms
     const own = new AbortController()
     const stillReadOnly = input.stillReadOnly ?? (() => true)
     if (input.readOnly) this.reading.set(own, stillReadOnly)
@@ -91,7 +96,7 @@ export class ChatQuickCalls implements BotQuickCalls {
     timer.unref?.()
     if (this.running++ === 0) this.busySince = this.now()
     try {
-      const call = input.call(AbortSignal.any([input.signal, own.signal]))
+      const call = input.call(AbortSignal.any([input.signal, own.signal]), deadlineAt)
       // What comes after the cut is dropped, a failure too.
       call.catch(() => undefined)
       const cut = new Promise<unknown>((resolve) => {

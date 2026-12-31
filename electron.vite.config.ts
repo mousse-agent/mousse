@@ -48,7 +48,7 @@ function pdfjsCmapsPlugin() {
 function sandboxedPreloadPlugin(names: string[]) {
   return {
     name: 'sandboxed-preload-cjs',
-    generateBundle(_options: unknown, bundle: Record<string, { type: string; name?: string; isEntry?: boolean; imports?: string[]; code?: string; fileName: string }>) {
+    generateBundle(this: { emitFile: (file: { type: 'asset'; fileName: string; source: string }) => void }, _options: unknown, bundle: Record<string, { type: string; name?: string; isEntry?: boolean; imports?: string[]; code?: string; fileName: string }>) {
       for (const [fileName, chunk] of Object.entries(bundle)) {
         if (chunk.type !== 'chunk' || !chunk.isEntry || !chunk.name || !names.includes(chunk.name)) continue
         const shared = (chunk.imports ?? []).filter((id) => id !== 'electron')
@@ -58,10 +58,8 @@ function sandboxedPreloadPlugin(names: string[]) {
           `const {${names.replace(/\s+as\s+/g, ': ')}} = require("electron");`)
         code = code.replace(/^export\s*\{\s*\};?\s*$/m, '')
         if (/^\s*(import|export)\b/m.test(code)) throw new Error(`${chunk.name} preload kept an ES import or export`)
-        chunk.code = code
         delete bundle[fileName]
-        chunk.fileName = `${chunk.name}.cjs`
-        bundle[chunk.fileName] = chunk
+        this.emitFile({ type: 'asset', fileName: `${chunk.name}.cjs`, source: code })
       }
     }
   }
@@ -163,7 +161,8 @@ const config = defineConfig({
       // too, and nothing restyles when a chunk arrives.
       cssCodeSplit: false,
       // electron-vite defaults to unminified output, including production renderer builds.
-      minify: 'esbuild',
+      minify: 'oxc',
+      cssMinify: 'esbuild',
       rollupOptions: {
         plugins: [asciiSourcePlugin()],
         input: {
@@ -182,7 +181,6 @@ const config = defineConfig({
 
 // `npm run build` (scripts/build-app.mjs) builds the renderer beside the rest, one process each.
 const part = process.env.MOUSSE_BUILD_PART
-if (part === 'renderer') process.send?.('config read')
 export default part === 'renderer' ? { renderer: config.renderer }
   : part === 'main' ? { main: config.main, preload: config.preload }
   : config

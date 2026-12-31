@@ -55,8 +55,10 @@ import {
   resolveExtensionStdioCommand,
   type ExtensionMcpCaller,
   type ExtensionMcpLaunchResolver,
+  type ExtensionMcpServerConfig,
   type ExtensionStdioRuntime
 } from './extensionTransport'
+import { scrubSearchSecrets } from '../../../shared/extensions/search'
 import { logWarn } from '../../log/diag'
 
 const START_TIMEOUT_MS = 12_000
@@ -77,6 +79,26 @@ export interface ExtensionServerFailure {
   generation: number
   code: 'crash_loop'
   message: string
+}
+
+export interface ExtensionRequestOptions {
+  signal?: AbortSignal
+  /** Remaining call budget in ms (defaults to `EXTENSION_REQUEST_TIMEOUT_MS`). */
+  timeoutMs?: number
+  /** Active generation expected for the extension; mismatch aborts before dispatch. */
+  expectedGeneration?: number
+  /** Caller identity for account-scoped extension connections (`accountsFor`). */
+  caller?: ExtensionMcpCaller
+  /** Async authorization fence checked before connecting AND again after connecting. */
+  assertAllowed?: () => Promise<void> | void
+  /** Synchronous fence checked immediately before dispatching the RPC (zero awaits after this check). */
+  assertDispatchActive?: () => void
+  /** Secret strings to scrub from any error thrown by connect or RPC. */
+  scrubSecrets?: readonly string[]
+}
+
+function isPrivateExtensionServer(server: McpServerConfig): boolean {
+  return server.source === 'extension' && (server as Partial<ExtensionMcpServerConfig>).privateOnly === true
 }
 
 export interface InjectedMcpClient {
@@ -513,7 +535,7 @@ export class McpManager {
 
   async listConfiguredServers(projectPath?: string): Promise<McpServerConfig[]> {
     const snapshot = await this.getDiscoverySnapshot(projectPath, true)
-    return snapshot.servers
+    return snapshot.servers.filter((server) => !isPrivateExtensionServer(server))
   }
 
   async listTools(serverId: string, projectPath?: string, signal?: AbortSignal): Promise<McpToolDescriptor[]> {
@@ -522,6 +544,7 @@ export class McpManager {
     if (!server) {
       throw Object.assign(new Error(`MCP server not found: ${serverId}`), { category: 'missing' })
     }
+    if (isPrivateExtensionServer(server)) return []
     return this.listToolsForServer(server, projectPath, signal)
   }
 
@@ -542,7 +565,7 @@ export class McpManager {
       servers: snapshot.servers,
       settings,
       actor
-    }).filter((server) => server.status !== 'missing-env' && server.status !== 'failed')
+    }).filter((server) => server.status !== 'missing-env' && server.status !== 'failed' && !isPrivateExtensionServer(server))
 
     const toolLists = await Promise.all(
       eligibleServers.map(async (server) => {
@@ -576,7 +599,13 @@ export class McpManager {
       servers: snapshot.servers,
       settings,
       actor
-    }).filter((server) => server.status !== 'missing-env' && server.status !== 'failed' && (!options.installationId || mcpInstallationId(server) === options.installationId))
+    }).filter(
+      (server) =>
+        server.status !== 'missing-env' &&
+        server.status !== 'failed' &&
+        !isPrivateExtensionServer(server) &&
+        (!options.installationId || mcpInstallationId(server) === options.installationId)
+    )
 
     const entryOf = (server: McpServerConfig, result: PromiseSettledResult<McpToolDescriptor[]>): McpServerTools => {
       const entry = {
@@ -639,7 +668,7 @@ export class McpManager {
     )
     if (matches.length !== 1) return []
     const eligible = resolveEffectiveMcpServers({ servers: matches, settings, actor })
-      .filter((server) => server.status !== 'missing-env' && server.status !== 'failed')
+      .filter((server) => server.status !== 'missing-env' && server.status !== 'failed' && !isPrivateExtensionServer(server))
     if (eligible.length !== 1) return []
     const server = eligible[0]!
     const tools = await this.listToolsForServer(server, projectPath)
@@ -654,7 +683,7 @@ export class McpManager {
     const descriptor = this.toolMap.get(providerName)
     if (!descriptor) return { allowed: false, reason: `Unknown MCP tool: ${providerName}` }
     const server = await this.resolveServer(descriptor.installationId ?? descriptor.serverId, projectPath)
-    if (!server) return { allowed: false, reason: 'MCP server is no longer configured.', descriptor }
+    if (!server || isPrivateExtensionServer(server)) return { allowed: false, reason: 'MCP server is no longer configured.', descriptor }
     if (
       descriptor.configRevision &&
       server.configRevision &&
@@ -823,21 +852,76 @@ export class McpManager {
 
   /**
    * One of Mousse's own requests (`mousse/...`) to a running extension's server, started when needed. No agent can make
-   * one: it is not a tool. The answer is what the server says, unchecked.
+   * one: it is not a tool. Supports caller deadlines, generation pinning, pre-connect + pre-dispatch authorization
+   * rechecks, and secret scrubbing on errors.
    */
-  async requestExtension(installationId: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    this.owned.assertAccepting()
-    const server = await this.resolveServer(installationId)
-    if (server?.source !== 'extension') throw new Error(`No extension server ${installationId}.`)
-    const connection = await this.connect(server, undefined, signal)
-    const { client } = connection
-    if (!client.request) throw new Error(`${server.name} takes no such request.`)
-    connection.inFlight += 1
+  async requestExtension(
+    installationId: string,
+    method: string,
+    params: Record<string, unknown> | ((dispatchTimeoutMs: number) => Record<string, unknown>),
+    signalOrOptions?: AbortSignal | ExtensionRequestOptions
+  ): Promise<unknown> {
+    const opts: ExtensionRequestOptions =
+      signalOrOptions && 'aborted' in signalOrOptions ? { signal: signalOrOptions } : (signalOrOptions ?? {})
+    const timeoutMs = Math.max(1, Math.floor(opts.timeoutMs ?? EXTENSION_REQUEST_TIMEOUT_MS))
+    const deadlineAt = this.now() + timeoutMs
+    const remaining = (): number => deadlineAt - this.now()
+    const scrubError = (error: unknown): never => {
+      if (opts.scrubSecrets?.length && error instanceof Error) {
+        const cleaned = scrubSearchSecrets(error.message, opts.scrubSecrets)
+        if (cleaned !== error.message) {
+          throw Object.assign(new Error(cleaned), { code: (error as { code?: unknown }).code, category: (error as { category?: unknown }).category })
+        }
+      }
+      throw error
+    }
     try {
-      return await this.runTimed('mcp-call', EXTENSION_REQUEST_TIMEOUT_MS, `Timed out asking ${server.name}`, signal, (callSignal) =>
-        client.request!({ method, params }, { signal: callSignal, timeout: EXTENSION_REQUEST_TIMEOUT_MS }))
-    } finally {
-      connection.inFlight -= 1
+      this.owned.assertAccepting()
+      if (opts.signal?.aborted) throw abortFrom(opts.signal.reason)
+      await opts.assertAllowed?.()
+      opts.assertDispatchActive?.()
+      if (opts.signal?.aborted) throw abortFrom(opts.signal.reason)
+      const server = await this.resolveServer(installationId)
+      if (server?.source !== 'extension') throw new Error(`No extension server ${installationId}.`)
+      if (opts.expectedGeneration !== undefined && (server as Partial<ExtensionMcpServerConfig>).extensionGeneration !== opts.expectedGeneration) {
+        throw new ExtensionTransportError('extension_inactive', `Extension ${server.name} changed before the request was sent.`)
+      }
+      const accounts = (): Accounts =>
+        opts.caller ? this.extensionLaunch?.accountsFor(server, opts.caller) : undefined
+      const connectRemaining = remaining()
+      if (connectRemaining <= 0) throw new TimeoutError(`Timed out asking ${server.name}`)
+      const connection = await withAbortTimeout(
+        (connectSignal) => this.connect(server, undefined, connectSignal, accounts),
+        connectRemaining,
+        `Timed out connecting to ${server.name}`,
+        opts.signal
+      )
+      if (opts.signal?.aborted) throw abortFrom(opts.signal.reason)
+      if (opts.expectedGeneration !== undefined && (connection.config as Partial<ExtensionMcpServerConfig>).extensionGeneration !== opts.expectedGeneration) {
+        throw new ExtensionTransportError('extension_inactive', `Extension ${server.name} changed while connecting.`)
+      }
+      // Recheck caller permissions, mutes, bot connection and generation after connecting and before dispatching.
+      await opts.assertAllowed?.()
+      // Synchronous final fence immediately before dispatch: zero awaits between this and `client.request`.
+      if (opts.caller && accountSetKey(accounts()) !== connection.accounts) {
+        throw new ExtensionTransportError('extension_inactive', `Allowed accounts for ${server.name} changed while connecting.`)
+      }
+      opts.assertDispatchActive?.()
+      if (opts.signal?.aborted) throw abortFrom(opts.signal.reason)
+      const { client } = connection
+      if (!client.request) throw new Error(`${server.name} takes no such request.`)
+      const dispatchRemaining = remaining()
+      if (dispatchRemaining <= 0) throw new TimeoutError(`Timed out asking ${server.name}`)
+      const payload = typeof params === 'function' ? params(dispatchRemaining) : params
+      connection.inFlight += 1
+      try {
+        return await this.runTimed('mcp-call', dispatchRemaining, `Timed out asking ${server.name}`, opts.signal, (callSignal) =>
+          client.request!({ method, params: payload }, { signal: callSignal, timeout: dispatchRemaining }))
+      } finally {
+        connection.inFlight -= 1
+      }
+    } catch (error) {
+      scrubError(error)
     }
   }
 
@@ -1231,6 +1315,7 @@ export class McpManager {
     projectPath?: string,
     signal?: AbortSignal
   ): Promise<McpToolDescriptor[]> {
+    if (isPrivateExtensionServer(server)) return []
     // Every caller sees this list, so it comes from a server without the accounts only some of them may use.
     const connection = await this.connect(server, projectPath, signal, () => server.source === 'extension' ? this.extensionLaunch?.accountsFor(server) : undefined)
     const installationId = mcpInstallationId(server)

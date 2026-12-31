@@ -148,6 +148,8 @@ export const BOT_METHODS = {
   'bots.offers.outcome': { remote: { capability: 'chat', mutating: false, required: ['botId', 'offerId', 'state'], optional: ['to'], fromBot: true }, refs: BY_BOT },
   // 2: `activationId`, the turn the chat shows: a notice's turn stops alone (`BOT_CHAT_STOP_TURN_VERSION`).
   'bots.chat.stop': { local: chat(['botId', 'activationId']), remote: chats(['botId'], ['activationId'], BOT_CHAT_STOP_TURN_VERSION), refs: BY_BOT },
+  // Answers the owner's last messages again when they got no answer (`BotSummary.retry`): once, however often it is pressed.
+  'bots.chat.retry': { local: chat(['botId']), remote: chats(['botId']), refs: BY_BOT },
   'bots.chat.markRead': { local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']), refs: BY_BOT },
   // Holds the bot's messages for a few seconds, and keeps nothing: a retry only holds them again.
   'bots.chat.typing': { local: chat(['botId']), remote: { capability: 'chat', mutating: false, required: ['botId'] }, refs: BY_BOT },
