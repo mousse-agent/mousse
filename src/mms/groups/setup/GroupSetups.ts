@@ -556,17 +556,29 @@ export class GroupSetups {
     this.note(run, { sent: { ...run.kept.sent, [stepId]: { attempt, input: undefined } } })
   }
 
-  /** One call as the owner's window would make it. Only a read is asked again when the Group changed while it ran. */
+  /**
+   * One call as the owner's window would make it. Each change of the Group, those of this setup too, ends what was known
+   * of the owner's rights there. That is read again as the window does it, once the connection tells the Group anew. A
+   * write goes out once: `once` sends the same one again.
+   */
   private async handled<M extends 'groups.personal.list' | 'groups.personal.add' | 'groups.rights.read' | 'groups.rights.save'>(run: Run, groupId: string, method: M, input: GroupPermissionCalls[M][0]): Promise<GroupPermissionCalls[M][1]> {
-    for (let left = method === 'groups.personal.list' || method === 'groups.rights.read' ? CHANGES : 1; ; left--) {
-      const handlers = await this.deps.permissions(groupId, run.signal)
-      if (!run.still()) throw refusal('withdrawn')
-      const call = handlers[method] as ((input: GroupPermissionCalls[M][0], signal?: AbortSignal) => Promise<GroupPermissionCalls[M][1]>) | undefined
+    const read = method === 'groups.personal.list' || method === 'groups.rights.read'
+    let next: ResolvedPermissions | undefined
+    for (let left = CHANGES; ; left--) {
+      let handlers = next
+      let asked = false
       try {
+        handlers ??= await this.deps.permissions(groupId, run.signal)
+        if (!run.still()) throw refusal('withdrawn')
+        const call = handlers[method] as ((input: GroupPermissionCalls[M][0], signal?: AbortSignal) => Promise<GroupPermissionCalls[M][1]>) | undefined
         if (!call) throw refusal(handlers.still?.() === false || handlers.readRenewal?.error ? 'cannot_check' : 'not_available')
+        asked = true
         return await call(input, run.signal)
       } catch (error) {
-        if (left <= 1 || !(error instanceof DomainRpcError) || !['cannot_check', 'unavailable', 'withdrawn'].includes(error.code)) throw error
+        const ended = error instanceof DomainRpcError && ['cannot_check', 'unavailable', 'withdrawn'].includes(error.code)
+        if (ended) console.warn('[groups] a setup could not ask', { method, asked, code: error.code, left: left - 1 })
+        if (left <= 1 || (asked && !read) || !ended || !run.still()) throw error
+        next = await handlers?.readRenewal?.renew(method, run.signal).catch(() => undefined)
       }
     }
   }
