@@ -112,7 +112,7 @@ const DESCRIPTIONS: Record<ProfilerToolName, string> = {
   profiler_watch:
     "Samples every intervalSeconds (5 to 60) for minutes (at most 10, 120 points), so you can do something in parallel and see which numbers grow. Returns the series, the change and what grew most.",
   profiler_heap_summary:
-    "When the service heap grows and the breakdown does not say why: takes a service heap snapshot, analyses it in a worker and returns only totals: the constructors that retain most, counts and sizes by type, and the largest strings by size (content redacted). Pauses the service for a few seconds; refused while another turn or another summary runs."
+    "When the service heap grows and the breakdown does not say why: takes a service heap snapshot, analyses it in a worker and returns only totals: the constructors that retain most, counts and sizes by type, and the largest strings by size (content redacted). Pauses the service for a few seconds, up to about 20 with a very large heap; refused while another turn or another summary runs."
 }
 
 const SCHEMAS: Partial<Record<ProfilerToolName, JsonSchema>> = {
