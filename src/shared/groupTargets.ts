@@ -40,7 +40,10 @@ export type GroupItem = {
 /** Lets a bot read the items of another channel, and so tell them in its own. Only the owner's card makes one. */
 export type GroupItemView = { botId: string; channelId: string }
 
-/** What `GroupTargets` tells after a change was kept. Told to this process alone: after a restart, `list` with `after`. */
+/**
+ * What `GroupTargets` tells after a change was kept. Told to this process alone: after a restart, `list` with `after`. It
+ * holds the whole item, whoever may read it: what a bot is told of it comes from `read` or `list`.
+ */
 export type GroupItemChange = { version: number; item: GroupItem; before?: GroupItemState }
 
 /** `after`: only what changed since that version. */
@@ -70,8 +73,8 @@ export type GroupItemEdit = {
   title?: string
   due?: string
 }
-/** `ask`: this bot may not do it by itself. That bot, or the owner, decides, and nothing was changed. */
-export type GroupItemResult = { item: GroupItem } | { ask: string | 'owner' }
+/** This bot may not do it by itself. That bot, or the owner, decides, and nothing was changed. */
+export type GroupItemAsk = { ask: string | 'owner' }
 
 /**
  * For the other parts of a Group setup. `by` is the bot that asks, by its ID in the Group: each call reads again whether
@@ -82,8 +85,29 @@ export type GroupItemResult = { item: GroupItem } | { ask: string | 'owner' }
 export interface GroupTargetsPort {
   read(by: string, at: { groupId: string; itemId: string }): Promise<GroupItem>
   list(by: string, query: GroupItemQuery): Promise<GroupItemPage>
-  create(by: string, item: GroupItemNew): Promise<GroupItemResult>
-  change(by: string, edit: GroupItemEdit): Promise<GroupItemResult>
+  /** The ID alone: a bot may give work to one whose items it may not read. */
+  create(by: string, item: GroupItemNew): Promise<{ itemId: string } | GroupItemAsk>
+  change(by: string, edit: GroupItemEdit): Promise<{ item: GroupItem } | GroupItemAsk>
   /** Returns how to stop listening. */
   onChange(listener: (change: GroupItemChange) => void): () => void
+}
+
+export const MAX_GROUP_ITEM_TITLE = 200
+export const MAX_GROUP_ITEM_NOTE = 1000
+export const MAX_GROUP_ITEM_UNIT = 40
+/** In one Group. What is done stays, so that a summary can still count it. */
+export const MAX_GROUP_ITEMS = 2000
+
+const line = (value: unknown, most: number): value is string =>
+  typeof value === 'string' && !!value && value.length <= most && value.trim() === value && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value)
+export const isGroupItemTitle = (value: unknown): value is string => line(value, MAX_GROUP_ITEM_TITLE)
+export const isGroupItemUnit = (value: unknown): value is string => line(value, MAX_GROUP_ITEM_UNIT)
+/** Empty clears it. */
+export const isGroupItemNote = (value: unknown): value is string => value === '' || line(value, MAX_GROUP_ITEM_NOTE)
+export const isGroupItemNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+/** A day that exists. */
+export const isGroupItemDue = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const at = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(value)
 }
