@@ -78,8 +78,9 @@ export type GroupItemAsk = { ask: string | 'owner' }
 
 /**
  * What a call comes from: how the running turn began, taken from that turn and never from a model, and whether that still
- * holds. Only in one that the owner's own words began (`owner`) has the bot that made the Group its owner's say here
- * (`GroupCreators`). In one that goes on with the result of work it gave (`continued`), or when this is left out, it has not.
+ * holds. The bot that made the Group has its owner's say here (`GroupCreators`) in one that the owner's own words began
+ * (`owner`), and in one that goes on, within its limits, with the result of work it gave in a chain they or their live
+ * schedule began (`continued`). Left out, as when another bot only asks it something: it has not.
  */
 export type GroupItemTurn = { begun?: { by: 'owner' | 'continued'; still(): boolean } }
 

@@ -27,7 +27,7 @@ export interface GroupTargetsDeps {
   /** The one channel a bot of this computer answers in. */
   home: (groupId: string, botId: string) => string | undefined
   manages: ManagesPort
-  /** `GroupCreators.check`: whether that bot made the Group and has its owner's say there. Asked only when the owner began the turn. */
+  /** `GroupCreators.check`: whether that bot made the Group and has its owner's say there. Asked only for a turn that is proven to be the owner's, or to go on with what they began. */
   creator?: (groupId: string, botId: string) => Promise<CreatorProof | undefined>
   now?: () => number
 }
@@ -58,7 +58,8 @@ const ID = /^[a-f0-9]{32}$/
  *   only through a view, and only `setUp` makes one. No tool or protocol method reaches `setUp`.
  * - A bot moves its own items and adds tasks for itself. For another bot, the reporting lines decide (`manages`).
  * - The bot that made the Group for its owner (`creator`) reads, adds and changes those of all their bots there, without a
- *   view or a reporting line, but only in a turn that the owner's own words began. It does so as itself, never as them.
+ *   view or a reporting line, but only in a turn that the owner's own words began, or that is proven to go on with the
+ *   result of work it gave for them. What another bot asks it gives nothing. It does all this as itself, never as them.
  * - Its place in the Group is read again for each call. Everything that decides is looked at once more in the same step
  *   that writes, so nothing goes on under an account, a line or an item that changed meanwhile.
  */
@@ -239,9 +240,9 @@ export class GroupTargets implements GroupTargetsPort {
     const home = this.deps.home(groupId, by)
     if (!home) throw refusal('access_denied')
     const { memberId, views, items } = kept()
-    const proof = ownersWords(turn) ? await this.creatorOf(groupId, by) : undefined
+    const proof = forOwner(turn) ? await this.creatorOf(groupId, by) : undefined
     // Read at each use: the turn and the proof can end while a call runs.
-    const says = () => proof?.still() === true && ownersWords(turn)
+    const says = () => proof?.still() === true && forOwner(turn)
     const viewed = [...views.filter(({ botId }) => botId === by), ...(proof ? items : [])].map(({ channelId }) => channelId)
     const { bots, channels } = await this.working(groupId, memberId, [{ botId: by, channelId: home }], viewed)
     if (!bots.has(by)) throw refusal('access_denied')
@@ -368,7 +369,7 @@ export class GroupTargets implements GroupTargetsPort {
   }
 }
 
-/** That a result came back is another bot's word and not the owner's. */
-const ownersWords = (turn?: GroupItemTurn) => turn?.begun?.by === 'owner' && turn.begun.still() === true
+/** Whether the turn is the owner's, or goes on with what they began. A new way for one to begin gives nothing until it is named here. */
+const forOwner = (turn?: GroupItemTurn) => (turn?.begun?.by === 'owner' || turn?.begun?.by === 'continued') && turn.begun.still() === true
 const isBot = (actor: GroupItemActor, botId: string) => actor !== 'owner' && actor.botId === botId
 const validMeasure = ({ goal, now, unit }: GroupItemMeasure) => isGroupItemNumber(goal) && isGroupItemNumber(now) && isGroupItemUnit(unit)
