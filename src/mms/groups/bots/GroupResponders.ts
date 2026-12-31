@@ -11,7 +11,7 @@ import type { GroupRights } from '../permissions/rights'
 import { askable, askNote, notAsked, tagsMany, written, type Asked } from './botAsks'
 import { EARLIER_UNREAD, earlierMessages, withEarlier } from './earlierMessages'
 import { fitted, messagesOf } from './replyMessages'
-import { mayAskInLine, seatOf, type ReportingLines } from '../../../shared/groupReporting'
+import type { ReportingBounds } from '../../../shared/groupReporting'
 import { reportingNote } from '../reporting/reportingNote'
 import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
@@ -52,8 +52,8 @@ export interface GroupRespondersDeps {
   asks?: () => Promise<boolean>
   /** As many bots as one message can ask in that Group now. Undefined: any number. */
   mostAsked?: (groupId: string) => number | undefined
-  /** Who reports to whom among this person's bots there (`ReportingLines.of`). Throws while that can't be read. */
-  reporting?: (groupId: string) => ReportingLines | undefined
+  /** Who reports to whom among this person's bots there (`ReportingLines.bounds`). Throws while that can't be read. */
+  reporting?: (groupId: string) => ReportingBounds | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
   changed?: (groupId: string) => void
   /** A missing proof holds work. Runner preferences never establish authority. */
@@ -267,6 +267,11 @@ export class GroupResponders {
   /** A personal bot changed in Mousse, perhaps how it looks. */
   lookChanged(mousseBotId: string): void {
     for (const run of this.runs.values()) if (run.kept.personal?.mousseBotId === mousseBotId) this.wear(run)
+  }
+
+  /** The bots this computer runs for whoever is signed in, and their Groups. */
+  here(): { groupId: string; botId: string }[] {
+    return [...this.runs.values()].map(({ kept: { groupId, botId } }) => ({ groupId, botId }))
   }
 
   /** Stops every answer at once. What is kept stays for this account. */
@@ -1124,11 +1129,14 @@ export class GroupResponders {
         const { personal } = run.kept
         const asks = await this.asks()
         if (!still()) continue
-        // A bot with a place in the reporting lines asks others only along them. A change of them is another grant.
-        const saved = this.deps.reporting?.(groupId)
-        const lines = saved && seatOf(saved, botId) ? saved : undefined
-        const ruled = lines ? ['reporting', String(lines.version)] : []
-        const at = lines ? { ...access, inLine: mayAskInLine(lines, botId) } : access
+        // A bot that reporting lines were set for asks others only along them. A change of them is another grant.
+        const bounds = this.deps.reporting?.(groupId)
+        const inLine = bounds?.mayAsk(botId)
+        // It is looked at here too: the bot that asks can run on a computer that knows nothing of the lines.
+        const asked = from ? bounds?.mayAsk(from) : undefined
+        if (asked && !asked.has(botId)) return this.passed('the asking bot has no line to this one')
+        const ruled = bounds && (inLine || asked) ? ['reporting', bounds.version] : []
+        const at = inLine ? { ...access, inLine } : access
         const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
           const { text, mentions, left } = written(reply, at, botId, asks, asked)
           if (left) console.warn('[groups] a bot answer names more bots than it can ask', { left })
@@ -1137,7 +1145,7 @@ export class GroupResponders {
           }, { still: current })
         }
         const note = [
-          lines ? reportingNote(lines, botId, access.info.bots) : '',
+          bounds?.lines ? reportingNote(bounds.lines, botId, access.info.bots) : '',
           asks ? askNote(at, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
         ].filter(Boolean).join('\n')
         if (personal) {

@@ -59,7 +59,7 @@ const seats = (): ReportingSeat[] => [
 let root: string, group: FakeGroup, account: string | undefined, vault: ReturnType<typeof osVault>, protectedNow: { protected: boolean }
 let changed: string[]
 const start = () => new ReportingLines({
-  groups: group as never, root, profileId: 'p1', owner: () => account, codec: () => vault, changed: (groupId) => changed.push(groupId)
+  groups: group as never, root, profileId: 'p1', owner: () => account, codec: () => vault, here: () => [CEO, SHOP], changed: (groupId) => changed.push(groupId)
 })
 const change = (more: Partial<ReportingChange> = {}): ReportingChange =>
   ({ groupId: GROUP, memberId: ME, account: 'acc1', opId: 'op-1', expectedVersion: 0, seats: seats(), ...more })
@@ -215,7 +215,10 @@ describe('the owner’s window', () => {
     // The answer was lost, and the approved step comes again.
     lines.remove({ groupId: GROUP, account: 'acc1', version: 1 })
     await expect(lines.save(change(), yes)).rejects.toMatchObject({ code: 'stale_revision' })
-    expect(start().shown(GROUP)).toEqual({ account: 'acc1' })
+    // The bots it named can do less now, not more.
+    expect(start().shown(GROUP)).toEqual({ account: 'acc1', held: seats().map(({ botId }) => botId) })
+    expect([...start().bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
+    expect(start().bounds(GROUP)!.mayAsk(hex(99))).toBeUndefined()
     expect(changed).toEqual([GROUP, GROUP])
   })
 
@@ -228,10 +231,14 @@ describe('the owner’s window', () => {
     protectedNow.protected = true
     // Opened again meanwhile: these are lines the owner has not seen.
     expect(() => start().remove({ groupId: GROUP, account: 'acc1' })).toThrow(expect.objectContaining({ code: 'stale_revision' }))
+    const name = readdirSync(root, { recursive: true, encoding: 'utf8' }).find((one) => one.endsWith('.sealed'))!
+    writeFileSync(join(root, name), 'damaged')
+    // Without the keyring nothing could be kept of who is held, so they stay.
     protectedNow.protected = false
-    lines.remove({ groupId: GROUP, account: 'acc1' })
+    expect(() => lines.remove({ groupId: GROUP, account: 'acc1' })).toThrow(expect.objectContaining({ code: 'unprotected' }))
     protectedNow.protected = true
-    expect(start().shown(GROUP)).toEqual({ account: 'acc1' })
+    lines.remove({ groupId: GROUP, account: 'acc1' })
+    expect(start().shown(GROUP)).toEqual({ account: 'acc1', held: [CEO, SHOP] })
   })
 
   it('is the only one that can ask', async () => {
@@ -249,8 +256,18 @@ describe('the owner’s window', () => {
     await expect(domains.dispatch(context(), 'groups.reporting.remove', { ...remove, seats: [] })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(lines.version(GROUP)).toBe(1)
     await expect(domains.dispatch(context(), 'groups.reporting.remove', remove)).resolves.toEqual({})
-    await expect(domains.dispatch(context(), 'groups.reporting.read', { groupId: GROUP })).resolves.toEqual({ account: 'acc1' })
+    await expect(domains.dispatch(context(), 'groups.reporting.read', { groupId: GROUP })).resolves.toEqual({ account: 'acc1', held: expect.arrayContaining([CEO]) })
   })
+})
+
+it('gives a bot its place back, and holds one that a change leaves out', async () => {
+  const lines = start()
+  await lines.save(change(), yes)
+  await lines.save(change({ opId: 'op-2', expectedVersion: 1, seats: seats().slice(0, 2) }), yes)
+  expect(lines.of(GROUP)!.held).toEqual([SALES, SITE, SHOP])
+  await lines.save(change({ opId: 'op-3', expectedVersion: 2 }), yes)
+  expect(lines.of(GROUP)).not.toHaveProperty('held')
+  expect([...lines.bounds(GROUP)!.mayAsk(SALES)!]).toEqual([CEO])
 })
 
 describe('the part of a setup', () => {

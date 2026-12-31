@@ -12,7 +12,7 @@ import type { GroupMessageFile } from '../../../src/shared/groupFiles'
 import type { ChatImageAttachment } from '../../../src/shared/types'
 import type { ResponderChange, ResponderSettings } from '../../../src/shared/groupResponders'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
-import type { ReportingLines, ReportingPower } from '../../../src/shared/groupReporting'
+import { reportingBounds, type ReportingLines, type ReportingPower } from '../../../src/shared/groupReporting'
 import { osVault } from './sealedFolder'
 import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
 
@@ -279,7 +279,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
       return group.asks
     },
     mostAsked: () => mostAsked,
-    reporting: () => reporting
+    reporting: () => reporting && reportingBounds(reporting)
   })
   running.push(responders)
   responders.start()
@@ -2448,6 +2448,37 @@ it('gives no work down without the power for it', async () => {
   expect(replies()).toHaveLength(1)
   expect(replies()[0]).not.toHaveProperty('mentions')
   expect(askedBots()).toEqual(['Alpha'])
+})
+
+it('asks nobody once its place was taken away, also not whom it could ask before it had one', async () => {
+  const responders = open()
+  const bots = await three(responders)
+  reporting = { groupId: GROUP, memberId: ME, version: 2, seats: [], held: [bots[0]] }
+  think = async () => `<@${bots[1]}> <@${bots[2]}>`
+  group.mention(bots[0], ANN, 'q')
+  await settled()
+  expect(replies()).toHaveLength(1)
+  expect(replies()[0]).not.toHaveProperty('mentions')
+  expect(requests[0]!.settings.instructions).not.toContain(bots[1])
+  expect(askedBots()).toEqual(['Alpha'])
+})
+
+it('answers no bot that has no line to it, as one on a computer that knows none', async () => {
+  const responders = open()
+  const bots = await three(responders)
+  const [a, b, c] = bots
+  reporting = linesOf(bots, ['delegate'])
+  group.mention(c, ME, 'from Beta', HELP, { from: b, askerId: ANN })
+  await settled()
+  expect(requests).toEqual([])
+  group.mention(c, ME, 'from Alpha', HELP, { from: a, askerId: ANN })
+  await settled()
+  expect(requests.map(({ text }) => text)).toEqual(['from Alpha'])
+  // Its place was taken away: what it asks now is no question either.
+  reporting = { ...reporting, version: 2, seats: [], held: bots }
+  group.mention(c, ME, 'from Alpha again', HELP, { from: a, askerId: ANN })
+  await settled()
+  expect(requests).toHaveLength(1)
 })
 
 it('drops an answer that was written under reporting lines the owner has changed since', async () => {

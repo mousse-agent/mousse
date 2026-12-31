@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { decideReporting, managersOf, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
+import { decideReporting, managersOf, reportingBounds, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingBounds, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
 import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
@@ -14,6 +14,8 @@ export interface ReportingLinesDeps {
   /** Whose Groups the client holds now (`ManagedHosted.groupsOwner`). Undefined while that can't be told. */
   owner: () => string | undefined
   codec: () => SecretCodec
+  /** The bots this computer runs in that Group, also offline. */
+  here: (groupId: string) => string[]
   /** The lines of that Group are others now: what bots do under the old ones ends. */
   changed?: (groupId: string) => void
 }
@@ -41,6 +43,7 @@ const READS = 3
  * - Every seat is a bot of this owner that is in its channel now, read from the Group when the lines are saved and again
  *   for each decision.
  * - A Group without lines, or a bot without a seat, has no authority here.
+ * - A bot that loses its seat stays held (`ReportingLines.held`): no change here, and no removal, lets one do more.
  */
 export class ReportingLines implements ReportingAuthority {
   private readonly store: ReportingStore
@@ -55,6 +58,12 @@ export class ReportingLines implements ReportingAuthority {
   of(groupId: string): Lines | undefined {
     const kept = this.kept(this.mine(), groupId)
     return kept?.seats.length ? structuredClone(linesOf(kept)) : undefined
+  }
+
+  /** What holds the bots of that Group to their lines. Undefined where none were ever set. Throws like `of`. */
+  bounds(groupId: string): ReportingBounds | undefined {
+    const kept = this.kept(this.mine(), groupId)
+    return kept && reportingBounds(linesOf(kept))
   }
 
   /** The version a change must name. It goes on after the lines were taken away. */
@@ -89,7 +98,7 @@ export class ReportingLines implements ReportingAuthority {
       const made = before()?.done
       if (made) return structuredClone(made)
     }
-    const next: KeptLines = { v: 1, profile: this.deps.profileId, account, groupId, memberId, version: expectedVersion + 1, seats, opId, request }
+    const next: KeptLines = { v: 1, profile: this.deps.profileId, account, groupId, memberId, version: expectedVersion + 1, seats, held: heldAfter(this.kept(account, groupId), seats), opId, request }
     this.write(next)
     return structuredClone(linesOf(next))
   }
@@ -100,7 +109,8 @@ export class ReportingLines implements ReportingAuthority {
     if (!account) return {}
     try {
       const lines = this.of(groupId)
-      return { account, ...(lines ? { lines } : {}) }
+      const held = this.kept(account, groupId)?.held ?? []
+      return { account, ...(lines ? { lines } : {}), ...(held.length ? { held: [...held] } : {}) }
     } catch {
       return { account, unreadable: true }
     }
@@ -108,7 +118,8 @@ export class ReportingLines implements ReportingAuthority {
 
   /**
    * The owner takes the lines away, also offline. It only narrows, so it needs no approval but their press. Lines that
-   * can't be opened go too: while they are there, the bots they may name answer nobody.
+   * can't be opened go too: while they are there, the owner's bots answer nobody. As nothing says which bots they named,
+   * every one that runs here is held then.
    */
   remove({ groupId, account, version }: GroupReportingCalls['groups.reporting.remove'][0]): Record<string, never> {
     // Shown to one account, never taken from another.
@@ -118,14 +129,12 @@ export class ReportingLines implements ReportingAuthority {
       kept = this.kept(account, groupId)
     } catch (error) {
       if (version !== undefined) throw error
-      this.store.delete(account, groupId)
-      this.known.delete(keyOf(account, groupId))
-      this.deps.changed?.(groupId)
+      this.write({ v: 1, profile: this.deps.profileId, account, groupId, memberId: '', version: 1, seats: [], held: this.deps.here(groupId), opId: 'removed-1', request: '' })
       return {}
     }
     if (!kept?.seats.length) return {}
     if (kept.version !== version) throw refusal('stale_revision')
-    this.write({ ...kept, version: kept.version + 1, seats: [], opId: `removed-${kept.version + 1}`, request: '' })
+    this.write({ ...kept, version: kept.version + 1, seats: [], held: heldAfter(kept, []), opId: `removed-${kept.version + 1}`, request: '' })
     return {}
   }
 
@@ -193,4 +202,8 @@ export class ReportingLines implements ReportingAuthority {
 }
 
 const keyOf = (account: string, groupId: string) => JSON.stringify([account, groupId])
-const linesOf = ({ groupId, memberId, version, seats }: KeptLines): Lines => ({ groupId, memberId, version, seats })
+const linesOf = ({ groupId, memberId, version, seats, held }: KeptLines): Lines =>
+  ({ groupId, memberId, version, seats, ...(held?.length ? { held } : {}) })
+/** Every bot that had a place, or was held, and has none among these. */
+const heldAfter = (before: KeptLines | undefined, seats: readonly ReportingSeat[]): string[] =>
+  [...new Set([...(before?.held ?? []), ...(before?.seats ?? []).map(({ botId }) => botId)])].filter((botId) => !seats.some((seat) => seat.botId === botId))

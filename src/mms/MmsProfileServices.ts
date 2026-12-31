@@ -2186,13 +2186,14 @@ export class MmsProfileServices {
       profileId: this.profileId,
       owner: groupsOwnerNow,
       codec: createSecretCodec,
+      here: (groupId) => this.groupResponders.here().flatMap((bot) => (bot.groupId === groupId ? [bot.botId] : [])),
       changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
     })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
       rights: groupId => this.groups.responderRights(groupId),
-      reporting: (groupId) => this.reportingLines.of(groupId),
+      reporting: (groupId) => this.reportingLines.bounds(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,

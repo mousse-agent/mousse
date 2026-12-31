@@ -42,6 +42,19 @@ export type ReportingLines = {
   /** Grows with each change the owner approved. */
   version: number
   seats: ReportingSeat[]
+  /**
+   * Bots that had a place and lost it. They ask no other bot by themselves until the owner gives them a place again:
+   * taking the lines away never lets a bot do more than it could with them.
+   */
+  held?: string[]
+}
+/** What holds each bot to its lines when it asks another one. */
+export type ReportingBounds = {
+  /** Another one after each change. An answer rests on it. */
+  version: string
+  lines?: ReportingLines
+  /** The bots that one may ask by itself. Undefined: no line was ever set for it, and the Group's own rules are all. */
+  mayAsk(botId: string): ReadonlySet<string> | undefined
 }
 
 export type ReportingAsk = {
@@ -72,7 +85,7 @@ export type ReportingPermit = {
 /** For a local window alone. It can see the lines and take them away. Nothing here can add to them. */
 export type GroupReportingCalls = {
   /** Without `account` it is not known now whose Groups these are. `unreadable`: some are kept, and can't be opened. */
-  'groups.reporting.read': [{ groupId: string }, { account?: string; lines?: ReportingLines; unreadable?: true }]
+  'groups.reporting.read': [{ groupId: string }, { account?: string; lines?: ReportingLines; held?: string[]; unreadable?: true }]
   /** `version` is the one that was shown; left out for lines that can't be opened. Done already is done. */
   'groups.reporting.remove': [{ groupId: string; account: string; version?: number }, Record<string, never>]
 }
@@ -140,6 +153,14 @@ export function decideReporting(lines: Seats, { by, power, to }: ReportingAsk, a
   if (powersOf(lines, by).has(power)) return { do: 'go' }
   const manager = managersOf(lines, by).find(({ botId }) => active(botId) && powersOf(lines, botId).has(power))
   return { do: 'escalate', to: manager?.botId ?? 'owner' }
+}
+
+export function reportingBounds(lines: ReportingLines): ReportingBounds {
+  return {
+    version: String(lines.version),
+    lines,
+    mayAsk: (botId) => (seatOf(lines, botId) ? mayAskInLine(lines, botId) : lines.held?.includes(botId) ? new Set() : undefined)
+  }
 }
 
 /** The bots one may ask by itself: its manager, those it can give work to and those it can pass work on to. */

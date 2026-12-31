@@ -14,6 +14,8 @@ export type KeptLines = ReportingLines & { v: 1; profile: string; account: strin
 export const ID = /^[a-f0-9]{32}$/
 const KINDS = new Set<unknown>(['ceo', 'department', 'project'])
 
+export const cleanIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === 'string' && ID.test(id))
+
 /** Seats as this file writes them, with nothing else in them. */
 export function cleanSeats(value: unknown): ReportingSeat[] | undefined {
   if (!Array.isArray(value)) return undefined
@@ -55,7 +57,7 @@ export class ReportingStore {
     try {
       const kept = JSON.parse(this.vault().decrypt(sealed) ?? '') as KeptLines
       if (kept.v === 1 && kept.profile === this.profile && kept.account === account && kept.groupId === groupId &&
-          Number.isSafeInteger(kept.version) && kept.version > 0 && cleanSeats(kept.seats)) return kept
+          Number.isSafeInteger(kept.version) && kept.version > 0 && cleanSeats(kept.seats) && cleanIds(kept.held ?? [])) return kept
     } catch {
       // Answered below.
     }
@@ -69,15 +71,6 @@ export class ReportingStore {
       ensurePrivateDirectory(this.root)
       ensurePrivateDirectory(this.folderOf(kept.groupId))
       atomicWriteFileSync(this.fileOf(kept.account, kept.groupId), sealed, { mode: 0o600 })
-    } catch {
-      throw refusal('storage_unavailable')
-    }
-  }
-
-  /** Throws when it stays. */
-  delete(account: string, groupId: string): void {
-    try {
-      fs.rmSync(this.fileOf(account, groupId), { force: true, maxRetries: 3, retryDelay: 20 })
     } catch {
       throw refusal('storage_unavailable')
     }
