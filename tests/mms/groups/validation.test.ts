@@ -165,9 +165,15 @@ describe('Groups v1 validation', () => {
     }
     expect(validReply('groups.send', send, receipt)).toBe(true)
     expect(validReply('groups.send', send, { ...receipt, clientMessageId: memberId })).toBe(false)
+    // A receipt that an older client saved says only when it was written.
+    for (const times of [{ created: 1, committed: 2 }, { created: 1 }]) expect(validReply('groups.send', send, { ...receipt, ...times })).toBe(true)
+    for (const times of [{ committed: '2' }, { committed: -1 }, { created: 1.5 }]) expect(validReply('groups.send', send, { ...receipt, ...times })).toBe(false)
     const page = { ...channel, head: message.sequence, messages: [message] }
     expect(validReply('groups.open', { ...channel, after: '9007199254740992' }, page)).toBe(true)
     expect(validReply('groups.open', { ...channel, after: '1' }, page)).toBe(false)
+    const dated = (times: object) => ({ ...page, messages: [{ ...message, ...times }] })
+    expect(validReply('groups.open', channel, dated({ created: 1, committed: 2 }))).toBe(true)
+    expect(validReply('groups.open', channel, dated({ committed: null }))).toBe(false)
     expect(
       validReply('groups.open', channel, {
         ...page,

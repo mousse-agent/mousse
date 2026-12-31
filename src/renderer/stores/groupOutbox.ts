@@ -22,9 +22,10 @@ export type Outgoing = {
    * it then goes out only when the person asks again.
    */
   waited?: boolean
-  /** The server's own ID and sequence, once it confirmed the message. */
+  /** The server's own ID, sequence and time, once it confirmed the message. */
   messageId?: string
   sequence?: string
+  committed?: number
   /** A later message was delivered first, at this sequence: this one stays above it. */
   before?: string
   /** Kept on this computer until it is confirmed (`groups.unsent`), so it outlives this window. Otherwise only here. */
@@ -205,13 +206,13 @@ export function createGroupOutbox(
         .finally(() => wakes.delete(end))
     })
   }
-  function confirm(channel: string, input: GroupSend, { messageId, sequence }: Pick<GroupReceipt, 'messageId' | 'sequence'>) {
+  function confirm(channel: string, input: GroupSend, { messageId, sequence, committed }: Pick<GroupReceipt, 'messageId' | 'sequence' | 'committed'>) {
     const written = note(messageId, input)
     let passed = false
     const messages = list(channel).map((m): Outgoing => {
       if (m.input.clientMessageId === input.clientMessageId) {
         passed = true
-        return { ...m, state: 'sent', messageId, sequence, before: undefined }
+        return { ...m, state: 'sent', messageId, sequence, committed, before: undefined }
       }
       return !passed && m.state === 'failed' && !m.before ? { ...m, before: sequence } : m
     })
@@ -453,9 +454,9 @@ export function createGroupOutbox(
     unsure: (channel: string) => list(channel).filter(isUnsure).map((m) => m.input.clientMessageId),
     /** The Group's client found these on a page the server gave it. Its word is final, as a receipt is. */
     arrived(channel: string, page: readonly Message[]) {
-      for (const { clientMessageId, messageId, sequence } of page) {
+      for (const { clientMessageId, messageId, sequence, committed } of page) {
         const message = clientMessageId === undefined ? undefined : find(channel, clientMessageId)
-        if (message && message.state !== 'sent') confirm(channel, message.input, { messageId, sequence })
+        if (message && message.state !== 'sent') confirm(channel, message.input, { messageId, sequence, committed })
       }
     },
     /** The messages that can be one of `unsure`, as far as a window can tell. Which one is for the client to say. */
@@ -582,7 +583,7 @@ export function groupTimeline<M extends Message>(
     const { clientMessageId: key, text, mentions, files } = m.input
     if (m.state === 'sent') {
       if (shown.has(m.messageId!)) continue
-      const message = { messageId: m.messageId!, sequence: m.sequence!, memberId: myMemberId, text }
+      const message = { messageId: m.messageId!, sequence: m.sequence!, memberId: myMemberId, text, committed: m.committed }
       rows.splice(at(m.sequence!), 0, { key, message, mentions, files })
       continue
     }

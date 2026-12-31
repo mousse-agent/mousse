@@ -3,10 +3,12 @@ import type { GroupDisplayMessage } from '../../../src/renderer/components/group
 import type { atlas } from './atlas'
 
 /**
- * `at`: Spaces stores when a message was sent, but the native client leaves it out, so only this sample shows times.
+ * `at`: when the server took it. The sample server says so as the Groups client does, in `committed`.
  * `replyTo`: the message that a reply also sent to the channel answers. Replies exist in this sample only.
  */
 export type SampleMessage = GroupDisplayMessage & { replyTo?: string }
+
+const asRead = ({ at, ...message }: SampleMessage) => ({ ...message, ...(at === undefined ? {} : { committed: Date.parse(at) }) })
 
 const MINUTE = 60_000
 /** Who wrote it, when (minutes before the last message of its day), and the words. */
@@ -110,7 +112,7 @@ export function atlasChat(
       const known = receipts.get(clientMessageId)
       if (known) return known
       const { messageId, sequence } = write()
-      const receipt = { groupId, channelId, clientMessageId, messageId, sequence }
+      const receipt = { groupId, channelId, clientMessageId, messageId, sequence, ...(dated ? { committed: Date.now() } : {}) }
       receipts.set(clientMessageId, receipt)
       return receipt
     },
@@ -147,7 +149,7 @@ export function atlasChat(
         }
         case 'groups.open': {
           const { after = '0' } = input as { after?: string }
-          return { groupId, channelId, head: String(log.length), messages: log.filter((m) => Number(m.sequence) > Number(after)) }
+          return { groupId, channelId, head: String(log.length), messages: log.filter((m) => Number(m.sequence) > Number(after)).map(asRead) }
         }
         case 'groups.reactions':
           return { groupId, channelId, messages: (input as { messageIds: string[] }).messageIds.map(reactionsOf) }

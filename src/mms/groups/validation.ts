@@ -164,7 +164,9 @@ const fileInfo = { name: isGroupFileName, type: isGroupFileType, size: isGroupFi
 export const validMessageFiles: Rule = (v) =>
   Array.isArray(v) && v.length > 0 && v.every((file, at) => exact({ ...fileInfo, index, sha256 })(file) && file.index === at)
 const draftFiles: Rule = (v) => Array.isArray(v) && v.length > 0 && list(exact({ ...fileInfo, fileId: id }), 'fileId', ANY)(v)
-const messageDetails = { botId: id, mentions: list(id, undefined, ANY), files: validMessageFiles, fallback: (v: unknown) => v === true }
+const millis: Rule = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+const messageTimes = { created: millis, committed: millis }
+const messageDetails = { ...messageTimes, botId: id, mentions: list(id, undefined, ANY), files: validMessageFiles, fallback: (v: unknown) => v === true }
 const message = exact(messageFields, messageDetails)
 const askSent = { clientMessageIds: list(id, undefined, GROUP_SENT_IDS) }
 // Client operation tokens: 1-128 ASCII letters, digits or `-_:.` (the child's journal key).
@@ -172,7 +174,6 @@ const token: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.t
 // An opaque Join locator the user pasted. Printable ASCII only; the child parses it.
 const locator: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,4096}$/.test(v)
 const hex: Rule = (v) => typeof v === 'string' && /^(?:[a-f0-9]{2}){1,64}$/.test(v)
-const millis: Rule = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const host: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,261}$/.test(v)
 const op = { opId: token }
 const edit = { ...group, ...op, expectedRevision: count }
@@ -353,7 +354,8 @@ function aboveFloor(value: unknown) {
 const cachedPage = exact(
   {
     ...channel,
-    v: (v) => v === 1,
+    // 1 had no times: nothing would ever read them for messages that are kept already.
+    v: (v) => v === 2,
     myMemberId: id,
     meta: flag,
     days: size,
@@ -693,7 +695,7 @@ const outputs: Record<GroupMethod, Rule> = {
     channelSummaryOpt
   ),
   'groups.open': page,
-  'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }),
+  'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }, messageTimes),
   ...editOutputs,
   ...reactionOutputs,
   ...botOutputs,
