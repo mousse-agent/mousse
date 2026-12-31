@@ -18,7 +18,7 @@ import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HELPER_TARGETS, targetName, windowsToolchain } from './net-helper-build.mjs'
+import { buildOrReuse, HELPER_TARGETS, targetName, windowsToolchain } from './net-helper-build.mjs'
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const folder = join(project, 'native', 'spaces-client')
@@ -141,14 +141,23 @@ if (triple.endsWith('-windows-msvc')) {
   const variable = `CARGO_TARGET_${triple.toUpperCase().replace(/-/g, '_')}_RUSTFLAGS`
   env[variable] = [process.env[variable], '-C target-feature=+crt-static'].filter(Boolean).join(' ')
 }
-const built = run('cargo', ['build', '--release', '--locked', '--target', triple, '-p', 'mousse-spaces-client'], {
-  cwd: sources[0].dir,
-  stdio: 'inherit',
-  env
+const { output, reused } = buildOrReuse({
+  mode: process.env.MOUSSE_NIGHTLY_SPACES_CLIENT,
+  dir: join(folder, 'target', 'nightly-cache', sources.map((source) => source.commit.slice(0, 12)).join('-'), triple),
+  name,
+  build: () => {
+    const built = run('cargo', ['build', '--release', '--locked', '--target', triple, '-p', 'mousse-spaces-client'], {
+      cwd: sources[0].dir,
+      stdio: 'inherit',
+      env
+    })
+    if (built.status !== 0) stop('the build failed')
+    const file = join(targetDir, triple, 'release', name)
+    if (!existsSync(file)) stop(`the build left no ${file}`)
+    return file
+  }
 })
-if (built.status !== 0) stop('the build failed')
-const output = join(targetDir, triple, 'release', name)
-if (!existsSync(output)) stop(`the build left no ${output}`)
+if (reused) console.log(`spaces client: restored ${triple}`)
 
 mkdirSync(packageDir, { recursive: true })
 copyFileSync(output, join(packageDir, name))

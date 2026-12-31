@@ -1,0 +1,31 @@
+name: Reuse a Rust helper between nightlies
+description: Keep the raw helper of these pinned commits, build scripts and native runner image
+
+inputs:
+  helper:
+    description: net-helper or spaces-client
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: toolchain
+      shell: bash
+      run: |
+        [[ -n "$ImageOS" && -n "$ImageVersion" ]] || exit 0
+        target=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
+        test -n "$target"
+        echo "id=$ImageOS-$ImageVersion-$target-$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      if: steps.toolchain.outputs.id != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native/${{ inputs.helper }}/target/nightly-cache
+        key: ${{ inputs.helper }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles(format('native/{0}/*_COMMIT', inputs.helper), format('scripts/build-{0}.mjs', inputs.helper), 'scripts/net-helper-build.mjs', '.github/actions/cache-rust-helper/action.yml') }}
+    # What scripts/build-<helper>.mjs reads.
+    - shell: bash
+      if: steps.toolchain.outputs.id != ''
+      env:
+        HELPER: ${{ inputs.helper }}
+        MODE: ${{ steps.cache.outputs.cache-hit == 'true' && 'restore' || 'save' }}
+      run: echo "MOUSSE_NIGHTLY_$(echo "$HELPER" | tr a-z- A-Z_)=$MODE" >> "$GITHUB_ENV"
