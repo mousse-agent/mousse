@@ -348,6 +348,74 @@ it('gives nothing away when the answer itself was not posted whole, or for anoth
   expect(group.list()).toEqual([])
 })
 
+describe('work of an answer that nobody saw, once the question is asked again', () => {
+  const kept = () => JSON.stringify(new HandoffStore(root, 'p1', () => vault).load('acc', GROUP))
+  const sentTo = (seat: Seat) => group.list().filter((one) => one.channelId === seat.channelId).map((one) => one.text)
+  /** The bot that made the Group writes its work itself, so the words are known. */
+  const first = async (q: HandoffQuestion) => {
+    await handoffs.note(q, group.info())
+    return handoffs.take(q, block(SITE, 'WORDS OF THE FIRST'), group.info())
+  }
+  beforeEach(() => { creator = { botId: CEO.botId, version: 1 } })
+
+  it('goes out when its answer is posted', async () => {
+    const q = question(CEO)
+    handoffs.done(q, [await first(q)])
+    await idle()
+    expect(sentTo(SITE)).toEqual([expect.stringContaining('WORDS OF THE FIRST')])
+  })
+
+  it.each([['at once', false], ['after a restart', true]] as const)('is gone when the next answer gives none, %s', async (_, stopped) => {
+    const q = question(CEO)
+    await first(q)
+    expect(kept()).toContain('WORDS OF THE FIRST')
+    if (stopped) await restart()
+    await answer(q, 'Nothing to do')
+    await handoffs.kick(GROUP)
+    await restart()
+    expect(group.list()).toEqual([])
+    expect(kept()).not.toContain('WORDS OF THE FIRST')
+  })
+
+  it.each([['at once', false], ['after a restart', true]] as const)('gives way to the work of the next answer, which goes once, %s', async (_, stopped) => {
+    const q = question(CEO)
+    await first(q)
+    if (stopped) await restart()
+    await answer(q, block(DESIGN, 'WORDS OF THE SECOND'))
+    await handoffs.kick(GROUP)
+    expect(sentTo(SITE)).toEqual([])
+    expect(sentTo(DESIGN)).toEqual([expect.stringContaining('WORDS OF THE SECOND')])
+    expect(kept()).not.toContain('WORDS OF THE FIRST')
+  })
+
+  it('never goes when it could not be dropped at that moment', async () => {
+    const q = question(CEO)
+    await first(q)
+    const locked = vi.spyOn(vault, 'decrypt').mockReturnValue(null)
+    const said = handoffs.take(q, 'Nothing to do', group.info())
+    locked.mockRestore()
+    handoffs.done(q, [said])
+    await idle()
+    await restart()
+    expect(said).toBe('Nothing to do')
+    expect(group.list()).toEqual([])
+    expect(kept()).not.toContain('WORDS OF THE FIRST')
+  })
+
+  it('leaves work that is out as it is, and the question it was a part of unanswered', async () => {
+    await answer(question(CEO), block(DESIGN, 'Make a page'))
+    const q = asQuestion(DESIGN)
+    await handoffs.note(q, group.info())
+    expect(handoffs.take(q, block(SITE, 'x'), group.info())).toContain('(Work for Site.)')
+    handoffs.take(q, 'Nothing to do', group.info())
+    await handoffs.kick(GROUP)
+    // Design was asked once more. Nothing tells the CEO that it did not answer.
+    expect(sentTo(CEO)).toEqual([])
+    await answer(q, 'The page is made')
+    expect(sentTo(CEO)).toEqual([expect.stringContaining('The page is made')])
+  })
+})
+
 describe('where a message comes from', () => {
   it('is a record from before the send, and stays through a lost answer and a restart', async () => {
     const early: string[] = []
