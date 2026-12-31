@@ -194,6 +194,20 @@ test.each([3, 150])('an object an earlier power loss left empty, which Git takes
   expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
 })
 
+test('an old commit whose copy of a file is damaged keeps the worktree, which has the only good one', async () => {
+  const f = await fixture()
+  writeFileSync(join(f.path, 'mine.txt'), 'committed long ago\n'); git(f.path, ['add', 'mine.txt'])
+  vi.stubEnv('GIT_COMMITTER_DATE', new Date(Date.now() - 2 * 24 * 60 * 60_000).toISOString())
+  try { git(f.path, ['commit', '-qm', 'mine']) } finally { vi.unstubAllEnvs() }
+  const id = git(f.path, ['rev-parse', 'HEAD:mine.txt']), object = join(f.repo, '.git', 'objects', id.slice(0, 2), id.slice(2))
+  rmSync(object, { force: true }); writeFileSync(object, '')
+  expect(git(f.path, ['status', '--porcelain'])).toBe('')
+  const before = filesOf(f.path)
+  expect(await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })).toEqual({ cannot: `Cannot be saved: Git's copy of a file in it is damaged (object ${id})` })
+  expect(filesOf(f.path)).toEqual(before)
+  expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+})
+
 test.each<[string, number, (path: string, f: Fixture) => boolean]>([
   ['an object', 3, (path) => /objects\/[0-9a-f]{2}\/[0-9a-f]+$/.test(path)],
   ['a folder of objects', 3, (path) => /objects\/[0-9a-f]{2}$/.test(path)],

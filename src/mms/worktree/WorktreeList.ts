@@ -63,15 +63,15 @@ export interface WorktreeSave { ref: string; commit: string; branch: string }
 /**
  * A worktree's one state. `live`: its folder is there. `trimmed`: there, with its dependency and build folders deleted,
  * and not used since.
- * `sweeping`: saved, and its folder is being deleted against the save from `aside`, where it was renamed to. `saved`:
- * its folder is gone and Git no longer registers it; the save holds its files and brings it back when it is used. Both
- * name the repository's common folder, where the save is.
+ * `sweeping`: saved, and its folder is being deleted against the save from `aside`, where it was renamed to; `folder`
+ * says which one it was (`folderIdAsync`). `saved`: its folder is gone and Git no longer registers it; the save holds its
+ * files and brings it back when it is used. Both name the repository's common folder, where the save is.
  * `lost`: its folder was deleted outside Mousse.
  */
 export type WorktreeState =
   | { kind: 'live' }
   | { kind: 'trimmed'; at: string }
-  | { kind: 'sweeping'; at: string; save: WorktreeSave; aside: string; commonDir: string }
+  | { kind: 'sweeping'; at: string; save: WorktreeSave; aside: string; folder: string; commonDir: string }
   | { kind: 'saved'; at: string; save: WorktreeSave; commonDir: string }
   | { kind: 'lost'; at: string }
 

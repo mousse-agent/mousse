@@ -42,7 +42,7 @@ function repository(): { root: string; repo: string; outside: string } {
 describe('which folders a trim deletes', () => {
   // The inputs, one folder each: a wholly ignored node_modules at the top and deep down; one with a tracked file; dist
   // with and without a package.json beside it; build without one; target with a Cargo.toml; a dist that is a Git checkout
-  // of its own; a node_modules that is a link; one on another drive; ignored things off the drop list (.env, cache/).
+  // of its own, or holds one; a node_modules whose files may not be deleted; a node_modules that is a link; one on another drive; ignored things off the drop list (.env, cache/).
   it('takes only drop-list folders Git ignores whole, a link as a link, and nothing on another drive or in its own checkout', async () => {
     const { repo, outside } = repository()
     write(join(repo, 'node_modules', 'pkg', 'index.js'))
@@ -56,20 +56,28 @@ describe('which folders a trim deletes', () => {
     mkdirSync(join(repo, 'linked')); symlinkSync(outside, join(repo, 'linked', 'node_modules'), 'dir')
     write(join(repo, 'device', 'node_modules', 'pkg', 'index.js')); otherDevice.add(join(repo, 'device', 'node_modules'))
     write(join(repo, 'site', 'package.json'), '{}'); write(join(repo, 'site', 'dist', '.git', 'HEAD'), 'ref: refs/heads/gh-pages'); write(join(repo, 'site', 'dist', 'index.html'))
+    write(join(repo, 'web2', 'package.json'), '{}'); write(join(repo, 'web2', 'dist', 'pages', '.git'), 'gitdir: elsewhere'); write(join(repo, 'web2', 'dist', 'pages', 'index.html'))
+    const closed = process.platform !== 'win32' && process.getuid?.() !== 0
+    if (closed) { write(join(repo, 'closed', 'node_modules', 'pkg', 'index.js')); chmodSync(join(repo, 'closed', 'node_modules'), 0o555) }
+    mkdirSync(join(repo, 'empty')); mkdirSync(join(repo, 'empty', 'node_modules'), { mode: 0o555 })
     write(join(repo, '.env'), 'SECRET=1'); write(join(repo, 'cache', 'blob'))
 
     // The root mount is above the worktree and holds it, as on any machine; it never stops a trim.
     const check = await checkTrimFolders(repo, ['/'])
+    if (closed) chmodSync(join(repo, 'closed', 'node_modules'), 0o755)
     expect(check.folders.sort((a, b) => a.folder.localeCompare(b.folder))).toEqual([
       { folder: 'crate/target', link: false },
+      { folder: 'empty/node_modules', link: false },
       { folder: 'linked/node_modules', link: true },
       { folder: 'node_modules', link: false },
       { folder: 'packages/a/node_modules', link: false },
       { folder: 'web/dist', link: false }
     ])
     expect(check.skipped.sort((a, b) => a.folder.localeCompare(b.folder))).toEqual([
+      ...(closed ? [{ folder: 'closed/node_modules', reason: 'Mousse may not delete files in closed/node_modules' }] : []),
       { folder: 'device/node_modules', reason: 'device/node_modules is on another drive or mount' },
-      { folder: 'site/dist', reason: 'site/dist is a Git checkout' }
+      { folder: 'site/dist', reason: 'site/dist is a Git checkout' },
+      { folder: 'web2/dist', reason: 'web2/dist/pages is a Git checkout' }
     ])
   })
 
@@ -186,10 +194,12 @@ describe('the catalogue of folders a build or an install makes again', () => {
     expect(readFileSync(join(repo, 'dist', '.env'), 'utf8')).toBe('SECRET=1')
   })
 
-  it('trims a name the project added at any depth, project file or not', async () => {
+  it('trims a name the project added at any depth, project file or not, with the checkouts in it', async () => {
     const { repo } = repository()
-    write(join(repo, 'docs', 'dist', 'site.html')); write(join(repo, 'a', 'cache', 'blob'))
-    expect((await checkTrimFolders(repo, ['/'], ['cache', 'dist'])).folders.map(({ folder }) => folder).sort()).toEqual(['a/cache', 'docs/dist'])
+    write(join(repo, 'docs', 'dist', 'site.html')); write(join(repo, 'a', 'cache', 'lib', '.git', 'HEAD'), 'ref: refs/heads/main')
+    const { folders } = await checkTrimFolders(repo, ['/'], ['cache', 'dist'])
+    expect(folders.map(({ folder }) => folder).sort()).toEqual(['a/cache', 'docs/dist'])
+    expect((await moveTrimFoldersAside(repo, folders, new TrimJournal(join(repo, '..', 'journal.json')), ['/'])).skipped).toEqual([])
   })
 })
 

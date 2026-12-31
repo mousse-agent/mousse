@@ -37,6 +37,8 @@ export async function unclaimedFolders(home: string, listed: readonly string[]):
   const listedReal = await Promise.all(listed.map((path) => canonicalPathAsync(path)))
   const found: UnclaimedFolder[] = []
   const visit = async (directory: string, label: string, depth: number): Promise<void> => {
+    // A worktree renamed aside while its save deletes it: Mousse's own, finished by the next run (`finishSweepsAsync`).
+    if (/^\..+\.sweep-[0-9a-f]+$/i.test(basename(directory))) return
     let stat
     try { stat = await lstat(directory) } catch { return }
     if (!stat.isDirectory() || stat.isSymbolicLink()) return
@@ -56,8 +58,6 @@ export async function unclaimedFolders(home: string, listed: readonly string[]):
     for (const name of names.sort()) {
       // A repository's folder in a chosen worktree folder holds its agents' folder and its marker beside the worktrees.
       if (kind === 'folder' && isReservedInRepositoryFolder(name)) continue
-      // A worktree renamed aside while its save deletes it: Mousse's own, finished by the next run (`finishSweepsAsync`).
-      if (/^\..+\.sweep-[0-9a-f]+$/i.test(name)) continue
       await visit(join(folder, name), `${kind === 'folder' ? basename(folder) : kind}/${name}`, 0)
     }
   }

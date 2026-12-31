@@ -9,15 +9,15 @@
  * - the path meanwhile: free, or taken by a folder, an empty folder, a file, a link or a worktree of the repository
  * - others at the same time: a commit or a staged change during the save, the repository's lease, a second finish
  * - the branch: still at the saved commit (comes back on it), moved on (comes back detached); never deleted
- * - can't save: a merge in progress
+ * - can't save: a merge in progress, a folder whose files may not be deleted, a submodule's repository, too many bytes
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentityAsync } from '../src/mms/git/RepositoryIdentity'
-import { finishSweepAsync, bringBackSavedAsync, releaseUnusedWorktreeAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
+import { finishSweepAsync, folderIdAsync, bringBackSavedAsync, releaseUnusedWorktreeAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
 import { resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import { WorktreeList, worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { takeSnapshotAsync } from '../src/mms/actions/snapshots'
@@ -141,7 +141,7 @@ test.each(stops)('a stop right after %s is finished at the next start, and every
   const saved = await saveWorktreeAsync(f.path, f.record.id)
   if ('cannot' in saved) throw new Error(saved.cannot)
   const aside = join(dirname(f.path), '.main.sweep-0a0a0a0a')
-  if (state === 'sweeping') await f.list.changeState(f.record.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: saved.save, aside, commonDir: saved.commonDir })
+  if (state === 'sweeping') await f.list.changeState(f.record.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: saved.save, aside, folder: await folderIdAsync(f.path), commonDir: saved.commonDir })
   leave(f, aside)
 
   const list = new WorktreeList(f.home)
@@ -163,6 +163,23 @@ test.each(stops)('a stop right after %s is finished at the next start, and every
   expect(git(f.path, ['diff', '--cached'])).toBe(staged)
   expect(git(f.path, ['branch', '--show-current'])).toBe('feature')
 }, 60_000)
+
+test('a stop right before the rename leaves the worktree to the person, who goes on working in it, and nothing of that is undone', async () => {
+  const f = await fixture()
+  dirty(f.path)
+  const saved = await saveWorktreeAsync(f.path, f.record.id)
+  if ('cannot' in saved) throw new Error(saved.cannot)
+  await f.list.changeState(f.record.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: saved.save, aside: join(dirname(f.path), '.main.sweep-0a0a0a0a'), folder: await folderIdAsync(f.path), commonDir: saved.commonDir })
+  writeFileSync(join(f.path, 'c.txt'), 'committed since\n'); git(f.path, ['add', 'c.txt']); git(f.path, ['commit', '-qm', 'since'])
+  git(f.path, ['checkout', '-q', '--', 'a.txt']); rmSync(join(f.path, 'run.sh'))
+  writeFileSync(join(f.path, 'b.txt'), 'staged since\n'); git(f.path, ['add', 'b.txt']); writeFileSync(join(f.path, 'b.txt'), 'and changed\n')
+  const before = [filesOf(f.path), git(f.path, ['status', '--porcelain']), git(f.path, ['diff', '--cached']), git(f.path, ['rev-parse', 'HEAD'])]
+
+  const back = await bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add: () => Promise.reject(new Error('it is there')) })
+  expect(back.state.kind).toBe('live')
+  expect([filesOf(f.path), git(f.path, ['status', '--porcelain']), git(f.path, ['diff', '--cached']), git(f.path, ['rev-parse', 'HEAD'])]).toEqual(before)
+  expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+})
 
 test.each<[string, (path: string, elsewhere: string) => void]>([
   ['a folder', (path) => { mkdirSync(join(path, 'build'), { recursive: true }); writeFileSync(join(path, 'build', 'a.txt'), 'made by a build\n') }],
@@ -200,11 +217,63 @@ test.each<[string, (path: string, elsewhere: string) => void]>([
 test('a worktree the person added at the path during the delete keeps its registration and its files', async () => {
   const f = await fixture()
   dirty(f.path)
+  const before = filesOf(f.path)
   let made = false
   const swept = await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined, beforeRemove: () => { if (!made) { made = true; git(f.repo, ['worktree', 'add', '-q', '--force', '-b', 'theirs', f.path]) } } })
   expect(swept).toMatchObject({ kept: expect.stringContaining(f.path) })
   expect(git(f.path, ['branch', '--show-current'])).toBe('theirs')
   expect(readFileSync(join(f.path, 'a.txt'), 'utf8')).toBe('first\n')
+  // The worktree there lacks what the delete took, which is only in the save: it stays saved, and comes back on use.
+  expect(await finishSweepAsync({ list: f.list, record: (await f.list.get(f.record.id))! })).toHaveProperty('saved')
+  expect(git(f.path, ['branch', '--show-current'])).toBe('theirs')
+  writeFileSync(join(f.path, 'theirs.txt'), 'theirs\n')
+  await bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add: () => Promise.reject(new Error('it is there')) })
+  expect(filesOf(f.path)).toEqual({ ...before, 'theirs.txt': 'theirs\n' })
+})
+
+test('a worktree of a project with a submodule comes back with its files, and again after a second time', async () => {
+  const f = await fixture()
+  // Git leaves a submodule as an empty folder in a new worktree.
+  git(f.path, ['update-index', '--add', '--cacheinfo', `160000,${git(f.repo, ['rev-parse', 'HEAD'])},sub`]); git(f.path, ['commit', '-qm', 'a submodule'])
+  mkdirSync(join(f.path, 'sub'))
+  dirty(f.path)
+  const before = filesOf(f.path), status = git(f.path, ['status', '--porcelain'])
+  for (let time = 1; time <= 2; time++) {
+    expect(await sweepWorktreeAsync({ list: f.list, record: (await f.list.get(f.record.id))!, stillDue: () => undefined })).toHaveProperty('saved')
+    await bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add: f.add })
+    expect(filesOf(f.path)).toEqual(before)
+    expect(git(f.path, ['status', '--porcelain'])).toBe(status)
+    expect(readdirSync(join(f.path, 'sub'))).toEqual([])
+    await vi.waitFor(() => expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe(''))
+  }
+})
+
+// Each would be found only once the folder is half deleted, or not at all.
+test.each<[string, string, boolean, (f: Awaited<ReturnType<typeof fixture>>) => void]>([
+  ['a folder whose files may not be deleted', 'Mousse may not delete files in locked/ro', process.platform === 'win32' || process.getuid?.() === 0, (f) => {
+    mkdirSync(join(f.path, 'empty'), { mode: 0o555 })
+    mkdirSync(join(f.path, 'locked', 'ro'), { recursive: true }); writeFileSync(join(f.path, 'locked', 'ro', 'x.txt'), 'x'); chmodSync(join(f.path, 'locked', 'ro'), 0o555)
+    undo.push(() => chmodSync(join(f.path, 'locked', 'ro'), 0o755))
+  }],
+  ["a submodule's repository, its files taken out", 'Contains another repository (a submodule)', false, (f) => { mkdirSync(join(git(f.path, ['rev-parse', '--absolute-git-dir']), 'modules', 'sub'), { recursive: true }) }]
+])('%s keeps the worktree whole', async (_name, cannot, skipped, make) => {
+  if (skipped) return
+  const f = await fixture()
+  dirty(f.path); make(f)
+  const before = filesOf(f.path)
+  expect(await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })).toEqual({ cannot })
+  expect(filesOf(f.path)).toEqual(before)
+  expect((await f.list.get(f.record.id))!.state.kind).toBe('live')
+  expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+})
+
+test('files that are hard links of each other go in one delete', async () => {
+  const f = await fixture()
+  for (let pair = 0; pair < 8; pair++) { writeFileSync(join(f.path, `one-${pair}.txt`), `pair ${pair}\n`); linkSync(join(f.path, `one-${pair}.txt`), join(f.path, `two-${pair}.txt`)) }
+  const before = filesOf(f.path)
+  expect(await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })).toHaveProperty('saved')
+  await bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add: f.add })
+  expect(filesOf(f.path)).toEqual(before)
 })
 
 test.each<[string, (path: string) => void]>([
@@ -368,11 +437,13 @@ test('a bring back stopped after Git registered the worktree, before its files, 
   expect(filesOf(f.path)).toEqual(before)
 })
 
-test('a worktree with more changed bytes than a bring back can write is not saved', async () => {
+test('a worktree with more changed bytes than a bring back can write is not saved, and leaves nothing in the repository', async () => {
   const f = await fixture()
   writeFileSync(join(f.path, 'big.bin'), Buffer.alloc(2 * 1024 * 1024, 1))
+  const objects = git(f.repo, ['count-objects'])
   expect(await saveWorktreeAsync(f.path, f.record.id, 1024 * 1024)).toEqual({ cannot: 'Cannot save: more than 1 MB of changed files' })
   expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+  expect(git(f.repo, ['count-objects'])).toBe(objects)
   expect(statSync(join(f.path, 'big.bin')).size).toBe(2 * 1024 * 1024)
 })
 

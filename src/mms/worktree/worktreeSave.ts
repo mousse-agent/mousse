@@ -10,7 +10,7 @@ import { acquireRepositoryLease, RepositoryLeaseBusyError, type RepositoryLeaseH
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
 import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
 import { renameFolderAsync } from '../lifecycle/renameFolder'
-import { deleteVerifiedAsync, unregisterDeletedAsync, walkOwnedContentAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
+import { deleteVerifiedAsync, mayDeleteInAsync, unregisterDeletedAsync, walkOwnedContentAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
 import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing, sizeText } from './ignoredContent'
 import { settledCommitAsync, syncFilesAsync, syncFolderAsync, syncObjectsAsync, syncRefAsync } from './saveOnDisk'
@@ -26,8 +26,8 @@ const { access, chmod, copyFile, lstat, mkdir, readFile, readlink, rename, rm, r
  *   Its tree is every file of the folder byte for byte (tracked, untracked and small ignored files, Git's filters left
  *   out, so nothing is converted), and its second parent holds the staged state (the index's tree). Nothing in the
  *   worktree is written: the files are read, and the index is read from a copy. Mousse's own control files stay out.
- *   It cannot be saved with a merge, rebase or conflict in progress, another repository inside it, or more ignored files
- *   than the 1,000-file and 16 MB limits. The save is read back and synced to the disk before anything relies on it
+ *   It cannot be saved with a merge, rebase or conflict in progress, another repository inside it, a folder whose files
+ *   may not be deleted, or more ignored files than the 1,000-file and 16 MB limits. The save is read back and synced to the disk before anything relies on it
  *   (`saveOnDisk.ts`), so a power loss right after the delete loses nothing.
  * - **Delete** ({@link sweepWorktreeAsync}, {@link finishSweepAsync}): the record says `sweeping` with the save, the folder
  *   is renamed aside in its own folder and deleted entry by entry against the save with the verified deleter
@@ -240,6 +240,10 @@ export async function saveProblemAsync(path: string, trimmed: readonly string[] 
   const operation = await operationInProgressAsync(path)
   if (operation) return `Has a ${operation} in progress`
   if (await read(['ls-files', '-u', '-z'])) return 'Has unresolved conflicts'
+  // The repositories of its submodules are in Git's own folder for the worktree, and go with it: with the submodule's files
+  // taken out (`git submodule deinit`) nothing in the folder shows them, and commits may be only there.
+  const registration = await worktreeRegistrationOf(path)
+  if (!('problem' in registration) && await present(join(registration.adminDir, 'modules'))) return 'Contains another repository (a submodule)'
   const skip = new Set(trimmed)
   const ignored = parseIgnoredListing(await read([...IGNORED_LISTING_ARGS])).filter((entry) => !CONTROL_FILES.has(entry.replace(/\/$/, '')) && !skip.has(entry.replace(/\/$/, '')))
   if (!ignored.length) return undefined
@@ -276,18 +280,20 @@ async function saveDriversOff(path: string, recordId: string, limitBytes: number
     const message = (error as Error).message
     return { cannot: /Nested repository/.test(message) ? 'Contains another repository' : `Cannot be saved: ${message}` }
   }
+  for (const { kind, path: folder } of proof) if (kind === 'directory' && !await mayDeleteInAsync(join(path, folder))) return { cannot: `Mousse may not delete files in ${folder || 'its top folder'}` }
   const state = await gitStateOf(path, adminDir)
   if ('cannot' in state) return state
   const { base, branch, staged } = state
   const git = repositoryGit(commonDir)
   const saved = proof.filter((entry) => entry.kind !== 'directory' && !CONTROL_FILES.has(entry.path))
+  // Told from the walk, before anything is written: a worktree that stays would otherwise fill the repository at every try.
+  const committed = await treeEntries(git, `${base}^{tree}`)
+  if (saved.reduce((sum, entry) => sum + (holds(committed, entry) ? 0 : entry.bytes), 0) > limitBytes) return { cannot: `Cannot save: more than ${Math.round(limitBytes / 1024 / 1024)} MB of changed files` }
   const changed = await writeBlobs(git, path, saved)
   if (changed) return { cannot: changed }
   const ref = savedRef(recordId)
   try {
     const tree = await buildTree(git, commonDir, objectFormat, undefined, saved)
-    const restoreBytes = await bytesToWrite(git, `${base}^{tree}`, tree)
-    if (restoreBytes > limitBytes) return { cannot: `Cannot save: more than ${Math.round(limitBytes / 1024 / 1024)} MB of changed files` }
     const stagedCommit = await git(['commit-tree', staged, '-p', base, '-m', 'Staged state of a saved worktree'], { env: mousseCommitEnvNow() })
     const commit = await commitSave(git, commonDir, { tree, base, staged: stagedCommit, ref, objectFormat, settled: await settledCommitAsync(git, base) })
     // Run after the save is made, so it turns the drivers off itself: reading the staged state can run a filter.
@@ -328,6 +334,12 @@ async function headAt(root: string): Promise<string | undefined> {
     if (!pointer) return undefined
     return await lifecycleGitAsync(resolve(root, pointer), ['rev-parse', '--verify', 'HEAD^{commit}'])
   } catch { return undefined }
+}
+
+/** Which folder is at `path`: another made there later has another number or time of birth, whatever is in it. */
+export async function folderIdAsync(path: string): Promise<string> {
+  const { ino, birthtimeNs } = await lstat(path, { bigint: true })
+  return `${ino}:${birthtimeNs}`
 }
 
 export type SweepOutcome = { saved: WorktreeRecord } | { cannot: string } | { kept: string } | { restored: WorktreeRecord }
@@ -379,7 +391,7 @@ async function sweep(input: Parameters<typeof sweepWorktreeAsync>[0]): Promise<S
     }
     // Synced before this returns, as every record is: from here a restart finishes the delete from the save.
     let sweeping: WorktreeRecord | undefined
-    try { sweeping = await list.changeState(record.id, ['live', 'trimmed'], { kind: 'sweeping', at: iso(now()), save, aside, commonDir }) }
+    try { sweeping = await list.changeState(record.id, ['live', 'trimmed'], { kind: 'sweeping', at: iso(now()), save, aside, folder: await folderIdAsync(record.path), commonDir }) }
     catch (error) { return back(`The worktree record could not be written (${(error as Error).message})`) }
     if (!sweeping) return { kept: 'The worktree changed since it was checked' }
     try {
@@ -439,10 +451,13 @@ async function finish(input: Parameters<typeof finishSweepAsync>[0] & { proof?: 
   if (!await present(aside)) {
     // Never renamed aside (a stop right before): still the worktree, when Git registers it there for this repository.
     if (await worktreeOfRepositoryAt(commonDir, record.path)) {
-      const restored = await list.changeState(record.id, ['sweeping'], { kind: 'live' })
-      if (!restored) return { kept: 'The worktree changed since it was checked' }
+      // Another folder than the one saved was made there after the delete: the save is the only copy, and stays.
+      const same = record.state.folder === await folderIdAsync(record.path)
+      const next = await list.changeState(record.id, ['sweeping'], same ? { kind: 'live' } : { kind: 'saved', at: iso(now()), save, commonDir })
+      if (!next) return { kept: 'The worktree changed since it was checked' }
+      if (!same) return { saved: next }
       await dropSave(commonDir, save)
-      return { restored }
+      return { restored: next }
     }
   } else {
     // The rename is on the disk before the first file goes: after a power loss, a folder back at its path with files
@@ -613,8 +628,9 @@ async function writeSavedFiles(git: ReturnType<typeof repositoryGit>, root: stri
   const fields = (await git(['diff-tree', '-r', '-z', '--no-renames', fromTree, toTree])).split('\0').filter(Boolean)
   const changes: Array<{ path: string; mode: string; head: string; blob: string; status: string }> = []
   for (let index = 0; index + 1 < fields.length; index += 2) {
-    // ":<old mode> <new mode> <old id> <new id> <status>", then the path.
-    const change = /^:\d+ (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])/.exec(fields[index]!)
+    // ":<old mode> <new mode> <old id> <new id> <status>", then the path. A save holds files and links, so a submodule, an
+    // empty folder in a worktree, reads as removed: its folder stays.
+    const change = /^:(?!160000 0)\d+ (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])/.exec(fields[index]!)
     if (change && change[1] !== '160000') changes.push({ path: fields[index + 1]!, mode: change[1]!, head: change[2]!, blob: change[3]!, status: change[4]! })
   }
   // A file already there is replaced only while it is HEAD's version (as Git reads it) and not yet the saved one: one

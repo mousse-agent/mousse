@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { BigIntStats, Stats } from 'node:fs'
+import { constants, type BigIntStats, type Stats } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { plainFs, plainFsPromises } from '../data/plainFs'
 import { assertLifecyclePathAsync } from './ResourceLifecycleStore'
@@ -7,7 +7,7 @@ import { lifecycleGitAsync } from './lifecycleGit'
 import { findListedWorktreeAsync } from './worktreeRegistry'
 import { worktreeRegistrationOf } from '../worktree/worktreeLayout'
 
-const { lstat, open, readdir, readlink, rm, rmdir } = plainFsPromises
+const { access, lstat, open, readdir, readlink, rm, rmdir } = plainFsPromises
 const { closeSync, lstatSync, openSync, readlinkSync, readSync, rmdirSync, unlinkSync } = plainFs
 
 /**
@@ -204,6 +204,14 @@ export function assertFrozenEntryUnchanged(proof: FrozenEntryProof): void {
   if (current !== proof.entry.digest) throw new Error('Frozen content changed before mutation')
 }
 
+/**
+ * Whether Mousse may delete what is in the folder at `path`: not in a read-only one, or another user's, as a container
+ * leaves them, unless it is empty. Asked before a folder is taken apart, which would stop there halfway. Windows says so at the rename.
+ */
+export async function mayDeleteInAsync(path: string): Promise<boolean> {
+  return process.platform === 'win32' || access(path, constants.W_OK | constants.X_OK).then(() => true, () => readdir(path).then((names) => !names.length, () => false))
+}
+
 /** A folder changed between the check that allowed its deletion and the moment the deletion would start. Nothing was deleted. */
 export class FolderChanged extends Error {
   constructor() { super('Files in it changed right before it would have been deleted') }
@@ -312,7 +320,8 @@ export async function walkOwnedContentAsync(root: string, skipRootGit = false, o
     const hashes = await fileHashesAsync(path, Number(before.size), options.objectFormat)
     const after = await lstat(path, { bigint: true })
     if (statSignature(after) !== statSignature(before) || Number(before.size) !== entry.bytes) throw new Error('Owned content changed while it was read')
-    Object.assign(entry, hashes, { signature: statSignature(before), coarse: coarseTimes(before) })
+    // Removing one of a file's hard links changes what `lstat` says of the others, so each is read again right before it goes.
+    Object.assign(entry, hashes, { signature: statSignature(before), coarse: coarseTimes(before) || before.nlink > 1n })
   }
   const schedule = async (entry: ContentEntry, path: string): Promise<void> => {
     while (reading.size >= READ_AHEAD) await Promise.race(reading)

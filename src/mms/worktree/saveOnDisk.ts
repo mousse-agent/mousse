@@ -62,18 +62,26 @@ export async function settledCommitAsync(git: Git, commit: string): Promise<stri
 }
 
 /**
- * Reads back every loose object `commit` needs that `settled` does not, and puts it on the disk. One that is not loose is
- * in a pack, which Git syncs, or in another repository's store. Throws when one is missing, damaged or cannot be synced.
+ * Reads back every loose object of the files `commit` holds, and puts those `settled` does not have on the disk. One that is
+ * not loose is in a pack, which Git syncs, or in another repository's store. Throws when one is missing, damaged or cannot
+ * be synced.
  */
 export async function syncObjectsAsync(git: Git, commonDir: string, objectFormat: 'sha1' | 'sha256', commit: string, settled: string | undefined): Promise<void> {
   const objects = join(commonDir, 'objects')
   const loosePath = (id: string): string => join(objects, id.slice(0, 2), id.slice(2))
-  // What a partial clone never fetched is not needed: nothing of it was in the worktree.
-  const listed = await git(['rev-list', '--objects', '--missing=allow-promisor', commit, ...(settled ? ['--not', settled] : [])])
-  const loose: string[] = []
-  await each(listed.split(/\r?\n/).map((line) => line.split(' ')[0]!), async (id) => { if (await lstat(loosePath(id)).catch(() => undefined)) loose.push(id) })
+  const looseOf = async (wanted: string[], known: ReadonlySet<string>): Promise<string[]> => {
+    // What a partial clone never fetched is not needed: nothing of it was in the worktree.
+    const listed = (await git(['rev-list', '--objects', '--missing=allow-promisor', ...wanted])).split(/\r?\n/).map((line) => line.split(' ')[0]!)
+    const found: string[] = []
+    await each(listed.filter((id) => id && !known.has(id)), async (id) => { if (await lstat(loosePath(id)).catch(() => undefined)) found.push(id) })
+    return found
+  }
+  const loose = await looseOf([commit, ...(settled ? ['--not', settled] : [])], new Set())
+  // An older object is on the disk, but a power loss back then may have left it empty, and Git took it as it is: the file in
+  // the worktree is then the only good copy.
+  if (settled) await each(await looseOf([`${commit}^{tree}`], new Set(loose)), (id) => readObject(loosePath(id), id, objectFormat))
   if (loose.length < PACK_FROM) {
-    await each(loose, (id) => syncObject(loosePath(id), id, objectFormat))
+    await each(loose, (id) => readObject(loosePath(id), id, objectFormat, true))
     await each(new Set([...loose.map((id) => dirname(loosePath(id))), objects]), syncFolderAsync)
     return
   }
@@ -83,8 +91,8 @@ export async function syncObjectsAsync(git: Git, commonDir: string, objectFormat
   if (!windows) await syncFilesAsync(objects, packs.flatMap((name) => ['pack', 'idx', 'rev'].map((kind) => join(objects, 'pack', `pack-${name}.${kind}`))))
 }
 
-/** Reads a loose object back, whole, and syncs it. */
-async function syncObject(path: string, id: string, objectFormat: 'sha1' | 'sha256'): Promise<void> {
+/** Reads a loose object back, whole, and with `sync` puts it on the disk. */
+async function readObject(path: string, id: string, objectFormat: 'sha1' | 'sha256', sync = false): Promise<void> {
   const file = await open(path, 'r')
   try {
     const digest = createHash(objectFormat)
@@ -95,7 +103,7 @@ async function syncObject(path: string, id: string, objectFormat: 'sha1' | 'sha2
     } catch (error) { if (!(error as NodeJS.ErrnoException).code?.startsWith('Z_')) throw error }
     if (found !== id) throw new Error(`Git's copy of a file in it is damaged (object ${id})`)
     // A loose object is read only, which Windows does not sync from outside; Git for Windows did when it wrote it.
-    if (!windows) await file.sync()
+    if (sync && !windows) await file.sync()
   } finally { await file.close() }
 }
 

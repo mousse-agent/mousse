@@ -25,6 +25,7 @@ import type { ResourceLifecycleStore } from './ResourceLifecycleStore'
 import { StorageFacts, type FolderFacts } from './StorageFacts'
 import type { PolicySnapshot, StoragePolicyStore } from './StoragePolicyStore'
 import { dueForRemoval, lastUse, planCleanup, plural, SETTLE_MS, trimmable, TRY_AGAIN_MS, type PlanEntry, type WorktreeDecision, type WorktreeFacts } from './storagePlan'
+import { mayDeleteInAsync } from './verifiedDelete'
 
 const HOUR_MS = 60 * 60_000
 const DAY_MS = 24 * HOUR_MS
@@ -638,7 +639,12 @@ export class StorageCleanupService {
     if (current.keepReady && !record.keepReady) return 'Kept ready'
     if (!asked && !ended && (current.lastUsedAt !== record.lastUsedAt || (await lookAtWorktree(current.path)).content !== facts?.content)) return USED_SINCE
     if (await worktreeLockedAsync(current.path)) return LOCKED_REASON
-    return (await (this.deps.outsideUse ?? readOutsideUse)()).in(current.path) ?? this.deps.worktreeList!.inUse(current)
+    return await this.usedOutside(current.path) ?? this.deps.worktreeList!.inUse(current)
+  }
+
+  /** Why a program outside Mousse uses the folder at `path`, or undefined. */
+  private async usedOutside(path: string): Promise<string | undefined> {
+    return (await (this.deps.outsideUse ?? readOutsideUse)()).in(path)
   }
 
   /**
@@ -746,7 +752,8 @@ export class StorageCleanupService {
       }
       const current = await list.get(record.id)
       if (!current) return kept('Worktree changed since check')
-      const swept = await sweepWorktreeAsync({ list, record: current, now: this.now, stillDue })
+      // The trim and the save take a while: a program may work in the folder since.
+      const swept = await sweepWorktreeAsync({ list, record: current, now: this.now, stillDue, afterSave: () => this.usedOutside(current.path) })
       if ('saved' in swept) {
         const bytes = (facts?.bytes ?? 0) + (trimmed?.bytes ?? 0)
         return { ...kept(ended ? `${ended}; its work is saved` : `Unused for ${plural(this.unusedDays(entry), 'day')}; saved, and it comes back when the thread is used`), bytes, ...(facts?.approximate || trimmed?.approximate ? { bytesApproximate: true } : {}), outcome: 'removed' }
@@ -950,7 +957,7 @@ export class StorageCleanupService {
 
   /** Why any profile uses a folder Mousse did not make (`WorktreeList.pathInUse`), or a program outside does. */
   private async folderInUse(path: string): Promise<string | undefined> {
-    return (await (this.deps.outsideUse ?? readOutsideUse)()).in(path) ?? this.deps.worktreeList!.pathInUse(path)
+    return await this.usedOutside(path) ?? this.deps.worktreeList!.pathInUse(path)
   }
 
   /** A row's action: it takes its turn on the disk, and its row is looked at again whether it worked or not. */
@@ -1096,7 +1103,7 @@ export class StorageCleanupService {
     try {
       const trim = await checkTrimFolders(path, mounts)
       if (trim.folders.length) await this.deleteMoved(record, await this.moveAside(record, trim.folders, { days: 0 }, mounts, stillDue))
-      const swept = await sweepWorktreeAsync({ list, record: await list.get(record.id) ?? record, now: this.now, stillDue })
+      const swept = await sweepWorktreeAsync({ list, record: await list.get(record.id) ?? record, now: this.now, stillDue, afterSave: () => this.usedOutside(path) })
       if (!('saved' in swept)) throw new Error('cannot' in swept ? swept.cannot : 'kept' in swept ? swept.kept : 'The worktree changed since it was checked')
     } catch (error) {
       // Not saved: the folder stays as it was, and is listed again as one Mousse did not make.
@@ -1130,7 +1137,12 @@ export class StorageCleanupService {
   /** Deletes ignored folders (whole, as Git lists them) a save cannot hold, renamed aside first, as a trim does. */
   private async deleteIgnoredFolders(path: string, folders: readonly string[], mounts: readonly string[] | undefined, stillDue: () => string | undefined): Promise<void> {
     if (!folders.length) return
-    const moved = await moveTrimFoldersAside(path, folders.map((folder) => ({ folder, link: false })), this.journal, mounts, stillDue)
+    // Before any is moved: what was moved goes, so a Remove that fails after that has deleted some.
+    for (const folder of folders) {
+      if (!await mayDeleteInAsync(join(path, folder))) throw new Error(`Mousse may not delete files in ${folder}`)
+      if (await present(join(path, folder, '.git'))) throw new Error(`${folder} is a Git checkout`)
+    }
+    const moved = await moveTrimFoldersAside(path, folders.map((folder) => ({ folder, link: false, named: true })), this.journal, mounts, stillDue)
     if (moved.skipped.length) throw new Error(moved.skipped[0]!.reason)
     for (const { aside } of moved.moved) await deleteAside(aside, this.journal)
   }

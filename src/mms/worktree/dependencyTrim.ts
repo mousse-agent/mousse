@@ -5,7 +5,9 @@ import { plainFs, plainFsPromises } from '../data/plainFs'
 import { readOnlyGitAsync } from '../git/readOnlyGit'
 import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
 import { assertLifecyclePathAsync } from '../lifecycle/ResourceLifecycleStore'
+import { mayDeleteInAsync } from '../lifecycle/verifiedDelete'
 import { IGNORED_LISTING_ARGS, parseIgnoredListing } from './ignoredContent'
+import { disconnectedWorktreeFolder } from './worktreeLayout'
 
 const { lstat, readdir, readFile, realpath, rename, rm, rmdir, unlink } = plainFsPromises
 const { readFileSync, unlinkSync } = plainFs
@@ -82,8 +84,11 @@ const ASIDE = /^[^/\\]+\.mousse-trim-[0-9a-f]{12}$/i
 const GIT_FOLDERS = 100
 const foldCase = process.platform === 'win32' || process.platform === 'darwin'
 
-/** One folder to trim, relative to the worktree with `/`; `link` when it is a link or junction, which loses only itself. */
-export interface TrimFolder { folder: string; link: boolean }
+/**
+ * One folder to trim, relative to the worktree with `/`; `link` when it is a link or junction, which loses only itself.
+ * `named`: a person named this folder, so it goes with the checkouts in it.
+ */
+export interface TrimFolder { folder: string; link: boolean; named?: true }
 export interface TrimCheck { folders: TrimFolder[]; skipped: Array<{ folder: string; reason: string }> }
 
 const nameOf = (folder: string): string => foldCase ? basename(folder).toLowerCase() : basename(folder)
@@ -132,9 +137,10 @@ async function holdsMount(root: string, mounts: readonly string[] | undefined): 
  * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a linked `node_modules`, or a real folder Git
  * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A folder other than
  * `node_modules` (build output, or a project's own name) with a `.git` directly in it is a checkout of its own (a
- * gh-pages worktree, say). One that also holds what no build writes stays, but for its `parts`.
+ * gh-pages worktree, say), and one with a `.git` in a folder of it holds one, whose files no build makes: it goes only
+ * when a person `named` it. One that also holds what no build writes stays, but for its `parts`.
  */
-async function problem(root: string, folder: string, whole: boolean, rootDevice: number): Promise<{ reason: string; parts?: string[] } | { link: boolean }> {
+async function problem(root: string, folder: string, whole: boolean, rootDevice: number, named = false): Promise<{ reason: string; parts?: string[] } | { link: boolean }> {
   const path = resolve(root, folder)
   try { await assertLifecyclePathAsync(root, dirname(path)) } catch { return { reason: `A folder above ${folder} is a link` } }
   let stat
@@ -143,14 +149,16 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
   // Git lists a folder with a trailing `/` only when it ignores all of it; without one, it saw a link or a file there.
   if (!stat.isDirectory() || !whole) return { reason: `${folder} is not a folder Git ignores whole` }
   if (stat.dev !== rootDevice) return { reason: `${folder} is on another drive or mount` }
-  if (nameOf(folder) !== 'node_modules' && await present(join(path, '.git'))) return { reason: `${folder} is a Git checkout` }
+  if (!await mayDeleteInAsync(path)) return { reason: `Mousse may not delete files in ${folder}` }
+  if (nameOf(folder) === 'node_modules') return { link: false }
+  let inside
+  try { inside = await readdir(path, { withFileTypes: true }) } catch { return { reason: `${folder} could not be read` } }
+  if (await present(join(path, '.git'))) return { reason: `${folder} is a Git checkout` }
+  if (!named) for (const entry of inside) if (entry.isDirectory() && await present(join(path, entry.name, '.git'))) return { reason: `${folder}/${entry.name} is a Git checkout` }
+  const entries = inside.map(({ name }) => name)
   const kind = await rebuildable(root, folder)
-  if (kind?.unless) {
-    let entries: string[]
-    try { entries = await readdir(path) } catch { return { reason: `${folder} could not be read` } }
-    const theirs = entries.find(kind.unless)
-    if (theirs) return { reason: `${folder} also holds ${theirs}`, parts: entries.filter((entry) => kind.parts?.test(entry)).map((entry) => `${folder}/${entry}`) }
-  }
+  const theirs = kind?.unless && entries.find(kind.unless)
+  if (theirs) return { reason: `${folder} also holds ${theirs}`, parts: entries.filter((entry) => kind.parts?.test(entry)).map((entry) => `${folder}/${entry}`) }
   return { link: false }
 }
 
@@ -164,12 +172,13 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
 export async function checkTrimFolders(worktree: string, mounts: readonly string[] | undefined, extra: readonly string[] = []): Promise<TrimCheck> {
   const listed = parseIgnoredListing(await readOnlyGitAsync(worktree, [...IGNORED_LISTING_ARGS], LISTING_MAX_BUFFER))
   const extraNames = new Set(extra.map(nameOf))
-  const candidates: Array<{ folder: string; whole: boolean }> = []
+  const candidates: Array<{ folder: string; whole: boolean; named: boolean }> = []
   for (const entry of listed) {
     const folder = entry.replace(/\/$/, '')
     const whole = entry.endsWith('/')
     if (!folder || !whole && nameOf(folder) !== 'node_modules') continue
-    if (whole && extraNames.has(nameOf(folder)) || await rebuildable(worktree, folder)) candidates.push({ folder, whole })
+    const named = whole && extraNames.has(nameOf(folder))
+    if (named || await rebuildable(worktree, folder)) candidates.push({ folder, whole, named })
   }
   const result: TrimCheck = { folders: [], skipped: [] }
   if (!candidates.length) return result
@@ -183,12 +192,12 @@ export async function checkTrimFolders(worktree: string, mounts: readonly string
   }
   const rootDevice = (await lstat(worktree)).dev
   // A folder that stays may add its parts to the end.
-  for (const { folder, whole } of candidates) {
+  for (const { folder, whole, named } of candidates) {
     if (tracked.some((path) => path === folder || path.startsWith(`${folder}/`))) { result.skipped.push({ folder, reason: `${folder} has tracked files` }); continue }
-    const found = await problem(worktree, folder, whole, rootDevice)
-    if ('link' in found) { result.folders.push({ folder, link: found.link }); continue }
+    const found = await problem(worktree, folder, whole, rootDevice, named)
+    if ('link' in found) { result.folders.push({ folder, link: found.link, ...(named ? { named } : {}) }); continue }
     result.skipped.push({ folder, reason: found.reason })
-    for (const part of found.parts ?? []) candidates.push({ folder: part, whole: true })
+    for (const part of found.parts ?? []) candidates.push({ folder: part, whole: true, named: false })
   }
   return result
 }
@@ -231,8 +240,8 @@ export async function moveTrimFoldersAside(root: string, folders: readonly TrimF
   const rootDevice = (await lstat(root)).dev
   const mounted = await holdsMount(root, mounts)
   if (mounted) return { ...result, skipped: folders.map(({ folder }) => ({ folder, reason: mounted })) }
-  for (const { folder, link } of folders) {
-    const found = await problem(root, folder, !link, rootDevice)
+  for (const { folder, link, named } of folders) {
+    const found = await problem(root, folder, !link, rootDevice, named)
     const busy = inUse()
     if (busy) { result.skipped.push({ folder, reason: busy }); break }
     if ('reason' in found) { result.skipped.push({ folder, reason: found.reason }); continue }
@@ -274,7 +283,7 @@ export async function deleteTrimLeftovers(journal: TrimJournal): Promise<number>
   let deleted = 0
   for (const aside of journal.list()) {
     let stat
-    try { stat = await lstat(aside) } catch { journal.remove(aside); continue }
+    try { stat = await lstat(aside) } catch { if (!await disconnectedWorktreeFolder(aside)) journal.remove(aside); continue }
     if (!ASIDE.test(basename(aside)) || stat.isSymbolicLink() || !stat.isDirectory()) { journal.remove(aside); continue }
     try { await deleteAside(aside, journal); deleted += 1 } catch { /* Tried again at the next run. */ }
   }

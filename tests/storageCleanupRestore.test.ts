@@ -156,7 +156,7 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     const record = await mms.worktreeList.atPath(worktreePath)
     const open = (cwd = worktreePath) => gui.request<{ ptyId: string }>('pty.create', { threadId: '__unbound__', agentId: 'project-terminal', cwd })
     const aside = `${worktreePath}.aside`
-    await mms.worktreeList.changeState(record!.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: { ref: 'refs/mousse/saved/none', commit: git(f.repo, 'rev-parse', 'HEAD'), branch: record!.branch }, aside, commonDir: join(f.repo, '.git') })
+    await mms.worktreeList.changeState(record!.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: { ref: 'refs/mousse/saved/none', commit: git(f.repo, 'rev-parse', 'HEAD'), branch: record!.branch }, aside, folder: '', commonDir: join(f.repo, '.git') })
     await expect(open()).rejects.toThrow('being put away')
     // Nor in the folder it is moved to before its files go.
     mkdirSync(aside)

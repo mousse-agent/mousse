@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { execSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { type StorageCleanupItem, type StorageCleanupReport, type StoragePolicy } from '../src/shared/storage'
@@ -14,6 +14,7 @@ import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
 import * as dependencyTrim from '../src/mms/worktree/dependencyTrim'
 import { takeTrimNote, trimJournalPath } from '../src/mms/worktree/dependencyTrim'
 import type { OutsideUse } from '../src/mms/worktree/outsideUse'
+import { unclaimedFolders } from '../src/mms/worktree/storagePage'
 import * as verifiedDelete from '../src/mms/lifecycle/verifiedDelete'
 import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
@@ -203,6 +204,16 @@ describe('unused worktrees are saved, removed, and come back', () => {
     expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
   }, 60_000)
 
+  it('stays when a program outside Mousse starts to work in it while it is trimmed and saved', async () => {
+    let looks = 0
+    const f = fixture({ outsideUse: async () => { const during = ++looks > 1; return { in: () => during ? 'bash is running in this folder' : undefined } } }); setPolicy(f, unused(14))
+    f.clockState.offset = 40 * DAY
+    expect(item(await f.service.run('manual'))).toMatchObject({ outcome: 'kept', reason: 'bash is running in this folder' })
+    expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toBe('first\n')
+    expect((await f.list.get('record-task'))!.state.kind).toBe('live')
+    expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+  }, 60_000)
+
   it('keeps one that cannot be saved where it is, trimmed, with the reason', async () => {
     const f = fixture(); setPolicy(f, unused(14))
     appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
@@ -218,6 +229,26 @@ describe('unused worktrees are saved, removed, and come back', () => {
     expect(existsSync(join(f.worktree, 'node_modules'))).toBe(false)
     expect(readFileSync(join(f.worktree, 'a.txt'), 'utf8')).toContain('<<<<<<<')
     expect((await f.list.get('record-task'))!.state.kind).toBe('trimmed')
+  }, 60_000)
+
+  it('is removed without the ignored folders a person confirmed, a clone among them, or stays with all of them', async () => {
+    const f = fixture(); setPolicy(f, unused(14))
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'clones/\ndata/\nphotos/\n')
+    for (const [folder, name] of [['clones/lib', 'x.txt'], ['data', 'db'], ['photos', 'photo.raw']] as const) { mkdirSync(join(f.worktree, folder), { recursive: true }); writeFileSync(join(f.worktree, folder, name), 'x') }
+    git(join(f.worktree, 'clones', 'lib'), ['init', '-q']); truncateSync(join(f.worktree, 'photos', 'photo.raw'), 17 * 1024 * 1024)
+    f.clockState.offset = 40 * DAY
+    await f.service.run('manual')
+    const row = async () => (await f.service.worktreeRows()).rows.find(({ id }) => id === 'record-task')!
+    expect(await row()).toMatchObject({ group: 'cannot-save', actions: expect.arrayContaining(['remove']) })
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(join(f.worktree, 'data'), 0o555)
+      await expect(f.service.removeWorktree('record-task', (await row()).confirm!)).rejects.toThrow('Mousse may not delete files in data')
+      expect(readdirSync(f.worktree).sort()).toEqual(expect.arrayContaining(['a.txt', 'clones', 'data', 'photos']))
+      chmodSync(join(f.worktree, 'data'), 0o755)
+    }
+    await f.service.removeWorktree('record-task', (await row()).confirm!)
+    expect((await f.list.get('record-task'))!.state.kind).toBe('saved')
+    expect(existsSync(f.worktree)).toBe(false)
   }, 60_000)
 
   it('never trims, saves or removes one Git has locked', async () => {
@@ -311,6 +342,9 @@ describe('worktrees whose thread is gone', () => {
     expect(swept).toMatchObject({ kept: expect.any(String) })
     const half = (await f.list.get('record-task'))!
     expect(half.state.kind).toBe('sweeping')
+    // What is left of it is Mousse's own, not a folder somebody made.
+    mkdirSync(join(f.worktree, '..', 'other')); writeFileSync(join(f.worktree, '..', 'other', 'file.txt'), 'x')
+    expect((await unclaimedFolders(f.home, [f.worktree])).map(({ label }) => label)).toEqual(['threads/task/other'])
     // The thread is deleted, and something still holds its folder's lease: the delete does not need it.
     const held = tryAcquireExecutionLease(f.location, { source: 'another holder' })!
     f.store.update('task', (record) => { record.state = 'purged' })
