@@ -22,7 +22,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's reply has one arrow in its corner for reactions, Reply, Copy and Read aloud. In a bot's chat and in Groups, double-click a word to select it, or the space beside a message to reply.
 - The line that shows what an agent is doing is calmer: each step stays long enough to read, and only the words that change move. "Thinking…" now shimmers, and stays in place until the reply starts.
 - Replies in threads are now written smoothly, word by word, and the page rises with them instead of jumping a paragraph at a time. A very long reply that arrives all at once still shows by paragraph. The setting is now called Smooth replies.
-- A bot you chose on your phone no longer stays at "Mousse is checking what became of it" when the time for your yes ran out.
 - Selecting text while a reply is still being written now takes the word you point at. The page holds still and your selection stays, then it follows the reply again.
 - Double-click inline code to select all of it.
 - A list item with several paragraphs no longer runs them together on one line.
