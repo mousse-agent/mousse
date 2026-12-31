@@ -112,10 +112,10 @@ let count = 0
  * What this window can't do without: its Groups, their details and their messages. The Groups client takes few requests
  * at a time, and one it refuses has every window read again. So nothing here takes a place while one of those is on its way.
  */
-let ahead: { requests: number; reading?: { key: string }; waiting: (() => void)[] } = { requests: 0, waiting: [] }
+let ahead: { requests: number; reading?: { key: string }; audience: (() => void)[]; waiting: (() => void)[] } = { requests: 0, audience: [], waiting: [] }
 const room = (now: typeof ahead) => {
   // Each looks for itself whether it may go now.
-  for (const go of now.waiting.splice(0)) go()
+  for (const go of [...now.audience.splice(0), ...now.waiting.splice(0)]) go()
 }
 export function goesFirst<T>(request: Promise<T>): Promise<T> {
   const now = ahead
@@ -163,9 +163,9 @@ export function forgetAccount() {
 export function resetPermissions() {
   era++
   // What was on its way for the profile, account or connection before holds nobody up, also if it never ends.
-  const { waiting } = ahead
-  ahead = { requests: 0, waiting: [] }
-  for (const go of waiting) go()
+  const before = ahead
+  ahead = { requests: 0, audience: [], waiting: [] }
+  room(before)
   underway.clear()
   owed.clear()
   clearPendingRights(() => true)
@@ -324,8 +324,11 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
   const mine = { key }
   let place: typeof ahead | undefined
   try {
+    // Who can read the channel is asked before what else its messages were waited for with, whichever place asks first.
+    const line = method === 'groups.audience' ? 'audience' : 'waiting'
+    if (line === 'waiting') await Promise.resolve()
     // One question at a time, too. A newer one does not wait for the answer it replaces.
-    while (current() && (ahead.requests || (ahead.reading && ahead.reading.key !== key))) await new Promise<void>((resolve) => ahead.waiting.push(resolve))
+    while (current() && (ahead.requests || (ahead.reading && ahead.reading.key !== key))) await new Promise<void>((resolve) => ahead[line].push(resolve))
     if (!current()) return
     // No place may ask any more: it was covered, or closed, while this waited.
     if (!asking.has(key)) {
@@ -544,9 +547,12 @@ export function usePrivateList(groupId: string | undefined, channelId: string | 
 const NO_CARDS: ApprovalCard[] = []
 const NO_AGREEMENTS: PendingAgreement[] = []
 const ALL = {}
-/** The cards that wait for this person, as the owner of a bot. The service gives them to nobody else. */
+/**
+ * The cards that wait for this person, as the owner of a bot. The service gives them to nobody else. They are of every
+ * Group and take long to read, so the messages of the one being opened come first.
+ */
 export function useApprovals() {
-  const { value } = useGroupRead('groups.approvals.list', ALL)
+  const { value } = useGroupRead('groups.approvals.list', ALL, useMessagesIn(undefined))
   return { cards: value?.cards ?? NO_CARDS, agreements: value?.agreements ?? NO_AGREEMENTS }
 }
 const NO_REVIEWS: PhoneBotReview[] = []
