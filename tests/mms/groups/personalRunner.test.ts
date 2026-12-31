@@ -240,9 +240,10 @@ it.each(['new login', 'first owner reply', 'edit after lost reply', 'unknown bef
         return page
       }
       const decision = unknown && input.after === '5' ? {} : { allowed: !(denied && asked.length) }
+      const written = { channelId, version: '0', created: 1, committed: 1 }
       return { ...page, mentions: [
-        { channelId, cursor: '5', sequence: '5', messageId: '5'.repeat(32), memberId: asker, text: 'unknown' },
-        { channelId, cursor: '6', sequence: '6', messageId: '6'.repeat(32), memberId: own ? memberId : asker, text: 'fresh', ...decision }
+        { ...written, cursor: '5', sequence: '5', messageId: '5'.repeat(32), memberId: asker, text: 'unknown' },
+        { ...written, cursor: '6', sequence: '6', messageId: '6'.repeat(32), memberId: own ? memberId : asker, text: 'fresh', ...decision }
       ].filter(row => Number(row.cursor) > Number(input.after)) }
     }
   } as unknown as GroupRespondersDeps['groups']
@@ -278,7 +279,7 @@ it.each(['new login', 'first owner reply', 'edit after lost reply', 'unknown bef
     expect(asked).toEqual(unknown ? [] : ['fresh'])
     expect(prompts).toEqual(unknown ? [] : ['Edited\nSealed Group skill'])
     expect(sent).toEqual(unknown || denied ? [] : [
-      { groupId, botId, channelId, opId: expect.any(String), replyTo: '6'.repeat(32), text: 'answer' }
+      { groupId, botId, channelId, opId: expect.any(String), replyTo: '6'.repeat(32), version: '0', text: 'answer' }
     ])
     expect(lookups).toEqual(lost ? [sent[0].opId] : [])
   } finally {
