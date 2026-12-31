@@ -66,7 +66,7 @@ For a guest that was released and must start again, the owner/profile manager ke
 
 `node scripts/check-in-thread-applets.mjs` runs the production card, preload and IPC: the minted address with no renderer session, a click saved through IPC, the page under the composer and a menu, an inner scroller taking the wheel before the conversation does, the same page and unsaved state after scrolling away, and a live theme change.
 
-`tests/applet-runtime-input-electron.test.ts` covers which wheel turns the page reports and which scroll the conversation, and when the text a page hands back is passed on; `tests/renderer/appletWebview.test.ts` covers when a card starts, parks, restarts and closes its page; `tests/applet-pictures-electron.test.ts` shows pictures from the web in a real page that then tries to send out what was typed into it, with Chromium's network log as the witness.
+`tests/applet-runtime-input-electron.test.ts` covers which wheel turns the page reports and which scroll the conversation, and when the text a page hands back is passed on; `tests/renderer/appletSlots.test.ts` covers which cards of a long chat run and when a released one starts again; `tests/applet-pictures-electron.test.ts` shows pictures from the web in a real page that then tries to send out what was typed into it, with Chromium's network log as the witness.
 
 Measured against the native view on macOS with three running applets: the same guest memory (about 275 MB together), the whole app within 5 MB, no idle CPU, and the same 50 to 90 ms from mount to ready.
 
