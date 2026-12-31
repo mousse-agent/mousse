@@ -17,7 +17,6 @@ import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQu
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
 import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
-import { notice } from '../../../shared/mousseContext'
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
 import { cutJson } from '../memory/BotMemoryStore'
 import { bindWorkerSessionInTx, endSessionsInTx, readSessionStamp, WAITING_FILES_KEY, sessionEnded, sessionsFenced, sessionStampInTx, workerSession, type BotSessionStamp, type BotWorkerSession } from '../memory/sessionGeneration'
@@ -675,19 +674,17 @@ function sandboxAllowancesOf(json: unknown): BotSandboxAllowance[] {
 
 /** The `end_reason` of a queued notice a chat turn took in and answered (`BotDispatchRow.prompt.merged`): it never ran. */
 export const MERGED_END_REASON = 'merged'
-/** Ends the key of a notice given again after its turn failed (`BotStore.noticeAgain`), with which time it is. */
-const NOTICE_AGAIN = /:again(\d+)$/
-/** The notices given again, by the start of their key, and what the line that says so is framed as. */
-const NOTICES_AGAIN = [['job:', 'job_update'], ['wake:', 'bot_wake'], [THREAD_MESSAGE_KEY_PREFIX, 'thread_message']] as const
+/** The starts of the notices given again after their turn failed (`BotStore.noticeAgain`): a thread's, a wake-up, a thread's message. */
+const NOTICES_AGAIN = ['job:', 'wake:', THREAD_MESSAGE_KEY_PREFIX] as const
 
 /** Whether a turn is a notice given again: it waits out a usage limit, which would only fail it once more. */
-export function isNoticeAgain(row: Pick<BotActivationRow, 'idempotencyKey'>): boolean {
-  return NOTICE_AGAIN.test(row.idempotencyKey) && NOTICES_AGAIN.some(([start]) => row.idempotencyKey.startsWith(start))
+export function isNoticeAgain(row: Pick<BotActivationRow, 'trigger'>): boolean {
+  return row.trigger.kind === 'manual' && row.trigger.noticeAgain !== undefined
 }
 
 /** The wake whose turn has key `key` (`wake:<id>`), also as it is given again; undefined for any other turn. */
 export function wakeIdOfKey(key: string): string | undefined {
-  return key.startsWith('wake:') ? key.slice('wake:'.length).replace(NOTICE_AGAIN, '') : undefined
+  return key.startsWith('wake:') ? key.slice('wake:'.length).split(':')[0] : undefined
 }
 
 /** The `end_reason` of a running activation that waits for the internet. */
@@ -2182,6 +2179,8 @@ export class BotStore {
   newestOwnChatTurn(botId: string): BotActivationRow | undefined {
     const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'
       AND NOT (idempotency_key GLOB 'resume:*' AND COALESCE(json_extract(trigger_json, '$.fromBot.botId'), '') GLOB ?)
+      AND NOT ((idempotency_key GLOB 'job:*' OR idempotency_key GLOB 'wake:*' OR idempotency_key GLOB '${THREAD_MESSAGE_KEY_PREFIX}*')
+        AND ((status = 'failed' AND end_reason = 'usage_limit') OR (status = 'queued' AND json_extract(trigger_json, '$.noticeAgain') IS NOT NULL)))
       ORDER BY created_at DESC, rowid DESC LIMIT 1`, botId, `group-${'[0-9a-f]'.repeat(32)}:*`)
     return row ? this.activationOf(row) : undefined
   }
@@ -2314,31 +2313,30 @@ export class BotStore {
   }
 
   /**
-   * A notice from a thread (`job:`, `threadmsg:`) or a wake-up (`wake:`) whose turn failed goes to the bot once more, under
-   * its key with `:again1`, so it is not lost with a turn that broke, and a failure that lasts ends there. A usage limit ends by itself, so a turn
-   * that met one does not count as a try (`isNoticeAgain` rows wait for its end). A Stop cancels: it is not tried again.
+   * A notice from a thread (`job:`, `threadmsg:`) or a wake-up (`wake:`) whose turn failed goes to the bot once more, so it
+   * is not lost with a turn that broke, and a failure that lasts ends there. A usage limit ends by itself, so a turn that
+   * met one does not count as a try (`isNoticeAgain` rows wait for its end). A Stop cancels: it is not tried again. The
+   * trigger says which turn it repeats, never the key: a thread names part of its message's key itself.
    */
   private noticeAgain(id: string): void {
     const row = this.activation(id)
-    const kind = NOTICES_AGAIN.find(([start]) => row?.idempotencyKey.startsWith(start))?.[1]
-    if (!row || !kind || row.lane !== 'chat' || row.trigger.kind !== 'manual') return
-    const before = Number(NOTICE_AGAIN.exec(row.idempotencyKey)?.[1] ?? 0)
-    if (before && row.endReason !== 'usage_limit') return
+    if (!row || row.lane !== 'chat' || row.trigger.kind !== 'manual' || !NOTICES_AGAIN.some((start) => row.idempotencyKey.startsWith(start))) return
+    const { of, tries } = row.trigger.noticeAgain ?? { of: row.id, tries: 0 }
+    if (tries && row.endReason !== 'usage_limit') return
     const limits = this.get('SELECT limits_json FROM bot_counters WHERE activation_id = ?', id)?.limits_json
-    if (typeof limits !== 'string') return
-    const told = notice({ kind, reply: 'if-needed' }, ['Your turn that was given this failed. See what it already did and said before you do or say it again.'])
+    const first = this.activation(of)
+    if (typeof limits !== 'string' || !first) return
     this.insertActivation({
       id: `act_${randomUUID()}`, botId: row.botId, revision: row.revision, grantDigest: row.grantDigest, status: 'queued', createdAt: this.now(), lane: row.lane,
-      idempotencyKey: `${row.idempotencyKey.replace(NOTICE_AGAIN, '')}:again${before + 1}`, trigger: { ...row.trigger, input: before ? row.trigger.input : `${row.trigger.input}\n\n${told}` }
+      idempotencyKey: `${first.idempotencyKey}:again:${randomUUID()}`, trigger: { ...row.trigger, noticeAgain: { of, tries: tries + 1 } }
     }, JSON.parse(limits) as ActivationLimits, { provenance: row.provenance, readOutside: row.readOutside })
   }
 
-  /** The turn that reads notice `id` now: the last one it was given to, when its own turn failed (`noticeAgain`). */
-  noticeTurn(id: string): string {
+  /** The turns notice `id` was given to again, oldest first (`noticeAgain`). */
+  noticeTurnsAgain(id: string): string[] {
     const key = this.activation(id)?.idempotencyKey
-    if (!key) return id
-    const again = this.get('SELECT id FROM bot_activations WHERE idempotency_key > ? AND idempotency_key < ? ORDER BY created_at DESC, rowid DESC LIMIT 1', `${key}:again`, `${key}:again;`)
-    return str(again?.id) ?? id
+    if (!key) return []
+    return this.all("SELECT id FROM bot_activations WHERE idempotency_key > ? AND idempotency_key < ? AND json_extract(trigger_json, '$.noticeAgain.of') = ? ORDER BY created_at, rowid", `${key}:again:`, `${key}:again;`, id).map((row) => String(row.id))
   }
 
   private moveActivationRow(id: string, from: readonly BotActivationStatus[], to: BotActivationStatus, patch: { endReason?: string | null; result?: string | null; threadId?: string; scratch?: string }): boolean {

@@ -12912,7 +12912,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * holds, else the text it was queued with (for another bot's message, that message as information).
    */
   private turnInput(row: BotActivationRow): string {
-    return this.ownerBotOf(row)?.input ?? row.trigger.input
+    const input = this.ownerBotOf(row)?.input ?? row.trigger.input
+    const again = row.trigger.kind === 'manual' ? row.trigger.noticeAgain : undefined
+    return again ? `${input}\n\n${this.failedTriesText(row, again.of)}` : input
+  }
+
+  /**
+   * What a notice given again says of the turns that failed with it: the calls they made that may have changed something,
+   * by the call ledger and not by the model's memory, so the bot checks those instead of doing them twice.
+   */
+  private failedTriesText(row: BotActivationRow, first: string): string {
+    const calls = new Map<string, number>()
+    const runs = this.host.runs()
+    for (const id of [first, ...this.store.noticeTurnsAgain(first)].filter((id) => id !== row.id))
+      for (const dispatch of this.store.dispatches(id))
+        for (const call of dispatch.runId && runs ? runs.tools.listForRun(dispatch.runId) : []) {
+          const name = mousseServerToolOf(call.tool)?.tool ?? call.tool
+          if (!call.idempotent && call.status !== 'failed') calls.set(name, (calls.get(name) ?? 0) + 1)
+        }
+    const kind = row.idempotencyKey.startsWith('wake:') ? 'bot_wake' : row.idempotencyKey.startsWith('job:') ? 'job_update' : 'thread_message'
+    return mousseNotice({ kind, reply: 'if-needed' }, [`Your turn that was given this failed. ${calls.size
+      ? `It had already called these; check what each did, and do only what is left: ${[...calls].map(([tool, n]) => n > 1 ? `${tool} ×${n}` : tool).join(', ')}.`
+      : 'It had changed nothing yet.'} Don't say again what you already said.`])
   }
 
   /**
@@ -16529,7 +16550,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // The turn that sets it may have ended while its event was read (a thread on another computer is read there): a
       // reset or Stop then cancelled its wakes, and this one is not set after it.
       if (!workWait && setting && ENDED_ACTIVATION_STATUSES.has(this.store.activation(from)?.status ?? setting.status)) throw new BotEngineError('invalid_params', 'This turn has ended. Nothing was set.')
-      if (!workWait) this.refusePendingWake(botId, brief, event, dueAt, createdAt, ownerAsks)
+      if (!workWait) this.refusePendingWake(botId, brief, event, dueAt, createdAt, ownerAsks, setting)
       this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt, wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ownerBegan: this.ownerBegan(from), starter: this.starterOfId(from), webhookRooted: setting !== undefined && this.webhookRooted(setting), ...(workWait ? { workId: from } : {}) })
       if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
     })
@@ -16577,12 +16598,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** A matching pending wake already covers this wait, including a wake held by an older build. */
-  private refusePendingWake(botId: string, brief: string, event: BotWakeEvent | null, dueAt: string, createdAt: string, ownerAsks?: OwnerAskBinding[]): void {
+  private refusePendingWake(botId: string, brief: string, event: BotWakeEvent | null, dueAt: string, createdAt: string, ownerAsks?: OwnerAskBinding[], setting?: BotActivationRow): void {
     const key = pendingWakeKey(brief, event, dueAt, createdAt)
+    // One the failed turn of the same notice set (`failedTriesText`): the same words and event, whatever the time, which moved on.
+    const again = setting?.trigger.kind === 'manual' ? setting.trigger.noticeAgain : undefined
+    const firstAt = again && this.store.activation(again.of)?.createdAt
+    const untimed = pendingWakeKey(brief, event, '', '')
+    const setBefore = (wake: BotReminderRow) => firstAt !== undefined && wake.createdAt >= firstAt && wake.createdAt <= setting!.createdAt && pendingWakeKey(wake.text, wake.event, '', '') === untimed
     const askKey = (bindings: unknown) => ownerAskBindingsOf(bindings).map((binding) => JSON.stringify(binding)).sort().join('\n')
     const asks = askKey(ownerAsks)
     const pending = this.store.waitingReminders(botId).find((wake) => wake.wake && !wake.workId && !wake.fired &&
-      pendingWakeKey(wake.text, wake.event, wake.dueAt, wake.createdAt) === key && askKey(wake.ownerAsks) === asks)
+      (pendingWakeKey(wake.text, wake.event, wake.dueAt, wake.createdAt) === key || setBefore(wake)) && askKey(wake.ownerAsks) === asks)
     if (pending) throw new BotEngineError('wake_pending', `This same ${event?.kind === 'watcher' ? 'background command' : 'wake-up'} is already pending (${pending.id}).`)
     if (this.store.heldChainSteps(botId).some((hold) => {
       if (hold.kind !== 'wake') return false
