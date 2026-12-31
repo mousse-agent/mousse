@@ -6,6 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The line that shows what an agent is doing is calmer: each step stays long enough to read, and only the words that change move. "Thinking…" now shimmers, and stays in place until the reply starts.
+- Replies in threads are now written smoothly, word by word, and the page rises with them instead of jumping a paragraph at a time. A very long reply that arrives all at once still shows by paragraph. The setting is now called Smooth replies.
+- Selecting text while a reply is still being written now takes the word you point at. The page holds still and your selection stays, then it follows the reply again.
+- Double-click inline code to select all of it. In a bot's chat and in Groups that no longer starts a reply.
+- A list item with several paragraphs no longer runs them together on one line.
+- A thread keeps following a reply when your computer is busy. Before, a slow moment could leave the view stuck partway.
 - Type /archive or /settle in a thread to archive it.
 - You can now set up speech on your other computers from Settings, Speech. Pick a computer at the top, then browse, download and delete its models, choose its language and voice, and connect its speech providers. It needs this version too, and must allow this computer Full control.
 - Settings, Speech now lists your speech providers. Connect one with its key, replace the key, or disconnect it. If Listening or Speaking uses it, Mousse tells you before you disconnect.

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 /**
- * Paragraph pacing of a reply that is still streaming: the reply is shown one finished block at a
+ * Paragraph pacing of a reply that comes in a burst (reply-writing.ts): the reply is shown one finished block at a
  * time (a paragraph, a list item, a heading, a line of code, a table row, a quoted line), at most
  * every `PACE_MS`, instead of word by word. Each new block then fades in whole (global.css), and the
  * transcript grows in a few larger steps the view can glide after.
@@ -123,10 +123,10 @@ export function readableEnd(text: string): number {
  * The part of a streaming `text` to show. While `paced`, it grows by finished blocks, at most every
  * `PACE_MS`; all of it shows after `IDLE_FLUSH_MS` without new text, and up to the last finished
  * sentence after `MAX_HOLD_MS` of text arriving with nothing new shown. Not paced (the reply ended,
- * the setting is off, find is open), it is the whole text at once. Only the component using it
- * re-renders when a block is revealed.
+ * the setting is off, find is open), it is the text up to `seen`: all of it, or what is written of it
+ * so far, and pacing goes on from there. Only the component using it re-renders when a block is revealed.
  */
-export function usePacedText(text: string, paced: boolean): string {
+export function usePacedText(text: string, paced: boolean, seen = text.length): string {
   // What is shown lives in the ref; the state only asks for a render when a timer reveals more.
   const [, setRevealed] = useState(0);
   const state = useRef<{
@@ -139,7 +139,7 @@ export function usePacedText(text: string, paced: boolean): string {
   } | null>(null);
   state.current ??= {
     text,
-    shown: paced ? finishedBlocksEnd(text) : text.length,
+    shown: paced ? finishedBlocksEnd(text) : seen,
     revealedAt: Number.NEGATIVE_INFINITY,
     timer: 0,
     idle: 0,
@@ -147,8 +147,8 @@ export function usePacedText(text: string, paced: boolean): string {
   };
   const s = state.current;
   s.text = text;
-  // Not paced, everything shows; turning pacing back on goes on from there, it never hides text.
-  if (!paced) s.shown = text.length;
+  // Turning pacing on goes on from what shows, it never hides text.
+  if (!paced) s.shown = seen;
 
   useEffect(() => {
     if (!paced) return;
@@ -203,5 +203,5 @@ export function usePacedText(text: string, paced: boolean): string {
     [s],
   );
 
-  return paced ? text.slice(0, Math.min(s.shown, text.length)) : text;
+  return text.slice(0, s.shown);
 }

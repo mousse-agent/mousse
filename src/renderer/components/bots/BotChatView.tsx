@@ -33,6 +33,7 @@ import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BubbleTime, clampBotTools, DayLine, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
 import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
+import { KeepSelection } from '../../lib/transcriptSelection'
 import { BotStepsFold } from './BotStepsFold'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
@@ -2030,6 +2031,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         else if (from === undefined && firstShown !== undefined) setFrom(firstShown)
         if (!landing) drawAbove()
       }}>
+        <KeepSelection root={transcript}>
         {!chat && load === 'loading' && <div className="bot-load-state" role="status"><Loader2 size={14} className="chat-spin" aria-hidden />Loading messages…</div>}
         {!chat && load === 'failed' && <div className="bot-load-state is-failed" role="status">
           <span>Couldn’t load messages.</span>
@@ -2088,6 +2090,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           : workShown ? [<Fragment key={workShown.key}>{null}<BotMessage bot={bot} message={workShown.message} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={workShown.live} inPlace={liveInPlace} follow={followEnd} /></Fragment>] : [])}
         {/* A bot of another computer is resumed from here only with Full there. */}
         {paused && <p className="bot-paused-line" role="status">{(pauseLine ?? (presence.line || 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
+        </KeepSelection>
       </div>
       </div>
       <div className="chat-input-area bot-input-area" data-applet-composer>

@@ -8,9 +8,8 @@ import { countRender } from "./render-counts";
 
 /**
  * A reply's text: its live text while it streams in (see liveTextStore), else the transcript's,
- * paced a finished block at a time while `paced` (reply-pacing.ts). A streamed update renders this,
- * its pacing and its Markdown only, never the turn or the transcript around it; while paced, the
- * Markdown renders again only when a block is revealed.
+ * written at an even pace while `paced` (`PacedText`). A streamed update renders this, its pacing and
+ * its Markdown only, never the turn or the transcript around it.
  */
 export const LiveMarkdown = memo(function LiveMarkdown({
   messageId,

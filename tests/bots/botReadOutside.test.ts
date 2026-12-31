@@ -460,9 +460,9 @@ describe('a change of Mousse\'s settings', () => {
     expect(asked(turn, { 'appearance.renderMath': false, 'appearance.replyPacing': false, 'appearance.replyPreviews': false, 'branches.prefix': prefix, 'provider.model': { instanceId: 'claude', model: 'opus', effort: 'high' } })).toBe('asks')
     await finish(f, turn.payload, 'interrupted', { text: 'One moment.', outcome: { interruptedBy: 'bot_wall' } })
     const { note, details } = card(t.botId)
-    expect(note).toMatch(/^Render math: off\. Replies by paragraph: off\. Reply previews: off\. Branch prefix: team-.{60,100}It has read something from outside in this turn, so it asks first\.$/)
+    expect(note).toMatch(/^Render math: off\. Smooth replies: off\. Reply previews: off\. Branch prefix: team-.{60,100}It has read something from outside in this turn, so it asks first\.$/)
     expect(note).not.toContain('end/')
-    expect(details).toEqual({ summary: '5 settings', items: ['Render math: off', 'Replies by paragraph: off', 'Reply previews: off', `Branch prefix: ${prefix}`, expect.stringMatching(/^Default model: .*opus.*, high/i)] })
+    expect(details).toEqual({ summary: '5 settings', items: ['Render math: off', 'Smooth replies: off', 'Reply previews: off', `Branch prefix: ${prefix}`, expect.stringMatching(/^Default model: .*opus.*, high/i)] })
   })
 
   it('makes no card for changes the tool refuses anyway', async () => {

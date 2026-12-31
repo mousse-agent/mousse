@@ -3,9 +3,9 @@ import type { MouseEvent } from 'react'
 /** A message's own Reply button (`ReplyButton`). A double-click presses it, so both reply in the same cases. */
 const REPLY = '[data-reply-action]'
 const MESSAGE = 'article.chat-participant-message'
-/** What has a double-click of its own, or none: buttons, links, fields, media and anything else that takes the focus. */
+/** What has a double-click of its own, or none: inline code (`selectSnippet`), buttons, links, fields, media and anything else that takes the focus. */
 const CONTROLS =
-  'a, button, input, textarea, select, summary, label, img, video, audio, canvas, iframe, [contenteditable="true"], [role="button"], [role="dialog"], [role="menu"], [role="slider"], [tabindex]:not([tabindex="-1"])'
+  '.an-md-code, a, button, input, textarea, select, summary, label, img, video, audio, canvas, iframe, [contenteditable="true"], [role="button"], [role="dialog"], [role="menu"], [role="slider"], [tabindex]:not([tabindex="-1"])'
 /** The pointer went further than this between the press and the release: words are being selected. */
 const DRAG_PX = 4
 
