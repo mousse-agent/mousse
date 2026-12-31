@@ -170,13 +170,13 @@ Object.assign(window, {
         if (asked && method === 'groups.hosted.state') return { available: false, linked: false, groupsOwner: 'sample', recoveryScope: '', displayName: '' }
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
+        if (method.startsWith('groups.channelTools.')) return sampleTools.request(method, input)
         if (method === 'groups.access.list' && crossReads) return structuredClone({ account: 'account-mina', bots: crossReads })
         if (method === 'groups.access.revoke' && crossReads) {
           const { botId, channelId } = input as { botId: string; channelId: string }
           crossReads = crossReads.map((bot) => bot.botId === botId ? { ...bot, reads: bot.reads.filter((read) => read.channelId !== channelId) } : bot)
           return {}
         }
-        if (method.startsWith('groups.channelTools.')) return sampleTools.request(method, input)
         if (method.startsWith('groups.schedules.') || method.startsWith('groups.rollups.schedule')) return sampleSchedules.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)

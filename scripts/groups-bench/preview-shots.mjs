@@ -22,7 +22,12 @@ const SHOTS = [
   { name: 'reporting-light', query: 'view=settings&part=bots&reporting=on&theme=light', shows: 'Who reports to whom' },
   { name: 'reporting-removed', query: 'view=settings&part=bots&reporting=removed&theme=dark', shows: 'Who reports to whom' },
   { name: 'bot-tools-dark', query: 'view=permissions&as=sam&tools=on&theme=dark', shows: 'search_mail' },
-  { name: 'bot-tools-light', query: 'view=permissions&as=sam&tools=on&theme=light', shows: 'search_mail' }
+  { name: 'bot-tools-light', query: 'view=permissions&as=sam&tools=on&theme=light', shows: 'search_mail' },
+  { name: 'bot-tools-line', query: 'view=permissions&as=sam&tools=on&page=settings&theme=dark', shows: 'Tools' },
+  { name: 'bot-tools-empty', query: 'view=permissions&as=sam&tools=empty&theme=dark', shows: 'None yet.' },
+  { name: 'bot-tools-changed', query: 'view=permissions&as=sam&tools=changed&theme=dark', shows: 'Changed, add it again' },
+  { name: 'bot-tools-other-readers', query: 'view=permissions&as=sam&tools=readers&theme=dark', shows: 'Other people read this channel now' },
+  { name: 'bot-tools-removed', query: 'view=permissions&as=sam&tools=on&theme=dark', shows: 'search_mail', press: 'Remove search_mail of Mail', gone: 'search_mail' }
 ]
 
 const at = process.argv.indexOf('--out')
