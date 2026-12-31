@@ -4,8 +4,7 @@ import type { GroupView } from '../../stores/groupsStore'
 import { Users } from '../../lib/icons'
 import { useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { ChipPicker, type ChipItem } from './ChipPicker'
-import { RosterAvatar } from './GroupEditors'
-import { parseWireBotLook } from './groupBotLooks'
+import { GroupBotFace, PersonFace } from './GroupFace'
 import { sameNames } from './sameNames'
 
 /** Chooses the people and bots a private conversation is for. Those a bot brings along are shown with the readers. */
@@ -35,12 +34,12 @@ export function PrivatePeople({ view: { group, channel }, to, mentioned, there, 
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set())
   const whole = [...roles].filter(([id, r]) => ticked.has(id) && r.members.every((one) => to.memberIds.includes(one))).map(([id]) => id)
   const items: ChipItem[] = [
-    ...bots.map((b) => ({ id: b.botId, name: b.name, mark: marks.get(b.botId), leading: <RosterAvatar name={b.name} bot look={parseWireBotLook(b.look)} /> })),
+    ...bots.map((b) => ({ id: b.botId, name: b.name, mark: marks.get(b.botId), leading: <GroupBotFace bot={b} /> })),
     ...[...roles].map(([id, r]) => ({
       id, name: r.name, several: true as const, detail: r.members.map((m) => people.find((p) => p.memberId === m)!.name).join(', '),
       leading: <span className="group-initial"><Users size={14} /></span>
     })),
-    ...people.map((m) => ({ id: m.memberId, name: m.name, mark: marks.get(m.memberId), leading: <RosterAvatar name={m.name} /> }))
+    ...people.map((m) => ({ id: m.memberId, name: m.name, mark: marks.get(m.memberId), leading: <PersonFace person={m} /> }))
   ]
   // Those chosen by name. A role that is taken off again leaves them, and those another ticked role has too.
   const byName = useRef(new Set(to.memberIds))

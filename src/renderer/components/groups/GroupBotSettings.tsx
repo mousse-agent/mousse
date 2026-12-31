@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { GroupInfo } from '../../../shared/groups'
 import type { ResponderCalls, ResponderModel } from '../../../shared/groupResponders'
-import { DEFAULT_BOT_LOOK, wireBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
+import { wireBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { BookOpen, Palette, Pause, Play, Settings, ShieldCheck, Trash2 } from '../../lib/icons'
 import { useBotsStore } from '../../stores/botsStore'
@@ -19,7 +19,7 @@ import { GroupBotAccess, openBotSheet, useBotSheet, type BotPage } from './Group
 import { useBotElsewhere } from './useBotElsewhere'
 import { RIGHTS_STATUS, STATES } from './GroupResponders'
 import { RemoveFromGroup } from './GroupSettings'
-import { parseWireBotLook } from './groupBotLooks'
+import { groupBotLook } from './groupBotLooks'
 import { onPanelEscape, usePanelFocus } from './groupPanel'
 import { useBotSettings } from './useBotSettings'
 import { INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
@@ -172,7 +172,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
   const go = (next?: BotPage) => openBotSheet({ groupId, botId: bot.botId, ...(next ? { page: next } : {}) })
   const paused = mine?.state === 'paused'
   const saveLabel = paused ? 'Save and resume' : 'Save'
-  const look = parseWireBotLook(shown?.look ?? bot.look) ?? DEFAULT_BOT_LOOK
+  const look = groupBotLook({ botId: bot.botId, look: shown?.look ?? bot.look })
   const owner = group.members.find((m) => m.memberId === bot.ownerMemberId)?.name
   const canRemove = offers(state, 'groups.bots', groupId) && removableBots(group).some((one) => one.botId === bot.botId)
   const draft = paused ? picked : undefined

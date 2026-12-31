@@ -8,8 +8,6 @@ import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
 import { pageHidden, type ProfileChat } from '../../stores/profileGroups'
-import { BotFace } from '../bots/face/BotFace'
-import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice } from '../ComposerNotice'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './GroupAudience'
@@ -18,7 +16,7 @@ import { GroupApprovalCard } from './GroupApprovalCard'
 import { formatReplyQuote, GroupChatComposer, GroupTranscript, lastOwnWords, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
 import { GroupMessageText } from './GroupMessageText'
 import { GroupRequestLine } from './GroupRequestLine'
-import { parseWireBotLook } from './groupBotLooks'
+import { GroupBotFace, PersonFace } from './GroupFace'
 import { canSendText, draftReply, draftText, draftTo, selectedIds, channelBots, type GroupReply } from './groupMentions'
 import { CANT_CONFIRM, NOT_AVAILABLE, refusedWords } from './groupNotices'
 import { onPanelEscape } from './groupPanel'
@@ -204,11 +202,10 @@ function Repliers({ repliers, group }: { repliers: GroupReplier[]; group: GroupV
     <span className="group-replies-faces" aria-hidden="true">
       {shown.map((r) => {
         const bot = r.botId === undefined ? undefined : group.bots.find((b) => b.botId === r.botId)
-        const look = parseWireBotLook(bot?.look)
         const name = r.botId === undefined ? (group.members.find((m) => m.memberId === r.memberId)?.name ?? 'Former member') : (bot?.name ?? 'Former bot')
         return (
           <span key={idOf(r)} title={name}>
-            {look ? <BotFace look={look} state="idle" size={18} view="head" still /> : <ChatAvatar name={name} />}
+            {r.botId === undefined ? <PersonFace person={{ memberId: r.memberId, name }} /> : <GroupBotFace bot={bot ?? { botId: r.botId }} size={18} />}
           </span>
         )
       })}
@@ -475,7 +472,7 @@ function About({ view, message }: { view: GroupView; message?: GroupDisplayMessa
     <blockquote className="group-private-about" dir="auto">
       <strong>{name ?? 'Former member'}</strong>
       <div className="group-message-text">
-        <GroupMessageText text={message.text} by="bot" />
+        <GroupMessageText text={message.text} by="bot" named={message.mentions} group={view.group} />
       </div>
     </blockquote>
   )

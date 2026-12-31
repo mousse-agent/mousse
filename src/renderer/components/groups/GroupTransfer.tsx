@@ -4,7 +4,7 @@ import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { usePrivateHere } from '../../stores/groupPermissions'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
-import { RosterAvatar } from './GroupEditors'
+import { PersonFace } from './GroupFace'
 
 /** What a handover ends. It says neither that this comes back nor what becomes of what was read before. */
 const stops = (privately: 'yes' | 'unknown') =>
@@ -237,7 +237,7 @@ export function GroupTransfer({ view }: { view: GroupView }) {
                   {candidates.map((m) => (
                     <SettingsRow
                       key={m.memberId}
-                      leading={<RosterAvatar name={m.name} />}
+                      leading={<PersonFace person={m} />}
                       title={m.name}
                       description={m.role}
                       control={

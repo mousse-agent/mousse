@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
+- Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.
+- Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.
 - Adding your bot to a Group no longer stops halfway now and then with "Can’t confirm yet. Try again to finish." while the bot stays off.
 - Messages in Groups are shown with their formatting: bold, lists, links, code, quotes and tables, from bots and from people. File names and line breaks stay as typed.
 - A bot's reply has one arrow in its corner for reactions, Reply, Copy and Read aloud. In a bot's chat and in Groups, double-click a word to select it, or the space beside a message to reply.
@@ -931,6 +934,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
 - Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
 - The channel you open in a Group now loads before everything else, so its messages show sooner. While Mousse finds out who can read it, the header says "Checking…".
+- Voice chat on your phone now follows this computer's "Play a sound while you wait" setting. The phone app needs updating too.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
