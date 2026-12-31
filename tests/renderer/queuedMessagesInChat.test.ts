@@ -107,7 +107,7 @@ describe('queued messages in the conversation', () => {
     const images = [{ name: 'chart.png', mimeType: 'image/png', data: 'aGk=' }]
     await show([queued('a', '[Image attachment]', { images }), queued('b', '[Image attachment]\n\n[Attached files: notes.txt]', { images })])
     for (const id of ['a', 'b']) {
-      expect(row(id).querySelector('.chat-user-bubble img')).not.toBeNull()
+      expect(row(id).querySelector('.chat-user-message img')).not.toBeNull()
       expect(row(id).textContent).not.toContain('Image attachment')
       await click(button(id, 'Edit'))
       expect(row(id).querySelector('textarea')!.value).toBe('')

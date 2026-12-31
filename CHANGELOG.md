@@ -11,8 +11,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Sites like WhatsApp Web and Microsoft Teams now open in Mousse's browser instead of refusing it as an unsupported browser, while Google sign-in keeps working.
 - A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
+- A bot that looks at a thread's reply while helpers there still work now also hears when all of it is done.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
 - In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
+- Pictures you send in a thread now stand above your message instead of in a box inside it. Several are one row you scroll sideways, with arrows, and videos and files look the same way.
 - In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
 - Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.
 - Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.
