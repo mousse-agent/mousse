@@ -113,12 +113,16 @@ export class GroupMessageCache {
 
   /** Live updates of these channels run, for those in `from` on from there. */
   began(groupId: string, channels: readonly AckedChannel[], from: Record<string, string>): void {
-    for (const { channelId, place, reset } of channels) {
+    for (const { channelId, place, floor, reset } of channels) {
       const id = keyOf(groupId, channelId)
       const goesOn = !reset && from[channelId] !== undefined
       this.live.set(id, { place: goesOn ? from[channelId] : place })
       const entry = this.load().get(id)
-      if (goesOn && entry?.copy.place !== undefined) continue
+      if (goesOn && entry?.copy.place !== undefined) {
+        const copy = raised(entry.copy, floor)
+        if (copy !== entry.copy) this.keep(this.named({ ...entry, copy }), true)
+        continue
+      }
       // What was read before nobody watched: changes since then were not told.
       if (entry) this.drop(groupId, channelId)
       if (!reset) continue

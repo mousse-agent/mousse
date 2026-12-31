@@ -111,6 +111,11 @@ export class World {
       maxRead: String(this.readTo(channel, me))
     }
   }
+  /** The messages under which `me` has unread replies, the newest reply first. */
+  repliesTo(channel, me, most = 8) {
+    const waiting = channel.messages.filter((m) => !m.parentId && m.sequence > channel.floor).map((m) => this.wire(channel, m, me)).filter((m) => m.replies?.unread)
+    return waiting.length ? waiting.sort((a, b) => b.replies.lastSequence - a.replies.lastSequence).slice(0, most).map((m) => m.messageId) : undefined
+  }
   markRead(group, channel, me, list, sequence) {
     if (this.readTo(channel, me, list) >= sequence) return
     const read = (channel.read[me] ??= {})
@@ -188,7 +193,7 @@ export class World {
         const page = this.page(channel, me, input)
         const newest = page.messages.at(-1)
         if (newest) this.markRead(group, channel, me, input.parentId ?? '', Number(newest.sequence))
-        return page
+        return input.parentId ? page : without({ ...page, repliesTo: this.repliesTo(channel, me) })
       }
       case 'groups.history':
         return this.page(channel, me, input)

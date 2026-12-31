@@ -33,12 +33,12 @@ function setup() {
       return { name: 'Design', myMemberId: 'me', channels: server.listed ? [C, D].map((channelId) => ({ channelId, unread: server.unread, unreadReplies: server.unreadReplies, maxRead: server.maxRead })) : [], members: [{ memberId: 'me', name: 'Me' }, { memberId: 'ana', name: 'Ana' }], bots: [{ botId: 'bot', name: 'Helper' }] }
     throw new Error('unexpected ' + method)
   })
-  const shown: { window: string; title: string; body: string; channelId: string }[] = []
+  const shown: { window: string; title: string; body: string; channelId: string; parentId?: string }[] = []
   const alerts = new GroupAlerts<string>({
     request,
     wanted: () => person.wants,
     viewing: (_profile, _group, channelId) => person.viewing === channelId,
-    show: (window, _profile, { title, body, channelId }) => void shown.push({ window, title, body, channelId })
+    show: (window, _profile, { groupId: _, ...alert }) => void shown.push({ window, ...alert })
   })
   const say = (sequence: number, more: Partial<GroupMessage> = {}) =>
     void server.messages.push(wireMessage({ messageId: 'm' + sequence, sequence: String(sequence), memberId: 'ana', text: 'hello ' + sequence, ...more }))
@@ -93,6 +93,19 @@ it.each<[string, (t: ReturnType<typeof setup>) => void, number]>([
   expect(t.shown).toHaveLength(count)
 })
 
+it('leads to the replies it is among, and to the channel where it stands in that too', async () => {
+  const t = setup()
+  t.say(0, { replies: { ...REPLIES, following: true, unread: 1 } })
+  t.say(1, { parentId: 'm0' })
+  t.say(2, { parentId: 'm0', alsoInChannel: true })
+  t.server.unreadReplies = 1
+  t.hear(1)
+  await t.settle()
+  t.hear(2)
+  await t.settle()
+  expect(t.shown.map((alert) => alert.parentId)).toEqual(['m0', undefined])
+})
+
 it('reads no text of a muted channel', async () => {
   const t = setup()
   t.say(1)
@@ -124,6 +137,23 @@ it('makes one alert, for the newest, of what comes in a channel while another me
   }
   await release()
   expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 1', 'Ana: hello 4'])
+})
+
+it('alerts a message in the channel also when a reply nobody here follows comes right after it', async () => {
+  for (const together of [true, false]) {
+    const t = setup()
+    t.say(1, { replies: REPLIES })
+    t.say(2)
+    t.say(3)
+    t.say(4, { parentId: 'm1' })
+    const release = t.hold('groups.messages.get')
+    t.hear(2)
+    await t.settle()
+    if (together) t.alerts.heard('w1', 'p', { ...wireEvent({ groupId: G, channelId: C }, t.server.messages[2]!, t.server.messages[3]!), known: '2' })
+    else for (const n of [3, 4]) t.hear(n)
+    await release()
+    expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 2', 'Ana: hello 3'])
+  }
 })
 
 it.each<[string, (t: ReturnType<typeof setup>) => void]>([

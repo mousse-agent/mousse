@@ -88,6 +88,8 @@ export type GroupMessagePage = Channel & {
   older?: true
   newer?: true
   messages: GroupMessage[]
+  /** On the newest page of the main list: the messages of this channel under which replies are unread, the newest reply first. */
+  repliesTo?: string[]
   /** What the replies in the main list answer, where it is not in `messages`. */
   parents?: (GroupMessage | ExpiredMessage)[]
   maxRead?: string
@@ -101,6 +103,8 @@ export type AskSent = { clientMessageIds?: string[] }
 export const GROUP_SENT_IDS = 64
 /** Messages one `groups.messages.get` may ask for. */
 export const GROUP_MESSAGE_IDS = 64
+/** Messages a page names in `repliesTo`. */
+export const GROUP_REPLIES_TO = 8
 
 type List = Channel & { parentId?: string }
 export type GroupPageInput = List & AskSent

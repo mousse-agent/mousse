@@ -3,7 +3,7 @@ import { useStore, type StoreApi } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
-import { groupList } from '../../../shared/groupCopy'
+import { groupList, isInList, MAIN_LIST } from '../../../shared/groupCopy'
 import type { GroupMessage } from '../../../shared/groupMessages'
 import type { PrivateMessage } from '../../../shared/groupPermissions'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
@@ -25,7 +25,7 @@ import { BotSteps } from '../bots/BotSteps'
 import { jumpToMessage } from '../bots/botMessageJump'
 import { replyOnRow } from '../bots/replyGesture'
 import { BotFace } from '../bots/face/BotFace'
-import { placeMessages } from '../bots/messageGroups'
+import { botDayLabel, botGroupTime, placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import type { ComposerKeyHint } from '../PastedKeyHint'
@@ -45,9 +45,17 @@ import { attachmentChipKey, attachmentChipRegistry, findAttachmentChips, unregis
 import { GroupReactionBadges, useGroupReactions, type RowReactions } from './GroupReactions'
 import { BotReactionBar } from '../bots/BotReactions'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
+import { senderName } from './GroupFaces'
+import { keepTabStop, onRowKeys } from './groupRowKeys'
+import { NewLine } from './RepliesLine'
+import { NewReplies } from './NewReplies'
+import { useNewLine, type NewFrom } from './useNewLine'
+import { useReplyBranches } from './useReplyBranches'
+import { useSeen } from './useSeen'
 import '../../styles/bots.css'
 import '../../styles/botTag.css'
 import '../../styles/group-rows.css'
+import '../../styles/group-replies.css'
 
 /** Optional bot run details attached to a Group bot message when supplied. */
 export type GroupBotRunMeta = {
@@ -60,7 +68,9 @@ export type GroupBotRunMeta = {
 export type GroupDisplayMessage = PrivateMessage & Partial<Omit<GroupMessage, keyof PrivateMessage>> & { botRun?: GroupBotRunMeta }
 /** The messages of a transcript, up to `head`, with the people and bots that wrote them. */
 export type TranscriptHistory = Pick<GroupInfo, 'members' | 'bots'> & { head: string; floor?: string; messages: readonly GroupDisplayMessage[] }
-const transcriptOf = ({ copy, members, bots }: ShownChannel): TranscriptHistory => ({ head: copy.head, floor: copy.floor, messages: groupList(copy), members, bots })
+/** A channel's own messages. Undefined while only replies in it were read. */
+const transcriptOf = ({ copy, members, bots }: ShownChannel): TranscriptHistory | undefined =>
+  copy.lists.has(MAIN_LIST) ? { head: copy.head, floor: copy.floor, messages: groupList(copy), members, bots } : undefined
 
 /** Takes a private message towards the channel. It is asked about first: more people would read it. */
 export type BringToChannel = { label: string; ask(sender: string, text: string): void }
@@ -84,16 +94,10 @@ export function formatReplyQuote(sender: string, text: string): string {
 }
 
 /** What a message says in words: a bot's question without its codes, and nothing of what the message quotes itself. */
-function ownWords({ botId, text, files, fallback }: GroupDisplayMessage, drafts: readonly GroupDraftFile[] = []): string {
+export function ownWords({ botId, text, files, fallback }: GroupDisplayMessage, drafts: readonly GroupDraftFile[] = []): string {
   const asked = botId ? readGroupQuestion(text) : undefined
   if (asked) return asked.lead || asked.question.question
   return (fallback || !text.trim() ? '' : sentMessageWords(text)) || (files ?? drafts).map((file) => file.name).join(', ')
-}
-
-function senderName({ botId, memberId }: Pick<GroupDisplayMessage, 'botId' | 'memberId'>, group: Pick<GroupInfo, 'members' | 'bots'>): string {
-  return botId
-    ? (group.bots.find((b) => b.botId === botId)?.name ?? 'Former bot')
-    : (group.members.find((m) => m.memberId === memberId)?.name ?? 'Former member')
 }
 
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
@@ -210,6 +214,7 @@ function GroupMessageRow({
   outgoing,
   chat,
   chatKey,
+  about,
   under,
   branches,
   reactions,
@@ -227,13 +232,15 @@ function GroupMessageRow({
   starts: boolean
   canReply: boolean
   questions: GroupQuestions
-  onReply: (reply: GroupReply) => void
+  onReply: (reply: GroupReply, message: GroupDisplayMessage) => void
   onAskPrivately?: (messageId: string) => void
   bring?: BringToChannel
   rowKey: string
   outgoing?: Outgoing
   chat: { outbox: TranscriptOutbox }
   chatKey: string
+  /** Over the words: what the message replies to, or where else it stands. */
+  about?: ReactNode
   under?: ReactNode
   /** The conversations that branch off here, right under the words. */
   branches?: ReactNode
@@ -257,7 +264,8 @@ function GroupMessageRow({
   const senderLook = isBot ? parseWireBotLook(senderBot?.look) : undefined
   // Bot run details only ever show for bot messages that carry them; person messages never show them.
   const runMeta = isBot ? message.botRun : undefined
-  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(ownWords(message, drafts)) })
+  const words = ownWords(message, drafts)
+  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(words) }, message)
   const hasSteps = Boolean(runMeta && ((runMeta.chips?.length ?? 0) > 0 || (runMeta.commands?.length ?? 0) > 0))
   const speechKey = `group:${groupId}:${channelId}:${message.messageId}`
 
@@ -271,6 +279,7 @@ function GroupMessageRow({
   }
 
   const at = sentAt(message)
+  const said = useMemo(() => at && botGroupTime(at), [at])
   const sending = isOwn && outgoing?.state === 'queued'
   // Beside the name, or in the margin where there is none.
   const time = at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />
@@ -280,6 +289,8 @@ function GroupMessageRow({
       className={`chat-participant-message group-row${starts ? ' is-group-start' : ''}${isOwn ? ' is-own' : ''}`}
       data-message-id={message.messageId}
       data-row={rowKey}
+      tabIndex={-1}
+      aria-label={[isOwn ? 'You' : sender, said, words].filter(Boolean).join(', ')}
     >
       <div className="group-row-side">
         {!starts ? time : senderLook ? <BotFace look={senderLook} state="idle" size={32} view="head" still /> : <ChatAvatar name={sender} />}
@@ -292,6 +303,7 @@ function GroupMessageRow({
             {time}
           </div>
         )}
+        {about}
         <div ref={content} tabIndex={-1} data-mousse={isOwn ? 'user-message' : 'assistant-message'} className="group-row-content">
           {files && (message.files || drafts) && (
             <GroupMessageFiles files={message.files} drafts={drafts} source={files} at={{ groupId, channelId, messageId: message.messageId }} onSize={onSize} />
@@ -459,7 +471,8 @@ export function GroupChatComposer({
   privacy,
   onReply,
   lastPrompt,
-  files
+  files,
+  actions
 }: {
   chat: Pick<ProfileChat, 'store' | 'key' | 'edit'> & { send(view: GroupView, text: string, anyway?: boolean): unknown }
   view: GroupView
@@ -472,6 +485,8 @@ export function GroupChatComposer({
   lastPrompt?: () => string | undefined
   /** Absent where a message carries none: in a private conversation. */
   files?: ComposerFiles
+  /** Before the buttons of the box. */
+  actions?: ReactNode
 }) {
   const disabled = off || !!privacy?.sending
   const closed = !!privacy?.closed
@@ -657,7 +672,7 @@ export function GroupChatComposer({
         dropThreadsAsLinks
         onReferenceError={sayRefused}
         leadingActions={
-          privacy?.toggle && (
+          actions ?? (privacy?.toggle && (
             <button
               type="button"
               className="group-lock"
@@ -669,7 +684,7 @@ export function GroupChatComposer({
             >
               {closed ? <Lock size={16} /> : <LockOpen size={16} />}
             </button>
-          )
+          ))
         }
         isTextValid={tooMany || (closed && !ready) ? never : isValid}
         onSend={handleSend}
@@ -684,7 +699,7 @@ function showGroupMessage(box: HTMLElement | null, messageId: string) {
 }
 /** Transcripts that scroll by themselves to a message: that is not the reader asking for older ones. */
 const jumping = new WeakSet<HTMLElement>()
-function showMessageIn(log: HTMLElement | null | undefined, messageId: string | undefined) {
+export function showMessageIn(log: HTMLElement | null | undefined, messageId: string | undefined) {
   const row = messageId === undefined ? null : log?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
   if (log && row) {
     jumping.add(log)
@@ -700,7 +715,7 @@ const NONE: readonly Outgoing[] = []
 /** What a transcript needs of the messages on their way: a channel's outbox, or a private conversation's. */
 export type TranscriptOutbox = {
   store: StoreApi<{ channels: ReadonlyMap<string, readonly Outgoing[]>; written: ReadonlyMap<string, GroupSend> }>
-  settle(channel: string, head: string): void
+  settle(channel: string, head: string, of?: (input: GroupSend) => boolean): void
   retry(channel: string, id: string): void
   remove(channel: string, id: string): Promise<boolean>
 }
@@ -711,21 +726,19 @@ const AT_END_PX = 24
 
 /** Messages before the first one shown, while there are any. `load(true)` is Retry. */
 export type EarlierMessages = { state: 'idle' | 'loading' | 'failed'; load(again?: boolean): void }
-function useEarlierMessages(chat: ProfileChat, view: GroupView): EarlierMessages | undefined {
-  const reading = useStore(chat.history.earlier.store, (s) => s.channels.get(chat.key(view)))
+export function useEarlierMessages(chat: ProfileChat, view: GroupView, list = MAIN_LIST): EarlierMessages | undefined {
+  const { earlier } = chat.history
+  const state = useStore(earlier.store, () => earlier.state(view, list))
   // Offered once the server answered this view, not for what this computer kept alone.
   useStore(chat.store, (s) => s.read)
-  // One that failed before the channel was opened again says nothing now.
-  const state = reading && (reading.state === 'loading' || reading.view === view) ? reading.state : 'idle'
-  useStore(chat.history.store, (s) => s.channels.get(chat.key(view)))
-  const more = chat.history.earlier.more(view)
-  return useMemo(() => (more ? { state, load: (again?: boolean) => void chat.history.earlier.load(view, again) } : undefined), [chat, view, more, state])
+  const more = useStore(chat.history.store, () => earlier.more(view, list))
+  return useMemo(() => (more ? { state, load: (again?: boolean) => void earlier.load(view, list, again) } : undefined), [earlier, view, list, more, state])
 }
-function EarlierLine({ earlier: { state, load } }: { earlier: EarlierMessages }) {
+function EarlierLine({ earlier: { state, load }, of }: { earlier: EarlierMessages; of: string }) {
   if (state === 'failed')
     return (
       <div className="group-earlier">
-        <span role="alert">Couldn’t load earlier messages.</span>
+        <span role="alert">Couldn’t load earlier {of}.</span>
         <button type="button" className="settings-btn" onClick={() => load(true)}>
           Retry
         </button>
@@ -734,7 +747,7 @@ function EarlierLine({ earlier: { state, load } }: { earlier: EarlierMessages })
   return (
     <div className="group-earlier">
       <button type="button" className="settings-btn" aria-disabled={state === 'loading' || undefined} onClick={() => load()}>
-        {state === 'loading' ? 'Loading earlier messages…' : 'Earlier messages'}
+        {state === 'loading' ? `Loading earlier ${of}…` : `Earlier ${of}`}
       </button>
     </div>
   )
@@ -764,12 +777,18 @@ export function GroupTranscript({
   onReply,
   onAskPrivately,
   bring,
+  about,
   under,
   replies,
   reactions,
   earlier,
   files,
   lead,
+  parent,
+  newFrom,
+  own,
+  onLeave,
+  place: logRef,
   label = '#' + channel.name + ' messages'
 }: {
   chat: Pick<ProfileChat, 'place' | 'keepPlace'> & { outbox: TranscriptOutbox }
@@ -778,9 +797,11 @@ export function GroupTranscript({
   history: TranscriptHistory | undefined
   busy?: boolean
   empty?: boolean
-  onReply?: (reply: GroupReply) => void
+  onReply?: (reply: GroupReply, message: GroupDisplayMessage) => void
   onAskPrivately?: (messageId: string) => void
   bring?: BringToChannel
+  /** Over the words of a message. */
+  about?: UnderMessage
   under?: UnderMessage
   /** Conversations about a message, which branch off right under it. */
   replies?: UnderMessage
@@ -790,43 +811,60 @@ export function GroupTranscript({
   files?: GroupFiles
   /** Before the first message. */
   lead?: ReactNode
+  /** The message these are replies to stands first, with `after` between it and them. */
+  parent?: { message?: GroupDisplayMessage; after: ReactNode }
+  newFrom?: NewFrom
+  /** Which of this person's messages on their way stand here, and which wait for these messages to have them. */
+  own?: { shows(input: GroupSend): boolean; settles(input: GroupSend): boolean }
+  /** The keyboard goes back to the box. */
+  onLeave?: () => void
+  place?: (log: HTMLElement | null) => void
   label?: string
 }) {
   const log = useRef<HTMLDivElement>(null)
   const place = useRef(chat.place())
   const messages = history?.messages
-  const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(chatKey) ?? NONE)
+  const all = useStore(chat.outbox.store, (s) => s.channels.get(chatKey) ?? NONE)
+  const outgoing = useMemo(() => (own ? all.filter((m) => own.shows(m.input)) : all), [all, own])
   const written = useStore(chat.outbox.store, (s) => s.written)
   const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
   // A settled question says so itself; only one out of sight leaves its line.
+  const top = parent?.message
   const visible = useMemo(
     () =>
-      groupTimeline<GroupDisplayMessage>(messages ?? [], outgoing, written, channel.myMemberId).filter(
-        (r) => !isTransferControlMessage(r.message.text) && !questions.told.has(r.message.messageId)
+      groupTimeline<GroupDisplayMessage>([...(top ? [top] : []), ...(messages ?? [])], outgoing, written, channel.myMemberId).filter(
+        (r) => r.message === top || (!isTransferControlMessage(r.message.text) && !questions.told.has(r.message.messageId))
       ),
-    [messages, outgoing, written, channel.myMemberId, questions]
+    [top, messages, outgoing, written, channel.myMemberId, questions]
   )
-  // Placed as in a bot chat, once it is known which rows show. A person and a bot are never one sender.
+  // Placed as in a bot chat, once it is known which rows show. A person and a bot are never one sender. The message
+  // replied to stands alone, and so does a reply among the channel's own messages.
+  const inReplies = !!parent
   const places = useMemo(
     () =>
       placeMessages(
         visible.map(({ message }) => ({
-          author: groupSenderKey(message),
+          author: groupSenderKey(message) + ((inReplies ? message === top : message.parentId) ? message.messageId : ''),
           at: sentAt(message)
         }))
       ),
-    [visible]
+    [visible, inReplies, top]
   )
   const newest = visible.at(-1)
-  const sending = newest?.outgoing?.state === 'queued' ? newest.key : undefined
+  // A reply that stands in the channel too was written in another box.
+  const sending = newest?.outgoing?.state === 'queued' && (inReplies || !newest.message.parentId) ? newest.key : undefined
   const followed = useRef(sending)
   const latest = useRef<string>(undefined)
   const lastTop = useRef(0)
+  /** Its width and height when it was last put in place. */
+  const room = useRef<string>(undefined)
+  /** The new messages it was scrolled to. */
+  const opened = useRef<string>(undefined)
   const head = history?.head
   // Once the server's copies are on screen the ones written here are done.
   useEffect(() => {
-    if (head !== undefined) chat.outbox.settle(chatKey, head)
-  }, [chat, chatKey, head, outgoing])
+    if (head !== undefined) chat.outbox.settle(chatKey, head, own?.settles)
+  }, [chat, chatKey, head, all, own])
   /** At the end for who reads the latest messages; otherwise the message being read goes back to where it was. */
   const settle = (view: HTMLElement) => {
     const reading = place.current
@@ -836,6 +874,7 @@ export function GroupTranscript({
       if (row) view.scrollTop += wordsOf(row).getBoundingClientRect().top - view.getBoundingClientRect().top - reading.offset
     }
     lastTop.current = view.scrollTop
+    room.current = roomOf(view)
   }
   useLayoutEffect(() => {
     const view = log.current
@@ -843,16 +882,27 @@ export function GroupTranscript({
     // A message sent from this window is followed to the end once. One's own from another device is like any other.
     if (sending && sending !== followed.current) chat.keepPlace((place.current = undefined))
     followed.current = sending
+    // Opened with more new messages than fit: it begins where they do.
+    const first = newFrom && opened.current !== newFrom.at ? view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newFrom.at)}"]`) : null
+    if (first) {
+      opened.current = newFrom!.at
+      const line = first.previousElementSibling!.getBoundingClientRect().top
+      if (view.scrollHeight - view.scrollTop - (line - view.getBoundingClientRect().top) > view.clientHeight)
+        chat.keepPlace((place.current = { messageId: first.dataset.row!, offset: wordsOf(first).getBoundingClientRect().top - line + NEW_LINE_PX }))
+    }
     settle(view)
+    keepTabStop(view)
     // What comes in while this is open slides in. What it opened with is simply there.
-    const since = visible.findIndex((row) => row.key === latest.current)
-    latest.current = visible.at(-1)?.key
+    const since = busy ? -1 : visible.findIndex((row) => row.key === latest.current)
+    latest.current = busy ? undefined : visible.at(-1)?.key
     if (since < 0 || motionOff()) return
     for (const { key } of visible.slice(since + 1))
       view.querySelector(`[data-row="${CSS.escape(key)}"]`)?.animate?.(ARRIVE, { duration: scaleMotionMs(ARRIVE_MS), easing: 'ease-out' })
-  }, [visible, sending, chat, earlier?.state])
+  }, [visible, sending, chat, earlier?.state, busy, newFrom])
   const onScroll = () => {
     const view = log.current!
+    // It got another width or height, and the browser moved it: the reader did not.
+    if (room.current !== roomOf(view)) return settle(view)
     const top = view.getBoundingClientRect().top
     const before = place.current
     const was = before && view.querySelector<HTMLElement>(`[data-row="${CSS.escape(before.messageId)}"]`)
@@ -874,7 +924,16 @@ export function GroupTranscript({
     if (log.current && !jumping.has(log.current)) settle(log.current)
   }
   // So do reactions, and what goes under a message: at the end they would be out of sight.
-  useLayoutEffect(onSize, [reactions, replies, under])
+  useLayoutEffect(onSize, [reactions, replies, under, about])
+  // And with less room beside them the words take more lines.
+  const sized = useRef(onSize)
+  sized.current = onSize
+  useEffect(() => {
+    if (!log.current || typeof ResizeObserver === 'undefined') return
+    const sizes = new ResizeObserver(() => sized.current())
+    sizes.observe(log.current)
+    return () => sizes.disconnect()
+  }, [])
   /** The pictures here that are read, for stepping through them. */
   const pictures = () =>
     visible.flatMap(({ message }) =>
@@ -886,9 +945,19 @@ export function GroupTranscript({
     )
   // Retention removed messages before the first one shown here.
   const removed = history?.floor !== undefined && history.floor !== '0'
+  const hold = useCallback((node: HTMLDivElement | null) => {
+    log.current = node
+    logRef?.(node)
+  }, [logRef])
+  const between = (
+    <>
+      {parent?.after}
+      {earlier && <EarlierLine earlier={earlier} of={inReplies ? 'replies' : 'messages'} />}
+    </>
+  )
   return (
     <div
-      ref={log}
+      ref={hold}
       className="chat-transcript group-transcript"
       role="log"
       aria-label={label}
@@ -896,11 +965,13 @@ export function GroupTranscript({
       onScroll={onScroll}
       // At the top already, or with too few messages to scroll, no scroll says so.
       onWheel={earlier && ((event) => event.deltaY < 0 && event.currentTarget.scrollTop <= 0 && earlier.load())}
+      onFocus={(event) => keepTabStop(event.currentTarget, event.target.closest<HTMLElement>('.group-row'))}
+      onKeyDown={onLeave && ((event) => onRowKeys(event, onLeave))}
       data-quote-source
       {...replyOnRow}
     >
       {lead}
-      {earlier && <EarlierLine earlier={earlier} />}
+      {!top && between}
       {removed && !earlier && <p className="chat-start-hint">Older messages were removed.</p>}
       {empty && !visible.length && !removed && <p className="chat-start-hint">No messages yet.</p>}
       <ImageGalleryProvider images={pictures}>
@@ -908,7 +979,9 @@ export function GroupTranscript({
           const place = places[index]!
           return (
             <Fragment key={rowKey}>
-              {place.day && <DayLine day={place.day} />}
+              {/* Among replies it is today until a line says otherwise. */}
+              {place.day && !(inReplies && !index && place.day === TODAY) && <DayLine day={place.day} />}
+              {message.messageId === newFrom?.at && <NewLine count={newFrom.count} />}
               <GroupMessageRow
                 rowKey={rowKey}
                 outgoing={unconfirmed}
@@ -925,6 +998,7 @@ export function GroupTranscript({
                 onReply={onReply ?? ignoreReply}
                 onAskPrivately={onAskPrivately}
                 bring={bring}
+                about={about?.(message)}
                 under={under?.(message)}
                 branches={replies?.(message)}
                 reactions={reactions}
@@ -933,6 +1007,7 @@ export function GroupTranscript({
                 onSize={onSize}
                 onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members: history?.members ?? [], bots: history?.bots ?? [] })?.messageId)}
               />
+              {message === top && between}
             </Fragment>
           )
         })}
@@ -941,6 +1016,10 @@ export function GroupTranscript({
   )
 }
 const ignoreReply = () => {}
+const roomOf = (view: HTMLElement) => `${view.clientWidth}x${view.clientHeight}`
+const TODAY = botDayLabel(new Date().toISOString())
+/** Room over the line of the first new message, when a list opens there. */
+const NEW_LINE_PX = 8
 
 /** Why the open channel could not be read again, above the messages it keeps showing. */
 export function ChannelErrorBar({
@@ -1022,12 +1101,15 @@ export function GroupChannelPreview({
   )
 }
 
+/** `covered`: the panel beside it lies over it. */
 export function GroupConversation({
   chat,
-  view
+  view,
+  covered = false
 }: {
   chat: ProfileChat
   view: GroupView
+  covered?: boolean
 }) {
   const { channel, group } = view
   const id = chat.key(view)
@@ -1115,7 +1197,6 @@ export function GroupConversation({
       if (document.visibilityState === 'hidden') return
       // Without live updates, coming back to the window is what brings new messages.
       if (held || owed || !chat.history.live(id)) read()
-      else void chat.history.seen(view)
     }
     read()
     document.addEventListener('visibilitychange', visible)
@@ -1140,32 +1221,42 @@ export function GroupConversation({
   const reactions = useGroupReactions(chat, view)
   const earlier = useEarlierMessages(chat, view)
   const boxFiles = useComposerFiles(chat, view)
+  const [log, setLog] = useState<HTMLElement | null>(null)
+  const seen = useSeen(log) && !covered
+  useEffect(() => (seen ? chat.history.show(view) : undefined), [chat, view, seen])
+  const counts = useGroupsStore((s) => s.groups.find((g) => g.groupId === group.groupId)?.channels.find((c) => c.channelId === channel.channelId))
+  const [unread] = useState(counts?.unread ?? 0)
+  const answered = useStore(chat.store, (s) => s.read === view)
+  const newFrom = useNewLine(history?.messages, { me: group.myMemberId, unread, ready: answered, seen, maxRead: shown?.copy.lists.get(MAIN_LIST)?.maxRead })
   const ask = useAskPrivately(chat, view)
   const own = useUnderMessages(view, undefined, history?.messages, ask, chat)
+  const replies = useReplyBranches(chat, view, shown?.copy, own.replies)
   const privacy = useNewPrivate(chat, view)
   useKeptDrafts(chat, view)
   const askPrivately = useMemo(() => ask && ((messageId: string) => ask(messageId, { memberIds: [], botIds: [] })), [ask])
-  // The one way a message becomes the reply of this box, whatever asked for it. The words typed stay as they are.
-  const handleReply = useCallback((reply: GroupReply | undefined) => {
-    chat.reply(view, reply)
-    requestAnimationFrame(() => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus())
-  }, [chat, view])
-  const lastPrompt = () => lastOwnWords(history?.messages, chat.outbox.store.getState().channels.get(id), group.myMemberId)
+  const focusBox = useCallback(() => composerArea.current?.querySelector('textarea')?.focus(), [])
+  const lastPrompt = () => lastOwnWords(history?.messages, chat.outbox.store.getState().channels.get(id)?.filter((m) => !m.input.parentId), group.myMemberId)
   return (
     <>
+      <NewReplies log={log} to={replies.waiting} messages={shown?.copy.messages} unread={counts?.unreadReplies ?? 0} onOpen={replies.show} />
       <GroupTranscript
+        place={setLog}
         chat={chat}
         chatKey={id}
         channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
         history={history}
         empty={status === 'ready' && !!history}
-        onReply={canPost ? handleReply : undefined}
+        own={replies.own}
+        newFrom={newFrom}
+        onReply={canPost ? replies.onReply : undefined}
         onAskPrivately={askPrivately}
+        about={replies.about}
         under={own.under}
-        replies={own.replies}
+        replies={replies.under}
         reactions={reactions}
         earlier={earlier}
         files={chat.files}
+        onLeave={focusBox}
       />
       {own.rest}
       {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
@@ -1195,7 +1286,6 @@ export function GroupConversation({
           composerArea={composerArea}
           disabled={closed}
           privacy={privacy}
-          onReply={handleReply}
           lastPrompt={lastPrompt}
           files={boxFiles}
         />

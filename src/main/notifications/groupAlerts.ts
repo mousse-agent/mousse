@@ -6,8 +6,9 @@ import type { ChannelInfo, GroupCapabilities, GroupInfo, GroupWatchEvent } from 
 export interface GroupAlert {
   groupId: string
   channelId: string
-  /** The private conversation it opens beside the channel. */
+  /** The private conversation it opens beside the channel, or the replies to this message. */
   conversationId?: string
+  parentId?: string
   title: string
   body: string
 }
@@ -38,15 +39,17 @@ type Channel = {
 type Due<Window> = { window: Window; profileId: string; groupId: string; channelId: string; message: GroupMessage }
 /** Where a message counts as unread: a reply that stands in the main list too counts there. */
 const listOf = (message: GroupMessage) => (isInList(message, MAIN_LIST) ? MAIN_LIST : message.parentId!)
+const keyOf = (...of: [profileId: string, groupId: string, channelId: string, list?: string]) => JSON.stringify(of)
 
 /**
  * Tells the person about new messages in their Groups, from the live updates the windows already have (`groups.watch`):
  * nothing is asked on a timer, and a message from before the watch is never alerted, nor is a change of one. A message is
- * read again without marking it read, one at a time; several that come meanwhile in one channel are one alert, for the
+ * read again without marking it read, one at a time; several that come meanwhile in one list are one alert, for the
  * newest. A failed read is not repeated: the message still counts as unread.
  */
 export class GroupAlerts<Window> {
   private readonly channels = new Map<string, Channel>()
+  /** By list: a reply that is not followed says nothing, and may not stand in the way of a message in the channel. */
   private readonly due = new Map<string, Due<Window>>()
   private working = false
 
@@ -65,25 +68,25 @@ export class GroupAlerts<Window> {
   heard(window: Window, profileId: string, event: GroupWatchEvent): void {
     if (event.reason === 'messages') {
       const { groupId, channelId } = event
-      const key = JSON.stringify([profileId, groupId, channelId])
+      const key = keyOf(profileId, groupId, channelId)
       const known = this.channels.get(key)
       const from = known && known.head > BigInt(event.known) ? known.head : BigInt(event.known)
-      const message = event.messages.filter((m) => BigInt(m.sequence) > from).at(-1)
-      if (!message) return
-      const head = BigInt(message.sequence)
+      const fresh = event.messages.filter((m) => BigInt(m.sequence) > from)
+      if (!fresh.length) return
+      const head = BigInt(fresh.at(-1)!.sequence)
       if (known) known.head = head
       else this.channels.set(key, { head, read: new Map() })
       if (!this.wanted(window, profileId, groupId, channelId)) return
-      this.due.set(key, { window, profileId, groupId, channelId, message })
+      for (const message of fresh) this.due.set(keyOf(profileId, groupId, channelId, listOf(message)), { window, profileId, groupId, channelId, message })
       void this.work()
     } else if (event.reason === 'read') {
-      const channel = this.channels.get(JSON.stringify([profileId, event.groupId, event.channelId]))
+      const channel = this.channels.get(keyOf(profileId, event.groupId, event.channelId))
       const list = event.parentId ?? MAIN_LIST
       const read = BigInt(event.maxRead)
       if (channel && read > (channel.read.get(list) ?? 0n)) channel.read.set(list, read)
     } else if (event.reason === 'coverage') {
       // Its server went back to an earlier state: the numbers begin again before those alerted.
-      for (const { channelId, head } of event.channels) if ((this.channels.get(JSON.stringify([profileId, event.groupId, channelId]))?.head ?? 0n) > BigInt(head)) this.forget(profileId, event.groupId, channelId)
+      for (const { channelId, head } of event.channels) if ((this.channels.get(keyOf(profileId, event.groupId, channelId))?.head ?? 0n) > BigInt(head)) this.forget(profileId, event.groupId, channelId)
     } else if (event.reason === 'revision') {
       for (const channelId of event.channelsRemoved ?? []) this.forget(profileId, event.groupId, channelId)
     } else if (event.reason === 'ended' && (event.error === 'access_denied' || event.error === 'trust_failed' || event.error === 'reset_required')) {
@@ -104,12 +107,11 @@ export class GroupAlerts<Window> {
 
   /** Access ended, or the server went back to an earlier state: what is being read of it is not shown any more. */
   private forget(profileId: string, groupId: string, channelId?: string): void {
-    for (const key of [...this.channels.keys()]) {
-      const [profile, group, channel] = JSON.parse(key) as string[]
-      if (profile !== profileId || group !== groupId || (channelId !== undefined && channel !== channelId)) continue
-      this.channels.delete(key)
-      this.due.delete(key)
-    }
+    for (const known of [this.channels, this.due])
+      for (const key of [...known.keys()]) {
+        const [profile, group, channel] = JSON.parse(key) as string[]
+        if (profile === profileId && group === groupId && (channelId ?? channel) === channel) known.delete(key)
+      }
   }
 
   private wanted(window: Window, profileId: string, groupId: string, channelId: string): boolean {
@@ -121,8 +123,9 @@ export class GroupAlerts<Window> {
     this.working = true
     try {
       for (let next = this.due.entries().next(); !next.done; next = this.due.entries().next()) {
-        const [key, { window, profileId, groupId, channelId, message }] = next.value
-        this.due.delete(key)
+        const [waiting, { window, profileId, groupId, channelId, message }] = next.value
+        this.due.delete(waiting)
+        const key = keyOf(profileId, groupId, channelId)
         const channel = this.channels.get(key)
         if (!channel) continue
         channel.hushed = false
@@ -166,6 +169,7 @@ export class GroupAlerts<Window> {
     return {
       groupId,
       channelId,
+      ...(list === MAIN_LIST ? {} : { parentId: list }),
       title: `${line(group.name, MAX_NAME)} · ${line(channel.name, MAX_NAME)}`,
       body: `${line(author ?? '', MAX_NAME) || 'Someone'}: ${line(message.text, MAX_TEXT)}`
     }

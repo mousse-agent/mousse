@@ -23,6 +23,8 @@ export type GroupCopy = {
   since: string
   /** Live changes that others still belong to. */
   arriving?: readonly GroupMessage[]
+  /** The messages under which replies are unread, also those not held here, the newest reply first. */
+  repliesTo: readonly string[]
 }
 
 const PASSED = 64
@@ -37,10 +39,11 @@ export const emptyCopy = (at: { place?: string; clock?: string; head?: string; f
   ...(at.floor === undefined ? {} : { floor: at.floor }),
   messages: new Map(),
   lists: new Map(),
-  passed: []
+  passed: [],
+  repliesTo: []
 })
 
-export const isInList = ({ parentId, alsoInChannel }: GroupMessage, list: string) =>
+export const isInList = ({ parentId, alsoInChannel }: Pick<GroupMessage, 'parentId' | 'alsoInChannel'>, list: string) =>
   list === MAIN_LIST ? !parentId || !!alsoInChannel : parentId === list
 const within = ({ sequence }: GroupMessage, { from, to, live }: GroupStretch) =>
   BigInt(sequence) >= BigInt(from) && (!!live || BigInt(sequence) <= BigInt(to))
@@ -79,6 +82,15 @@ function put(messages: Map<string, GroupMessage>, incoming: Iterable<GroupMessag
   }
 }
 
+/** `repliesTo` once these messages changed: each says itself whether replies to it are unread. */
+function waiting(repliesTo: readonly string[], changed: readonly GroupMessage[]): readonly string[] {
+  for (const { messageId, replies } of changed) {
+    if (!!replies?.unread === repliesTo.includes(messageId)) continue
+    repliesTo = replies?.unread ? [messageId, ...repliesTo] : repliesTo.filter((id) => id !== messageId)
+  }
+  return repliesTo
+}
+
 const leftUnread = (message: GroupMessage, unread = 0): GroupMessage => {
   const { unread: _, ...replies } = message.replies!
   return { ...message, replies: { ...replies, ...(unread ? { unread } : {}) } }
@@ -104,7 +116,8 @@ export function raised(copy: GroupCopy, floor: string | undefined): GroupCopy {
       return [name, { ...left, from: first, to: later(left.to, floor) }] as const
     })
   )
-  return pruned({ ...copy, floor, head: later(copy.head, floor), lists })
+  const left = pruned({ ...copy, floor, head: later(copy.head, floor), lists })
+  return { ...left, repliesTo: copy.repliesTo.filter((id) => left.messages.has(id) || !copy.messages.has(id)) }
 }
 
 /** Without the messages from `sequence` on, which are read again. */
@@ -154,7 +167,9 @@ export function withPage(copy: GroupCopy, page: GroupMessagePage, asked: { befor
   put(messages, read)
   // What changed between the page and now came live, and was not held then.
   put(messages, copy.passed.filter((m) => BigInt(m.sequence) > BigInt(floor) && (messages.has(m.messageId) || isHeld(m, lists))))
-  return raised(known && !touches ? pruned({ ...copy, head, lists, messages }) : { ...copy, head, lists, messages }, page.floor)
+  const repliesTo = page.repliesTo ? waiting(page.repliesTo, [...copy.passed, ...messages.values()].filter((m) => BigInt(m.clock) > BigInt(page.clock))) : copy.repliesTo
+  const next = { ...copy, head, lists, messages, repliesTo }
+  return raised(known && !touches ? pruned(next) : next, page.floor)
 }
 
 /** Whether a newest page is from before what a copy has. */
@@ -184,6 +199,7 @@ export function withEvent(copy: GroupCopy, event: GroupMessagesEvent): GroupCopy
   const { arriving: _, ...rest } = copy
   // Nothing shows this channel yet: its first page brings all of it.
   if (!copy.lists.size) return { ...rest, place: event.place, clock: event.clock, since: event.clock, head: all.reduce((head, m) => later(head, m.sequence), copy.head) }
+  const repliesTo = waiting(copy.repliesTo, all)
   const messages = new Map(copy.messages)
   const held = new Set(all.filter((m) => messages.has(m.messageId) || isHeld(m, copy.lists)).flatMap((m) => [m.messageId, ...(m.parentId ? [m.parentId] : [])]))
   put(messages, all.filter((m) => held.has(m.messageId)))
@@ -197,6 +213,7 @@ export function withEvent(copy: GroupCopy, event: GroupMessagesEvent): GroupCopy
     head,
     lists: new Map([...copy.lists].map(([name, stretch]) => [name, stretch.live && stretch.to !== head ? { ...stretch, to: later(stretch.to, head) } : stretch])),
     messages,
+    repliesTo,
     passed: others.slice(-PASSED),
     since: gone.reduce((since, m) => later(since, m.clock), copy.since)
   }
@@ -207,9 +224,10 @@ export function withRead(copy: GroupCopy, { parentId, maxRead, unread }: { paren
   const name = parentId ?? MAIN_LIST
   const stretch = copy.lists.get(name)
   const lists = stretch ? new Map(copy.lists).set(name, { ...stretch, maxRead: furthest(stretch.maxRead, maxRead)! }) : copy.lists
+  const repliesTo = unread === 0 && copy.repliesTo.includes(name) ? copy.repliesTo.filter((id) => id !== name) : copy.repliesTo
   const parent = parentId === undefined ? undefined : copy.messages.get(parentId)
-  if (!parent?.replies || unread === undefined || (parent.replies.unread ?? 0) === unread) return stretch ? { ...copy, lists } : copy
-  return { ...copy, lists, messages: new Map(copy.messages).set(parent.messageId, leftUnread(parent, unread)) }
+  if (!parent?.replies || unread === undefined || (parent.replies.unread ?? 0) === unread) return stretch || repliesTo !== copy.repliesTo ? { ...copy, lists, repliesTo } : copy
+  return { ...copy, lists, repliesTo, messages: new Map(copy.messages).set(parent.messageId, leftUnread(parent, unread)) }
 }
 
 /**

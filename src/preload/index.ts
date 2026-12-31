@@ -2064,7 +2064,7 @@ const api = {
       return () => ipcRenderer.removeListener('notifications:openBot', handler)
     },
     /** A Group message's notification was clicked: open its channel, and the private conversation it is in. */
-    onOpenGroup: (cb: (at: { groupId: string; channelId: string; conversationId?: string }) => void): (() => void) => {
+    onOpenGroup: (cb: (at: { groupId: string; channelId: string; conversationId?: string; parentId?: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, at: Parameters<typeof cb>[0]) => cb(at)
       ipcRenderer.on('notifications:openGroup', handler)
       return () => ipcRenderer.removeListener('notifications:openGroup', handler)

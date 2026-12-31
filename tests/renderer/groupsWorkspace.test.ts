@@ -30,6 +30,7 @@ const { ChatWorkspace, ChatDialogsHost } =
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { repliesBox } = await import('../../src/renderer/stores/groupReplies')
 const { useGroupCreations } = await import('../../src/renderer/stores/groupCreations')
 const { useBotsStore, setBotsClient } = await import('../../src/renderer/stores/botsStore')
 
@@ -6490,74 +6491,6 @@ it('keeps a new choice made while the same words are being saved as plain text',
   expect(send.mock.calls.map(([m]) => [m.text, m.mentions])).toEqual([['@Notes ', []], ['@Notes ', ['notes']]])
 })
 
-const replyingTo = () => host.querySelector('.composer-reply-text')?.textContent
-const replyTo = (index: number) => act(async () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Reply"]')][index]!.click())
-
-// A reply is part of its draft. Lost silently it would send an answer to nothing, and left behind it would quote the wrong message.
-it('sends what it replies to with the words, and keeps both while the message could not be kept', async () => {
-  const mms = keeper()
-  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
-  await openDesign()
-  await settle()
-  await typeMessage('Half a thought')
-  await replyTo(0)
-  const first = replyingTo()!
-  expect(first).toBeTruthy()
-  expect(box()).toBe('Half a thought')
-  await typeMessage('')
-  expect(replyingTo()).toBe(first)
-  // A reply without words of its own says nothing.
-  expect(button('Send message').disabled).toBe(true)
-  mms.state.refuse = 'storage_unavailable'
-  await composeMessage('Yes')
-  await settle()
-  expect([box(), replyingTo()]).toEqual(['Yes', first])
-  mms.state.refuse = undefined
-  await click('Send message')
-  await settle()
-  expect(send.mock.calls.map(([m]) => m.text)).toEqual([`> ${first}\n\nYes`])
-  expect(mms.saves[1]!.clientMessageId).toBe(mms.saves[0]!.clientMessageId)
-  expect([box(), replyingTo()]).toEqual(['', undefined])
-  expect([...host.querySelectorAll('.sent-quote-text')].map((quote) => quote.textContent)).toEqual([first])
-})
-
-it('leaves a reply picked while the last one is being saved for the next message', async () => {
-  const mms = keeper()
-  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
-  await openDesign()
-  await settle()
-  const saved = held<void>()
-  mms.state.before = (method) => (method === 'groups.unsent.save' ? saved.promise : Promise.resolve())
-  await replyTo(0)
-  const first = replyingTo()!
-  await composeMessage('Yes')
-  await replyTo(1)
-  const second = replyingTo()!
-  expect(second).not.toBe(first)
-  await saved.release()
-  await settle()
-  expect(send.mock.calls.map(([m]) => m.text)).toEqual([`> ${first}\n\nYes`])
-  expect([box(), replyingTo()]).toEqual(['', second])
-})
-
-it('keeps a reply in its own channel, until it is cancelled', async () => {
-  const mms = keeper()
-  design({ keeper: mms, hosted: hostedBy(() => 'mina') })
-  await openDesign()
-  await settle()
-  await replyTo(0)
-  const first = replyingTo()!
-  await click('Open #general')
-  await settle()
-  expect(replyingTo()).toBeUndefined()
-  await click('Open #design')
-  await settle()
-  expect(replyingTo()).toBe(first)
-  await typeMessage('Stays')
-  await click('Cancel reply')
-  expect([box(), replyingTo()]).toEqual(['Stays', undefined])
-})
-
 it('empties the box only once the message is kept, keeps what is typed meanwhile, and takes a second press for none', async () => {
   const mms = keeper()
   const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
@@ -7369,6 +7302,10 @@ it('keeps the reader in place for a message of theirs from another device, not f
   const list = host.querySelector<HTMLElement>('.group-transcript')!
   Object.defineProperties(list, { scrollHeight: { value: 900 }, clientHeight: { value: 100 } })
   list.querySelector('[data-message-id]')!.getBoundingClientRect = () => ({ top: 5, bottom: 20 }) as DOMRect
+  // The first is the browser's, for the new size. The second is the reader's.
+  await act(async () => void list.dispatchEvent(new Event('scroll')))
+  expect(chat.place()).toBeUndefined()
+  list.scrollTop = 0
   await act(async () => void list.dispatchEvent(new Event('scroll')))
   expect(chat.place()).toMatchObject({ messageId: 'm1' })
   all = [...all, mine(4)]
@@ -9002,15 +8939,15 @@ it('takes the text box away when only admins may post after a change', async () 
   api.group.myMemberId = 'jo'
   api.group.role = 'member'
   const { push } = await writing()
-  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click())
-  expect(host.querySelector('.composer-reply')).not.toBeNull()
+  const { chat, view } = useGroupsStore.getState()
+  await act(async () => chat!.edit(view!, 'Half a reply', undefined, repliesBox('m1')))
   await api['groups.channels.posting']({ groupId: 'atlas', channelId: 'design', opId: 'elsewhere', expectedRevision: api.group.revision, adminsOnly: true })
   await push(revised())
   await settle()
   expect(host.textContent).toContain('Only admins can post')
   expect(document.body.querySelector('textarea')).toBeNull()
   expect(host.textContent).toContain('Notes for design')
-  // The reply went with the words: neither waits for the right to come back.
+  // None of the words waits for the right to come back, nor those under a message.
   expect(useGroupsStore.getState().chat!.store.getState().drafts.size).toBe(0)
 })
 

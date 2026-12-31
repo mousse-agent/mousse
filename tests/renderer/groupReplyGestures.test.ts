@@ -17,7 +17,8 @@ vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ Markdo
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 const { GroupConversation, lastOwnWords, quotedMessage } = await import('../../src/renderer/components/groups/GroupConversation')
 const { SelectionReplyButton } = await import('../../src/renderer/components/SelectionReplyButton')
-const { draftReply, draftText } = await import('../../src/renderer/components/groups/groupMentions')
+const { draftText } = await import('../../src/renderer/components/groups/groupMentions')
+const { openReplies, useReplies } = await import('../../src/renderer/stores/groupReplies')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
@@ -83,10 +84,7 @@ const replyToPart = async () => {
   await act(async () => document.querySelector<HTMLElement>('[aria-label="Reply to the selected text"]')!.click())
   await frames()
 }
-const replyingTo = () => {
-  const { chat, view } = useGroupsStore.getState()
-  return draftReply(chat!.store.getState().drafts.get(chat!.key(view!)))
-}
+const replyingTo = () => useReplies.getState().at?.messageId
 async function doubleClick(target: Element, { from = [450, 120], ...init }: MouseEventInit & { from?: [number, number] } = {}) {
   const at = { bubbles: true, cancelable: true, clientX: 450, clientY: 120, ...init }
   act(() => {
@@ -108,6 +106,7 @@ afterEach(() => {
   host.remove()
   window.getSelection()?.removeAllRanges()
   useGroupsStore.getState().activate(null)
+  openReplies(undefined)
   setBotsClient(null)
 })
 
@@ -186,7 +185,7 @@ it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
   await open()
   await select(words(), 'line.')
   await doubleClick(target(), init)
-  expect(replyingTo()).toEqual(replies ? { messageId: 'm1', sender: 'Sam', text: SAID } : undefined)
+  expect(replyingTo()).toBe(replies ? 'm1' : undefined)
   expect(draft()).toBe('')
   // One or the other: the reply, or the selected word with its bar.
   expect(window.getSelection()!.toString()).toBe(replies ? '' : 'line.')

@@ -3,6 +3,7 @@ import { isInList, MAIN_LIST, type PackedGroupCopy } from '../../shared/groupCop
 import { isGroupMessageBody } from '../../shared/groups'
 import {
   GROUP_MESSAGE_IDS,
+  GROUP_REPLIES_TO,
   GROUP_SENT_IDS,
   type GroupHistoryInput,
   type GroupMessage,
@@ -73,7 +74,7 @@ const messageOrExpired: Rule = (v) => message(v) || expired(v)
 
 const page = exact(
   { ...channel, clock: count, head: count, from: count, to: count, messages: list(message, 'messageId', ANY) },
-  { parentId: id, parent: messageOrExpired, floor: count, older: yes, newer: yes, parents: list(messageOrExpired, 'messageId', ANY), maxRead: count }
+  { parentId: id, parent: messageOrExpired, floor: count, older: yes, newer: yes, parents: list(messageOrExpired, 'messageId', ANY), repliesTo: list(id, undefined, GROUP_REPLIES_TO), maxRead: count }
 )
 const ascending = (messages: readonly GroupMessage[]) => messages.every((m, i) => !i || BigInt(m.sequence) > BigInt(messages[i - 1].sequence))
 function validPage(input: GroupHistoryInput, value: GroupMessagePage): boolean {
@@ -83,6 +84,8 @@ function validPage(input: GroupHistoryInput, value: GroupMessagePage): boolean {
   if (parentId !== input.parentId && (at.around === undefined || input.parentId !== undefined)) return false
   if (parent && (parentId === undefined || parent.messageId !== parentId)) return false
   if (BigInt(floor) > BigInt(head) || !ascending(messages)) return false
+  // Who reads back page by page has to come to an end.
+  if (value.older && at.before !== undefined && BigInt(from) >= BigInt(at.before)) return false
   const named = messages.flatMap((m) => m.clientMessageId ?? [])
   return (
     named.every((one) => !!input.clientMessageIds?.includes(one)) &&

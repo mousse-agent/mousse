@@ -25,6 +25,8 @@ const RECEIPT_MS = 1_500
 
 const state = useGroupsStore.getState
 const failed = (code: string) => Object.assign(new Error(), { code })
+/** The replies of a message are named by it, and the main list is not named. */
+const inList = (list: string) => (list === MAIN_LIST ? {} : { parentId: list })
 const scopeOf = (groupId = '', channelId = '') => JSON.stringify([groupId, channelId])
 export const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
 
@@ -182,44 +184,74 @@ export function createGroupHistory(port: {
     void complete(view)
   }
 
-  /** What the person read of a channel, for its row in the list. */
-  function mark(groupId: string, channelId: string, unread: number, maxRead?: string) {
+  /** What the person read of a channel, for its row in the list. `replies`: how many unread replies they read just now. */
+  function mark(groupId: string, channelId: string, { unread, replies = 0, maxRead }: { unread?: number; replies?: number; maxRead?: string }) {
     const before = state().groups.find((g) => g.groupId === groupId)?.channels.find((c) => c.channelId === channelId)
     if (!before) return
-    const furthest = maxRead !== undefined && (before.maxRead === undefined || BigInt(maxRead) > BigInt(before.maxRead)) ? maxRead : before.maxRead
-    if (before.unread === unread && before.maxRead === furthest) return
+    const now = {
+      ...before,
+      unread: unread ?? before.unread,
+      unreadReplies: Math.max(0, before.unreadReplies - replies),
+      ...(maxRead !== undefined && (before.maxRead === undefined || BigInt(maxRead) > BigInt(before.maxRead)) ? { maxRead } : {})
+    }
+    if (before.unread === now.unread && before.unreadReplies === now.unreadReplies && before.maxRead === now.maxRead) return
     useGroupsStore.setState((s) => ({
-      groups: s.groups.map((g) =>
-        g.groupId !== groupId ? g : { ...g, channels: g.channels.map((c) => (c.channelId !== channelId ? c : { ...c, unread, ...(furthest === undefined ? {} : { maxRead: furthest }) })) }
-      )
+      groups: s.groups.map((g) => (g.groupId !== groupId ? g : { ...g, channels: g.channels.map((c) => (c.channelId === channelId ? now : c)) }))
     }))
   }
-  let marking = false
-  /** Messages of others that came live while the channel is on screen are read, once somebody can see the window. */
+  /** The person read a list up to `maxRead`: here, and in the row of its channel. `unread`: what is left of it. */
+  function read(view: GroupView, list: string, { maxRead, unread }: { maxRead: string; unread: number }, told = maxRead) {
+    const { groupId } = view.group
+    const { channelId } = view.channel
+    if (list === MAIN_LIST) {
+      each(groupId, channelId, (one) => ({ ...one, copy: withRead(one.copy, { maxRead }) }))
+      return mark(groupId, channelId, { unread, maxRead: told })
+    }
+    const before = store.getState().channels.get(port.key(view))?.copy.messages.get(list)?.replies?.unread ?? 0
+    each(groupId, channelId, (one) => ({ ...one, copy: withRead(one.copy, { parentId: list, maxRead, unread }) }))
+    mark(groupId, channelId, { replies: before - unread })
+  }
+
+  /** The lists somebody can see now: of a channel, its own or the replies to one of its messages. */
+  const onShow = new Set<{ id: string; list: string }>()
+  function show(view: GroupView, list = MAIN_LIST) {
+    const one = { id: port.key(view), list }
+    onShow.add(one)
+    void seen(view)
+    return () => void onShow.delete(one)
+  }
+  /** Whether what comes into this list is read as it comes. */
+  const sees = (view: GroupView, list: string) => !pageHidden() && [...onShow].some((one) => one.id === port.key(view) && one.list === list)
+  const marking = new Set<string>()
+  /** Messages of others that came live into a list on screen are read, once somebody can see the window. */
   async function seen(view: GroupView): Promise<void> {
+    const id = port.key(view)
+    await Promise.all([...onShow].filter((one) => one.id === id).map((one) => seenIn(view, one.list)))
+  }
+  async function seenIn(view: GroupView, list: string): Promise<void> {
     const { groupId, myMemberId } = view.group
     const { channelId } = view.channel
     const id = port.key(view)
     const shown = store.getState().channels.get(id)
-    const list = shown?.copy.lists.get(MAIN_LIST)
-    const newest = shown && groupList(shown.copy).filter((m) => m.botId || m.memberId !== myMemberId).at(-1)?.sequence
-    if (marking || pageHidden() || !port.current(view) || !list?.live || shown?.stale || newest === undefined || BigInt(newest) <= BigInt(list.maxRead ?? '0')) return
+    const stretch = shown?.copy.lists.get(list)
+    const newest = shown && groupList(shown.copy, list).filter((m) => m.botId || m.memberId !== myMemberId).at(-1)?.sequence
+    if (marking.has(id + list) || pageHidden() || !port.current(view) || !stretch?.live || shown?.stale || newest === undefined || BigInt(newest) <= BigInt(stretch.maxRead ?? '0')) return
     const since = holdsView(view)
-    marking = true
+    marking.add(id + list)
     try {
       const told = port.shows()
       if (told) await told
-      const { maxRead, unread } = await port.call('groups.messages.read', { groupId, channelId, sequence: newest })
+      const { maxRead, unread } = await port.call('groups.messages.read', { groupId, channelId, ...inList(list), sequence: newest })
       if (since !== holdsView(view)) return
-      each(groupId, channelId, (one) => ({ ...one, copy: withRead(one.copy, { maxRead: BigInt(maxRead) > BigInt(newest) ? maxRead : newest }) }))
-      mark(groupId, channelId, unread, maxRead)
+      read(view, list, { maxRead: BigInt(maxRead) > BigInt(newest) ? maxRead : newest, unread }, maxRead)
     } catch {
       // It stays unread until the next message, or until the channel or the window shows again.
       return
     } finally {
-      marking = false
+      marking.delete(id + list)
     }
-    return seen(view)
+    // Another one came meanwhile, and it is still on screen.
+    if (sees(view, list)) return seenIn(view, list)
   }
   /** Messages being read by their ID, in this state of theirs. */
   const completing = new Set<string>()
@@ -312,15 +344,15 @@ export function createGroupHistory(port: {
       if (!again.length) break
       const from = BigInt(again[0].sequence)
       for (let before = BigInt(again.at(-1)!.sequence) + 1n; before > from; ) {
-        const { from: first, older } = await once('groups.history', { groupId, channelId, before: String(before) }, rest)
+        const { from: first, older } = await once('groups.history', { ...input, before: String(before) }, rest)
         if (!older) break
         before = BigInt(first)
       }
     }
     return { ...page, messages: page.messages.map(({ clientMessageId: _, ...message }) => message) }
   }
-  /** Reads a page and shows it with the rest of its channel. */
-  async function add(view: GroupView, method: 'groups.open' | 'groups.history', asked: { before?: string }, since: string): Promise<GroupMessagePage> {
+  /** Reads a page of a list and shows it with the rest of its channel. */
+  async function add(view: GroupView, method: 'groups.open' | 'groups.history', list: string, asked: { before?: string }, since: string): Promise<GroupMessagePage> {
     const told = port.shows()
     if (told) await told
     // Opening marks as read, and nobody can see it: MMS answers the same for one that was on its way.
@@ -330,12 +362,15 @@ export function createGroupHistory(port: {
     const scope = at(id)
     for (let tries = 0; tries < TRIES; tries++) {
       const line = lines.get(scope)
-      const page = await ask(view, method, { groupId: group.groupId, channelId: channel.channelId, ...asked }, since)
+      const read = await ask(view, method, { groupId: group.groupId, channelId: channel.channelId, ...inList(list), ...asked }, since)
+      // The page a channel opens with names every message with unread replies, or there is none.
+      const page = method === 'groups.open' && list === MAIN_LIST ? { ...read, repliesTo: read.repliesTo ?? [] } : read
       const shown = store.getState().channels.get(id)
+      const newest = list === MAIN_LIST && asked.before === undefined
       // While nothing is told live, only a page can say that the server went back to an earlier state.
-      const known = shown && !shown.stale && (line || asked.before !== undefined || !isBehind(shown.copy, page)) ? shown.copy : undefined
-      // The channel starts over meanwhile, and this page belongs before what was there.
-      if (!known && asked.before !== undefined) return page
+      const known = shown && !shown.stale && (line || !newest || !isBehind(shown.copy, page)) ? shown.copy : undefined
+      // The channel starts over meanwhile, with its own newest page. This one belongs to what was there.
+      if (!known && !newest && (shown || asked.before !== undefined)) return page
       // Its updates began while it was read: what changed between the two was not told.
       const missed = !known && line !== lines.get(scope)
       const copy = withPage(known ?? emptyCopy(missed ? {} : line), page, asked)
@@ -348,17 +383,17 @@ export function createGroupHistory(port: {
     throw failed('unavailable')
   }
 
-  // The channel whose messages could not be read, until they are or another one is opened.
-  let failing: { id: string; error: unknown; retry: ReadRetry } | undefined
+  // The list that could not be read, a channel's own and one of replies, until it is or another one is opened.
+  const failing = new Map<'channel' | 'replies', { id: string; error: unknown; retry: ReadRetry }>()
   const earlier = createGroupEarlier({
     key: port.key,
-    oldest(view) {
-      const list = port.isRead(view) && port.current(view) ? store.getState().channels.get(port.key(view))?.copy.lists.get(MAIN_LIST) : undefined
-      return list?.older && list.from
+    oldest(view, list) {
+      const stretch = port.isRead(view) && port.current(view) ? store.getState().channels.get(port.key(view))?.copy.lists.get(list) : undefined
+      return stretch?.older && stretch.from
     },
     current: port.current,
     holds: holdsView,
-    read: (view, before, since) => add(view, 'groups.history', { before }, since),
+    read: (view, list, before, since) => add(view, 'groups.history', list, { before }, since),
     refused(view) {
       // As for any refusal: nothing of it stays, and the channel's own read says what became of the access.
       port.forgetFiles(view.group.groupId, view.channel.channelId)
@@ -374,6 +409,8 @@ export function createGroupHistory(port: {
     ended,
     heard,
     seen,
+    show,
+    sees,
     take,
     mark,
     /** A send was confirmed or taken back: what waited for that shows. */
@@ -386,41 +423,47 @@ export function createGroupHistory(port: {
       return !!shown && !shown.stale && shown.copy.place !== undefined && lines.has(at(id))
     },
     /**
-     * Shows the newest messages. When that fails and can work later, the channel is asked to read again by itself. Until
-     * the wait its server asked for is over it fails without asking, unless the person did (`hurry`).
+     * Shows the newest messages of a list. When that fails and can work later, it is asked to be read again by itself.
+     * Until the wait its server asked for is over it fails without asking, unless the person did (`hurry`).
      */
-    async open(view: GroupView) {
-      const id = port.key(view)
+    async open(view: GroupView, list = MAIN_LIST): Promise<GroupMessagePage> {
+      const id = port.key(view) + list
+      const kind = list === MAIN_LIST ? 'channel' : 'replies'
       const { group, channel } = view
-      if (failing && failing.id !== id) {
-        failing.retry.stop()
-        failing = undefined
+      if (failing.get(kind) && failing.get(kind)!.id !== id) {
+        failing.get(kind)!.retry.stop()
+        failing.delete(kind)
       }
-      if (failing?.retry.held()) throw failing.error
-      failing?.retry.stop()
+      const last = failing.get(kind)
+      if (last?.retry.held()) throw last.error
+      last?.retry.stop()
+      let page: GroupMessagePage
       try {
         const since = holdsView(view)
         await restore(group, channel.channelId)
-        const page = await add(view, 'groups.open', {}, since)
-        port.outbox().read(id, page.head)
-        const newest = page.messages.at(-1)?.sequence
-        if (newest !== undefined) each(group.groupId, channel.channelId, (shown) => ({ ...shown, copy: withRead(shown.copy, { maxRead: newest }) }))
-        mark(group.groupId, channel.channelId, 0, page.maxRead)
-        if (port.current(view) && !port.isRead(view)) port.read(view)
+        page = await add(view, 'groups.open', list, {}, since)
+        port.outbox().read(port.key(view), page.head)
+        const told = page.maxRead ?? '0'
+        read(view, list, { maxRead: page.messages.at(-1)?.sequence ?? told, unread: 0 }, told)
+        if (list === MAIN_LIST && port.current(view) && !port.isRead(view)) port.read(view)
         void complete(view)
       } catch (error) {
         if (!port.current(view)) throw error
-        const retry = failing?.retry ?? readRetry(port.invalidate)
-        failing = { id, error, retry }
+        // Nothing waits there any more.
+        if (kind === 'replies' && (error as { code?: unknown } | null)?.code === 'gone') read(view, list, { maxRead: '0', unread: 0 })
+        const retry = failing.get(kind)?.retry ?? readRetry(port.invalidate)
+        failing.set(kind, { id, error, retry })
         retry.failed(error)
         throw error
       }
-      if (failing?.id !== id) return
-      failing.retry.stop()
-      failing = undefined
+      if (failing.get(kind)?.id === id) {
+        failing.get(kind)!.retry.stop()
+        failing.delete(kind)
+      }
+      return page
     },
     hurry() {
-      failing?.retry.hurry()
+      for (const { retry } of failing.values()) retry.hurry()
     },
     lose,
     /** The server says these messages cannot be read: they are not shown beside that error. */

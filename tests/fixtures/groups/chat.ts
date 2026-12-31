@@ -70,14 +70,26 @@ export function atlasChat(
     })
   const place = (groupId: string, channelId: string) => [world.group(groupId), world.channel(groupId, channelId)] as const
   for (const { created = Date.now(), ...message } of messages) world.write(...place('atlas', 'design'), { created, committed: created, version: '0', ...message })
+  // Jo read all of it before.
+  const talk = world.channel('atlas', 'design')
+  talk.read.jo = { '': { to: talk.head, at: 1 } }
   /** This person's ID in a Group, whichever one is open. */
   const me = (groupId: string) => (groupId === api.other.groupId ? api.other : api.group).myMemberId
   /** Messages on their way, the longest waiting first. A channel and its replies each send one at a time. */
   const waiting: (() => void)[] = []
   const watches = new Map<string, () => void>()
+  const unsent = new Map<string, GroupSend>()
+  /** What the server counts as unread in each channel. */
+  const counted = <G extends { groupId: string; channels: { channelId: string }[] }>(group: G): G => ({
+    ...group,
+    channels: group.channels.map((c) => ({ ...c, ...world.unread(world.channel(group.groupId, c.channelId), me(group.groupId)) }))
+  })
   let live = (_event: GroupWatchEvent) => {}
+  let saying = 0
   const sample = {
     sending,
+    /** Whether a message can be kept on this computer before it is sent. Undefined: the service does not keep any. */
+    keeping: undefined as 'ok' | 'fails' | undefined,
     world,
     /** Lets the message that waits longest through. */
     release: () => waiting.shift()?.(),
@@ -92,17 +104,35 @@ export function atlasChat(
     },
     /** What the window hears of. */
     chats: { onGroupWatch: (listener: typeof live) => ((live = listener), () => { live = () => {} }) },
+    /** What somebody else writes in #design, from another device. */
+    say: (memberId: string, text: string, more: { parentId?: string; alsoInChannel?: true } = {}) =>
+      world.write(...place('atlas', 'design'), { messageId: `said-${++saying}`, memberId, text, created: Date.now(), committed: Date.now(), version: '0', ...more }) as SampleMessage & { sequence: number },
     async request(method: string, input: never): Promise<unknown> {
       const { groupId, channelId, channelIds } = input as { groupId: string; channelId: string; channelIds: string[] }
-      switch (method as GroupMethod | 'groups.away' | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch') {
+      switch (method as GroupMethod | 'groups.hosted.state' | 'groups.away' | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch') {
         case 'groups.away':
           return {}
         case 'groups.capabilities':
-          return { capabilities: ['groups.list', 'groups.watch', 'groups.history'] }
-        case 'groups.list':
-          return api['groups.list'](input)
+          return { capabilities: ['groups.list', 'groups.watch', 'groups.history', ...(sample.keeping ? ['groups.send.recoverable'] : [])] }
+        case 'groups.hosted.state':
+          if (!sample.keeping) break
+          return { available: false, linked: false, groupsOwner: 'jo', recoveryScope: '', displayName: '' }
+        case 'groups.unsent.list':
+          return { messages: [], unreadable: [] }
+        case 'groups.unsent.save': {
+          if (sample.keeping === 'fails') throw Object.assign(new Error(), { code: 'storage_unavailable' })
+          const kept = (input as { input: GroupSend }).input
+          unsent.set(kept.clientMessageId, kept)
+          return { order: unsent.size }
+        }
+        case 'groups.unsent.send':
+          return sample.request('groups.send', unsent.get((input as GroupSend).clientMessageId) as never)
+        case 'groups.list': {
+          const { groups, ...rest } = await api['groups.list'](input)
+          return { ...rest, groups: groups.map(counted) }
+        }
         case 'groups.info':
-          return api['groups.info'](input)
+          return counted(await api['groups.info'](input))
         case 'groups.channels.info': {
           const { members, bots } = await api['groups.info']({ groupId })
           return { ...(await api['groups.channels.info'](input)), memberIds: members.map((m) => m.memberId), botIds: bots.map((b) => b.botId) }
@@ -134,9 +164,8 @@ export function atlasChat(
         case 'groups.messages.read':
         case 'groups.react':
           return structuredClone(world.ask(me(groupId), method, input))
-        default:
-          throw Object.assign(new Error('Unavailable in this sample'), { code: 'unavailable' })
       }
+      throw Object.assign(new Error('Unavailable in this sample'), { code: 'unavailable' })
     }
   }
   return sample

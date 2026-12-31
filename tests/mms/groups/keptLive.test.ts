@@ -110,6 +110,18 @@ it.each([['closed', false], ['stopped before it wrote what came last', true]])('
   expect(again.asked.map((one) => one.op)).not.toContain('groups.open')
 })
 
+it('loses what expired while Mousse was closed as soon as it goes on, on the disk too', async () => {
+  const first = start()
+  await first.watch()
+  await first.open()
+  await first.stop()
+  world.by('Sam', WHERE, 'expire', { upTo: '2' })
+  const again = start()
+  await again.watch()
+  expect(again.texts()).toEqual(['m3'])
+  expect(onDisk()).not.toContain('m2')
+})
+
 it('is not put back by a page that was read before a change', async () => {
   const app = start()
   await app.watch()

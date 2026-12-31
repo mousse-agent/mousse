@@ -39,10 +39,12 @@ import {
   afterSave, canSendText, channelBots, draftReply, draftText, draftTo, editDraft, joinDrafts, lockDraft, replyDraft, selectedIds, sentText,
   type GroupDraft, type GroupEdit, type GroupReply
 } from '../components/groups/groupMentions'
+import { isInList, MAIN_LIST } from '../../shared/groupCopy'
 import type { PrivateWith } from '../../shared/groupPermissions'
 import { showToast } from '../components/ui/Toast'
 import { createGroupHistory, pageHidden } from './groupHistory'
 import { createGroupReactions } from './groupReactions'
+import { isRepliesBox, repliesBox, repliesOpen } from './groupReplies'
 import { createGroupOutbox, nobodys, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
@@ -56,10 +58,14 @@ export type ReadingPlace = { messageId: string; offset: number }
 const channelKey = (group: GroupSummary, channelId: string) =>
   JSON.stringify([group.groupId, channelId, group.myMemberId])
 const key = (view: GroupView) => channelKey(view.group, view.channel.channelId)
-/** The box of a private conversation in that channel, or of a new one under a message: a draft of its own. */
+/** The box of a private conversation in that channel, of a new one under a message, or of replies: a draft of its own. */
 const privateKey = (view: GroupView, place: string) => JSON.stringify([...(JSON.parse(key(view)) as string[]), place])
-/** The channel a draft belongs to, also of a private one. */
+/** The channel a draft belongs to, also one with a place of its own. */
 const channelOf = (id: string) => JSON.stringify((JSON.parse(id) as string[]).slice(0, 3))
+const placeOf = (id: string) => (JSON.parse(id) as string[])[3]
+/** Whether this person may write in a box: only admins may where a channel says so, also in replies. */
+const canWrite = ({ channel, group }: GroupView, place?: string) =>
+  !channel.adminsOnly || group.role !== 'member' || (place !== undefined && !isRepliesBox(place))
 const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
 /** Whether this profile had Groups when they were last listed, so its window connects to them before Chats is opened. */
@@ -177,11 +183,12 @@ function conversation(
       const { view } = state()
       if (view && current(view) && key(view) === id) void state().refresh()
     },
-    failed: (id, maybe) => {
+    failed: (id, maybe, { channelId, parentId }) => {
       const { view } = state()
-      // In the open channel the message says so itself.
-      if (view && key(view) === id) return
-      const where = outbox.store.getState().missing.has(id) ? 'It is under Unsent messages in Groups.' : 'Open its channel to try again.'
+      // On screen the message says so itself.
+      const here = view && key(view) === id
+      if (here && (!parentId || repliesOpen(channelId, parentId))) return
+      const where = outbox.store.getState().missing.has(id) ? 'It is under Unsent messages in Groups.' : `Open its ${here ? 'replies' : 'channel'} to try again.`
       showToast({ key: 'groups.failed', tone: 'attention', message: `A Group message ${maybe ? 'may not have been' : 'was not'} sent. ${where}` })
     }
   }, parked, true)
@@ -200,7 +207,7 @@ function conversation(
     const allowed = listedNow
     if (!allowed) return
     // At once: the answer below can take long, and what is tried again meanwhile goes by this list too.
-    outbox.allow(allowed, saving)
+    outbox.allow(allowed, [...saving].map(channelOf))
     if (!recovers()) return outbox.listed()
     // Whose kept messages may be shown is not known yet: `identify` comes back here. What is only in this window goes out.
     if (!owner || unsure) return outbox.listed()
@@ -287,22 +294,18 @@ function conversation(
       place = at && target ? { target, at } : undefined
     },
     privateKey,
-    /** `place`: of a private conversation. Emptying a box leaves its lock and its reply as they are. */
+    /** `place`: of a box with a draft of its own. Emptying a box leaves its lock and its reply as they are. */
     edit(view: GroupView, text: string, edit?: GroupEdit, place?: string) {
       const id = place === undefined ? key(view) : privateKey(view, place)
-      if (
-        !current(view) ||
-        (place === undefined && view.channel.adminsOnly && view.group.role === 'member')
-      )
-        return
+      if (!current(view) || !canWrite(view, place)) return
       const before = store.getState().drafts.get(id)
       this.setDraft(id, text || draftTo(before) || draftReply(before) ? editDraft(view, before ?? '', text, edit) : '')
       say(id)
     },
-    /** Makes what is in the box a reply to this message, or no reply. `place`: of a private conversation. */
-    reply(view: GroupView, to: GroupReply | undefined, place?: string) {
-      if (!current(view) || (place === undefined && view.channel.adminsOnly && view.group.role === 'member')) return
-      const id = place === undefined ? key(view) : privateKey(view, place)
+    /** Makes what is in the box of a private conversation a reply to this message there, or no reply. */
+    reply(view: GroupView, to: GroupReply | undefined, place: string) {
+      if (!current(view)) return
+      const id = privateKey(view, place)
       this.setDraft(id, replyDraft(store.getState().drafts.get(id) ?? '', to))
       say(id)
     },
@@ -312,7 +315,7 @@ function conversation(
       if (draft) drafts.set(id, draft)
       else drafts.delete(id)
       store.setState({ drafts })
-      if (!kept) privateDraftChanged(id, draft)
+      if (!kept && !isRepliesBox(placeOf(id))) privateDraftChanged(id, draft)
     },
     /** Closes the lock of a box for these people and bots, or opens it. */
     lock(view: GroupView, to: PrivateWith | undefined, place?: string) {
@@ -332,15 +335,12 @@ function conversation(
         const [groupId, channel] = JSON.parse(id) as string[]
         if ((!group || groupId === group.groupId) && (!channelId || channel === channelId)) held.delete(id)
       }
-      if (!group) {
-        drafts.clear()
-      } else for (const id of channelId ? [channelId] : group.channels.map((c) => c.channelId)) drafts.delete(channelKey(group, id))
-      // What was written privately there goes with it. Losing only the right to post leaves it.
-      if (group && !keepHistory)
-        for (const id of [...drafts.keys()]) {
-          const [groupId, channel, , place] = JSON.parse(id) as string[]
-          if (place !== undefined && groupId === group.groupId && (!channelId || channel === channelId)) drafts.delete(id)
-        }
+      for (const id of [...drafts.keys()]) {
+        const [groupId, channel, , place] = JSON.parse(id) as string[]
+        if (group && (groupId !== group.groupId || (channelId && channel !== channelId))) continue
+        // What was written privately there goes with it. Losing only the right to post leaves it.
+        if (!group || !keepHistory || place === undefined || isRepliesBox(place)) drafts.delete(id)
+      }
       store.setState({ drafts })
     },
     /** Another account signed in, or out: nothing read before is shown again. */
@@ -405,7 +405,7 @@ function conversation(
       void goOn()
       // As for text below: only a list that has the Group says that its channel is gone.
       const here = new Set(groups.filter((g) => g.channels.length).map((g) => g.groupId))
-      files.clear((id) => !allowed.has(id) && here.has(JSON.parse(id)[0]))
+      files.clear((id) => !allowed.has(channelOf(id)) && here.has(JSON.parse(id)[0]))
       history.only(allowed)
       const { drafts } = store.getState()
       if (!drafts.size && !held.size) return void store.setState({ holding: unsure })
@@ -441,33 +441,37 @@ function conversation(
      * Keeps the message on this computer, then empties its box and shows it in the channel; the outbox delivers it in the
      * background. What can't be kept stays in the box, which says why, until the person sends it `anyway`: then it is in
      * this window alone. So it is, without asking, while the Group's client can't know a send again later.
+     * `reply`: from the box under a message's replies.
      */
-    async send(view: GroupView, text: string, anyway = false) {
+    /** Whether it left the box: it is sent from here, or its own row says why not. */
+    async send(view: GroupView, text: string, anyway = false, reply?: Pick<GroupSend, 'parentId' | 'alsoInChannel'> & { parentId: string }): Promise<boolean> {
       const { group, channel } = view
-      if (!current(view) || (channel.adminsOnly && group.role === 'member')) return
-      const id = key(view)
+      if (!current(view) || !canWrite(view)) return false
+      const sentTo = key(view)
+      const id = reply ? privateKey(view, repliesBox(reply.parentId)) : sentTo
       // Pressed twice, or while the last one is still being saved.
-      if (saving.has(id)) return
+      if (saving.has(id)) return false
       const draft = store.getState().drafts.get(id) ?? text
       // Behind the lock: it goes to its own readers, never to the channel (`privateConversations`).
-      if (draftText(draft) !== text || draftTo(draft)) return
+      if (draftText(draft) !== text || draftTo(draft)) return false
       // All of them or none: a file still being added, or one that failed, holds the message back.
       const attached = files.ready(id)
-      if (!attached || !canSendText(text, draftReply(draft), attached)) return
+      if (!attached || !canSendText(text, undefined, attached)) return false
       // A message with files is always kept first: its files are nowhere else.
-      if (attached.length && !recovers()) return
-      const words = sentText(text, draftReply(draft))
+      if (attached.length && !recovers()) return false
+      const words = sentText(text)
       const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
       // Past the old limits only where this Group's live watch takes it; MMS checks it again as it sends.
-      if (!groupMentionsFit(mentions.length, state().limits.get(group.groupId))) return
+      if (!groupMentionsFit(mentions.length, state().limits.get(group.groupId))) return false
       const before = tried.get(id)?.input
       const input: GroupSend = before?.text === words && before.mentions.join() === mentions.join() &&
-          (before.files ?? []).map((f) => f.fileId).join() === attached.map((f) => f.fileId).join() ? before : {
+          (before.files ?? []).map((f) => f.fileId).join() === attached.map((f) => f.fileId).join() && before.alsoInChannel === reply?.alsoInChannel ? before : {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: messageId(),
         text: words,
         mentions,
+        ...reply,
         ...(attached.length ? { files: attached } : {}),
         ...(recovers() ? { createdAt: Date.now() } : {})
       }
@@ -477,7 +481,8 @@ function conversation(
       const written = { groupName: group.name, channelName: channel.name }
       const here = () => {
         kept(id, input)
-        outbox.add(id, input, written)
+        outbox.add(sentTo, input, written)
+        return true
       }
       if (input.createdAt === undefined) return here()
       if (anyway && !input.files && whose !== undefined) {
@@ -492,7 +497,7 @@ function conversation(
         // An unknown owner never skips saving. Only an older service that never reports owners (`''`) falls back to `unsaved`.
         if (whose === undefined) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
         if (whose === '') throw Object.assign(new Error(), { code: online() ? 'storage_unavailable' : 'offline' })
-        const after = outbox.head(id)
+        const after = outbox.head(sentTo)
         const { order } = await call('groups.unsent.save', {
           input: input as KeptGroupSend,
           owner: whose,
@@ -502,14 +507,16 @@ function conversation(
           ...(after === undefined ? {} : { after })
         })
         // Someone else signed in meanwhile: it waits for its owner.
-        if (owner !== whose) return
+        if (owner !== whose) return false
         kept(id, input)
-        if (known() === whose) outbox.add(id, input, { ...written, saved: order })
+        if (known() === whose) outbox.add(sentTo, input, { ...written, saved: order })
+        return true
       } catch (error) {
-        if (known() !== whose) return
+        if (known() !== whose) return false
         const why = NOT_KEPT[(error as { code?: string } | null)?.code ?? ''] ?? 'later'
-        if (why === 'unprotected' && unprotected && !input.files) here()
-        else say(id, why)
+        if (why === 'unprotected' && unprotected && !input.files) return here()
+        say(id, why)
+        return false
       } finally {
         saving.delete(id)
       }
@@ -741,8 +748,10 @@ export function profileGroups(profile: string) {
         ? {
             ...before,
             channels: before.channels.map((c) => {
-              const unread = info.channels.find((now) => now.channelId === c.channelId)?.unread
-              return unread === undefined || c.channelId === view?.channel.channelId ? c : { ...c, unread }
+              const now = info.channels.find((now) => now.channelId === c.channelId)
+              if (!now) return c
+              const seen = c.channelId === view?.channel.channelId && chat.history.sees(view, MAIN_LIST)
+              return { ...c, unread: seen ? c.unread : now.unread, unreadReplies: now.unreadReplies }
             })
           }
         : { ...before, ...summaryOf(info, before.hosted), unreachable: undefined }
@@ -1044,7 +1053,7 @@ export function profileGroups(profile: string) {
     if (!channel || (channel.maxRead !== undefined && BigInt(maxRead) <= BigInt(channel.maxRead))) return
     const head = heads.get(groupId)?.get(channelId)
     const all = head !== undefined && BigInt(maxRead) >= BigInt(head)
-    chat.history.mark(groupId, channelId, all ? 0 : channel.unread, maxRead)
+    chat.history.mark(groupId, channelId, { unread: all ? 0 : channel.unread, maxRead })
     if (!all && channel.unread) void state().reread('told')
   }
   function changed(event: GroupWatchEvent) {
@@ -1092,7 +1101,9 @@ export function profileGroups(profile: string) {
     const view = state().view
     if (event.reason === 'reset') return
     if (event.reason === 'messages') {
-      if (view?.group.groupId !== event.groupId || view.channel.channelId !== event.channelId) others.read(event.groupId)
+      const here = view?.group.groupId === event.groupId && view.channel.channelId === event.channelId
+      // What comes into a list on screen is read as it comes.
+      if (!here || event.messages.some((m) => !chat.history.sees(view, isInList(m, MAIN_LIST) ? MAIN_LIST : m.parentId!))) others.read(event.groupId)
       if (fresh) state().bumpTransferSignal()
     } else if (event.reason === 'read' && event.parentId !== undefined) others.read(event.groupId)
     else if (event.reason === 'read') readUpTo(event.groupId, event.channelId, event.maxRead)

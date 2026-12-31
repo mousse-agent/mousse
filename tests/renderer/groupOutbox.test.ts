@@ -172,7 +172,7 @@ it('never sends a message by itself after a long wait, and tells when it gives u
   // Taken up in time, but the Groups are listed only an hour later, and one list leaves a channel out.
   await pass(3_600_000)
   // The first may have arrived before it was handed over; the second never went out.
-  expect(failedIn.mock.calls.sort()).toEqual([['c', true], ['gone', false]])
+  expect(failedIn.mock.calls.sort()).toEqual([['c', true, input(1)], ['gone', false, input(2)]])
   outbox.listed(new Set(['c']))
   await pass(GIVE_UP_MS)
   expect(send).not.toHaveBeenCalled()
@@ -528,7 +528,7 @@ it('keeps a 40-mention message and its mentions on invalid_params refusal, and r
   expect(accepted.size).toBe(0)
   expect(queue()[0]).toMatchObject({ state: 'failed', tooManyMentions: true, input: message })
   expect(queue()[0]!.maybe).toBeFalsy()
-  expect(failedIn).toHaveBeenCalledWith('c', false)
+  expect(failedIn).toHaveBeenCalledWith('c', false, message)
 
   // Still downgraded: Retry refuses again without losing text or mentions.
   outbox.retry('c', 'id-1')
