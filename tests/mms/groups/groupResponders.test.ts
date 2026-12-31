@@ -2721,6 +2721,28 @@ describe('the messages of the channel before the question', () => {
     expect(text).toContain('were left out')
   })
 
+  it("start no turn with the owner's private tools when someone joins while they are read", async () => {
+    group.members = new Map([[ME, 'Me']])
+    group.help.memberIds = [ME]
+    const { botId, asked, responders } = await withTools(async () => 'answer')
+    wrote(ME, 'My own note')
+    let once = true
+    group.after = (op) => {
+      if (op !== 'groups.history' || !once) return
+      once = false
+      group.members.set(ANN, 'Ann')
+      group.changed()
+    }
+    group.mention(botId, ME, 'q')
+    await settled()
+    responders.wake()
+    await settled()
+    expect(once).toBe(false)
+    // Asked again as a question that others read the answer to.
+    expect(asked.map(({ alone }) => alone)).toEqual([false])
+    expect(group.texts()).toEqual(['answer'])
+  })
+
   it('are not given to a bot that another bot asked', async () => {
     const { botId } = await open().save(change())
     const other = hex(405)
