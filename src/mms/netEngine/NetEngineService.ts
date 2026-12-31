@@ -2681,9 +2681,10 @@ export class NetEngineService implements EngineDirectoryPort {
         eligible.add(node)
         const targets = this.routeTargets(device)
         const cached = this.routeChecks.get(node)
-        const standby = isDirectClient(started.sessions.inUse(node))
+        const inUse = started.sessions.inUse(node)
+        const standby = isDirectClient(inUse)
         const activeKeys = activeRouteKeys(device, targets)
-        const signature = JSON.stringify([standby, [...activeKeys].sort(), ...targets])
+        const signature = JSON.stringify([!!inUse, standby, [...activeKeys].sort(), ...targets])
         if (!cached || cached.identity !== row.endpoint || cached.helper !== this.helper ||
             cached.signature !== signature || cached.until <= Date.now()) {
           const entry: RouteCheck = {
@@ -3813,10 +3814,9 @@ export class NetEngineService implements EngineDirectoryPort {
       for (const check of view.checks) {
         if (!current()) return
         if (check.standby || entry.activeKeys.has(check.key)) continue
-        // Added over SSH and not connected yet: measuring that route signs in once more, which may take the last of the
-        // few SSH connections the helper makes to one computer in 30 s and hold up the one that connects it.
-        const state = this.started?.peers.serving(node)?.state
-        if (check.key === 'ssh' && (state === 'ssh_requested' || state === 'ssh_granted')) continue
+        // Measuring the SSH route signs in once more, which may take the last of the few SSH connections the helper makes
+        // to one computer in 30 s and hold up the one that connects it. Nothing shows the result until then.
+        if (check.key === 'ssh' && !this.started?.sessions.inUse(node)) continue
         try {
           const { ms } = await helper.request('path.try', { identity, ...targets.get(check.key), activate: false })
           if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) check.ms = Math.round(ms)
