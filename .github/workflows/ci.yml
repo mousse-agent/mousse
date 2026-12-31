@@ -33,14 +33,38 @@ env:
 
 jobs:
   workflow-tools:
+    # Also decides which jobs below have something to test, so the others take no runner.
     name: Workflow tools
     if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      networking: ${{ steps.changes.outputs.networking }}
+      voice: ${{ steps.changes.outputs.voice }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request is checked out merged into its base, so the commit before is what it changes.
+          fetch-depth: 2
+      - name: Look for networking and voice engine changes
+        id: changes
+        env:
+          ALWAYS: ${{ inputs.full-suite || github.event_name == 'workflow_dispatch' }}
+          # A push can bring several commits.
+          PUSHED_ONTO: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          # Without the commit to compare with, git diff fails below and everything runs.
+          if [ -n "$PUSHED_ONTO" ]; then git fetch --quiet --depth=1 origin "$PUSHED_ONTO" || true; fi
+          changed() {
+            if [ "$ALWAYS" = true ] || ! git diff --quiet "${PUSHED_ONTO:-HEAD^1}" HEAD -- .github/workflows/ci.yml "${@:2}"; then
+              echo "$1=true" | tee -a "$GITHUB_OUTPUT"
+            fi
+          }
+          changed networking \
+            native/net-helper src/mms/netEngine src/shared/netEngine src/mms/net src/shared/net src/mms/bridge \
+            src/shared/bridge src/cli/commands/netEngineSsh.ts tests/netEngine tests/net/bridge/routed
+          changed voice native/voice-engine scripts/build-voice-engine.mjs
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
@@ -90,7 +114,8 @@ jobs:
     # native/net-helper/ENGINE_COMMIT). Every other job uses the fake one of tests/netEngine/fakeHelper.ts. A pull
     # request or push runs it only when it changes files that networking uses.
     name: Devices with the real network helper (${{ matrix.part }})
-    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
+    needs: workflow-tools
+    if: ${{ !cancelled() && needs.workflow-tools.outputs.networking }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -117,40 +142,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A pull request is checked out merged into its base, so the commit before is what it changes.
-          fetch-depth: 2
-      - name: Look for networking changes
-        id: devices
-        env:
-          ALWAYS: ${{ inputs.full-suite || github.event_name == 'workflow_dispatch' }}
-        run: |
-          echo "engine=$(cat native/net-helper/ENGINE_COMMIT)" >> "$GITHUB_OUTPUT"
-          if [ "$ALWAYS" = true ] || ! git diff --quiet HEAD^1 HEAD -- \
-            native/net-helper src/mms/netEngine src/shared/netEngine src/mms/net src/shared/net src/mms/bridge \
-            src/shared/bridge src/cli/commands/netEngineSsh.ts tests/netEngine tests/net/bridge/routed \
-            .github/workflows/ci.yml; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Nothing that networking uses changed."
-          fi
-      - if: steps.devices.outputs.run
-        uses: ./.github/actions/install
-      - if: steps.devices.outputs.run
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/install
+      - id: engine
+        run: echo "commit=$(cat native/net-helper/ENGINE_COMMIT)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mousse-agent/mousse-net
-          ref: ${{ steps.devices.outputs.engine }}
+          ref: ${{ steps.engine.outputs.commit }}
           path: native/net-helper/source
           persist-credentials: false
-      - if: steps.devices.outputs.run
-        id: helper
+      - id: helper
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: native/net-helper/target/checks
-          key: net-helper-checks-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ steps.devices.outputs.engine }}
+          key: net-helper-checks-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ steps.engine.outputs.commit }}
       # A debug build: a release helper never dials loopback, where the two computers of a test listen.
       - name: Build the network helper and its SSH test server
-        if: steps.devices.outputs.run && steps.helper.outputs.cache-hit != 'true'
+        if: steps.helper.outputs.cache-hit != 'true'
         working-directory: native/net-helper/source
         env:
           CARGO_INCREMENTAL: 0
@@ -167,7 +175,6 @@ jobs:
           mkdir -p ../target/checks
           cp ../target/cargo/debug/mousse-helper ../target/cargo/debug/examples/test-sshd ../target/checks
       - name: Run the device tests
-        if: steps.devices.outputs.run
         env:
           MOUSSE_NET_HELPER: ${{ github.workspace }}/native/net-helper/target/checks/mousse-helper
           MOUSSE_CHECK_TEST_SSHD: ${{ github.workspace }}/native/net-helper/target/checks/test-sshd
@@ -239,39 +246,23 @@ jobs:
     # this builds and tests it there so a broken build shows up before a nightly does. A pull request or push runs it
     # only when it changes files the engine is built from.
     name: Voice engine
-    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
+    needs: workflow-tools
+    if: ${{ !cancelled() && needs.workflow-tools.outputs.voice }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A pull request is checked out merged into its base, so the commit before is what it changes.
-          fetch-depth: 2
-      - name: Look for voice engine changes
-        id: voice
-        shell: bash
-        env:
-          ALWAYS: ${{ inputs.full-suite || github.event_name == 'workflow_dispatch' || inputs.platform != '' }}
-        run: |
-          if [ "$ALWAYS" = true ] || ! git diff --quiet HEAD^1 HEAD -- \
-            native/voice-engine scripts/build-voice-engine.mjs .github/workflows/ci.yml; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Nothing the voice engine is built from changed."
-          fi
-      - if: steps.voice.outputs.run
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
           package-manager-cache: false
       - name: Install the Rust toolchain
-        if: steps.voice.outputs.run
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           rustup default 1.96.0
-      - if: steps.voice.outputs.run
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -279,10 +270,8 @@ jobs:
             native/voice-engine/target
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
-      - if: steps.voice.outputs.run
-        run: node scripts/build-voice-engine.mjs --require
-      - if: steps.voice.outputs.run
-        run: cargo test --release --locked
+      - run: node scripts/build-voice-engine.mjs --require
+      - run: cargo test --release --locked
         working-directory: native/voice-engine
 
   macos:
@@ -394,45 +383,27 @@ jobs:
   windows-voice-engine:
     # Read aloud's voice engine (native/voice-engine): its build, and its own tests. As on Linux, only when it changed.
     name: Voice engine on Windows
-    if: ${{ !inputs.platform || inputs.platform == 'windows' }}
+    needs: workflow-tools
+    if: ${{ !cancelled() && (inputs.platform == 'windows' || needs.workflow-tools.outputs.voice) }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A pull request is checked out merged into its base, so the commit before is what it changes.
-          fetch-depth: 2
-      - name: Look for voice engine changes
-        id: voice
-        shell: bash
-        env:
-          ALWAYS: ${{ inputs.full-suite || github.event_name == 'workflow_dispatch' || inputs.platform != '' }}
-        run: |
-          if [ "$ALWAYS" = true ] || ! git diff --quiet HEAD^1 HEAD -- \
-            native/voice-engine scripts/build-voice-engine.mjs .github/workflows/ci.yml; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Nothing the voice engine is built from changed."
-          fi
-      - if: steps.voice.outputs.run
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
           package-manager-cache: false
       - name: Install the Rust toolchain
-        if: steps.voice.outputs.run
         run: |
           rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
           rustup default 1.96.0
-      - if: steps.voice.outputs.run
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: native/voice-engine/target
           key: voice-engine-${{ runner.os }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-rust-1.96.0-
-      - if: steps.voice.outputs.run
-        run: node scripts/build-voice-engine.mjs --require
-      - if: steps.voice.outputs.run
-        run: cargo test --release --locked
+      - run: node scripts/build-voice-engine.mjs --require
+      - run: cargo test --release --locked
         working-directory: native/voice-engine
