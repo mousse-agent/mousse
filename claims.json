@@ -81,21 +81,6 @@
       ],
       "claimedAt": "2026-12-31T06:09:33.938Z",
       "expiresAt": "2026-12-31T08:09:33.938Z"
-    },
-    {
-      "task": "groups-messages-next",
-      "session": "pc-0db3bc-ebff76",
-      "machine": "pc-0db3bc",
-      "branch": "groups-messages-next",
-      "paths": [
-        "src/shared/groups.ts",
-        "src/mms/groups",
-        "src/renderer/stores/profileGroups.ts",
-        "src/renderer/stores/groupOutbox.ts",
-        "src/renderer/components/groups"
-      ],
-      "claimedAt": "2026-12-31T04:33:58.635Z",
-      "expiresAt": "2026-12-31T15:17:38.029Z"
     }
   ]
 }
