@@ -405,7 +405,7 @@ const never = () => () => {}
  * in its settings. Until then nobody asks what works there, or in another Group (`groupId`, none for what is of all).
  * Nobody waits where none is open, and the others not for one that can't be read now.
  */
-function useMessagesIn(groupId: string | undefined): boolean {
+export function useMessagesIn(groupId: string | undefined): boolean {
   const chat = useGroupsStore((s) => s.chat)
   const settings = useGroupsStore((s) => s.panel === 'group')
   const open = useGroupsStore((s) => (s.target ?? s.view?.group)?.groupId)
