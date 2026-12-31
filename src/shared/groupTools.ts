@@ -33,7 +33,7 @@ export type GroupToolsChange = ResponderPlace & {
 }
 
 export type GroupToolsCalls = {
-  'groups.tools.list': [ResponderPlace & { botId: string }, {
+  'groups.channelTools.list': [ResponderPlace & { botId: string }, {
     account: string
     /** The people who read what the bot answers, by member ID, and a digest of exactly them. */
     readerIds: string[]
@@ -42,9 +42,9 @@ export type GroupToolsCalls = {
     /** What could be given now. */
     available: GroupTool[]
   }]
-  'groups.tools.save': [GroupToolsChange, { version: string }]
+  'groups.channelTools.save': [GroupToolsChange, { version: string }]
 }
-export const GROUP_TOOLS_METHODS = ['groups.tools.list', 'groups.tools.save'] as const satisfies readonly (keyof GroupToolsCalls)[]
+export const CHANNEL_TOOLS_METHODS = ['groups.channelTools.list', 'groups.channelTools.save'] as const satisfies readonly (keyof GroupToolsCalls)[]
 
 /** As many as one bot can have in one channel. */
 export const MAX_GROUP_TOOLS = 100

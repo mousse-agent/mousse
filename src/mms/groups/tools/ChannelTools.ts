@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
 import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
-import { MAX_GROUP_TOOLS, type GroupToolsCalls, type GroupToolsChange } from '../../../shared/groupTools'
+import { MAX_GROUP_TOOLS, type GrantedGroupTool, type GroupToolsCalls, type GroupToolsChange } from '../../../shared/groupTools'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
 import { canonicalJson } from '../../integrations/revision'
@@ -34,11 +34,24 @@ export interface ChannelToolsDeps {
   codec?: () => SecretCodec
 }
 
+type Seat = { botId: string; channelId: string }
+/**
+ * Whose words a message under the owner's name holds, as this computer kept it when it posted the message. `none`: the
+ * owner's own. `delegated`: the bot at `from` gave them to the bot at `to`. `unknown`: neither is proven. Only `none` is ever
+ * the owner's authority, whoever's account carried the message.
+ */
+export type MessageOrigin = { kind: 'none' } | { kind: 'unknown' } | { kind: 'delegated'; origin: { from: Seat; to: Seat } }
+export interface MessageOrigins {
+  originOf(message: { groupId: string; messageId: string; text: string }): MessageOrigin
+}
+
 /** What one turn may use beyond what every turn in a Group has. Read at each call, so what is taken away is gone at once. */
 export interface GroupTurnTools {
   holds(serverId: string, tool: string): boolean
   /** Whether these people still are the readers the owner agreed to. */
   fits(access: Access): boolean
+  /** Whether the servers were read, so a tool that isn't held is one that is gone. */
+  ready(): boolean
 }
 
 type Granted = GroupToolsChange['tools'][number]
@@ -104,6 +117,7 @@ export class ChannelTools {
     }
     const digests = new Map(kept.tools.map((tool) => [nameOf(tool), tool.digest]))
     return {
+      ready: () => this.deps.catalogue.ready(),
       fits: (now) => readersDigest(readersOf(now)) === kept.readers,
       holds: (serverId, tool) => {
         const agreed = digests.get(nameOf({ serverId, tool }))
@@ -118,7 +132,7 @@ export class ChannelTools {
     }
   }
 
-  async list(input: GroupToolsCalls['groups.tools.list'][0]): Promise<GroupToolsCalls['groups.tools.list'][1]> {
+  async list(input: GroupToolsCalls['groups.channelTools.list'][0]): Promise<GroupToolsCalls['groups.channelTools.list'][1]> {
     const { bot, access } = await this.at(input)
     const kept = this.kept(bot)
     const readerIds = readersOf(access)
@@ -130,7 +144,7 @@ export class ChannelTools {
         botId: bot.botId,
         ...(kept ? { version: kept.version } : {}),
         ...(kept?.tools.length && kept.readers !== readers ? { readersChanged: true as const } : {}),
-        tools: (kept?.tools ?? []).map((tool) => {
+        tools: (kept?.tools ?? []).map((tool): GrantedGroupTool => {
           const live = now.get(nameOf(tool))
           return { ...tool, serverName: live?.serverName ?? tool.serverId, state: !live ? 'away' : live.digest === tool.digest ? 'on' : 'changed' }
         })

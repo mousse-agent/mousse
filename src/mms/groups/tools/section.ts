@@ -13,7 +13,8 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 
 /**
  * The part of a Group setup that says which of the owner's MCP tools a bot may use when another bot of the plan asks it.
- * A bot proposes them by server and tool. What the card says of one, and what the owner's yes covers, is read here.
+ * A bot proposes them by server and tool. The server's name and the tool's digest are read here, never taken from it, and
+ * are in what the owner's yes covers: a tool that changed since is another part, and needs another yes.
  */
 export function createToolsSection(deps: { tools: Pick<ChannelTools, 'add'>; catalogue: Pick<GroupToolCatalogue, 'list' | 'ready'> }): GroupSetupSection<SetupTools> {
   return {
@@ -67,7 +68,7 @@ export function createToolsSection(deps: { tools: Pick<ChannelTools, 'add'>; cat
       }
     },
     lines: ({ tools }, names) => tools.map(({ bot, channel, serverName, tool }) => ({
-      text: `${names.bot(bot)} may use ${tool} of ${serverName} in #${names.channel(channel)} when another of your bots asks it`,
+      text: `${names.bot(bot)} may use ${tool} of ${serverName} in #${names.channel(channel)} when another of your bots asks it, until somebody else can read that channel`,
       grants: true as const
     })),
     // All of one bot at once, so it never has some of them.
