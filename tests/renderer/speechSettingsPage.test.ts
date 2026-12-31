@@ -6,7 +6,7 @@ import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences, type RemoteSpeechModel } from '../../src/renderer/speech/speechPreferences'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { SETTINGS_SEARCH_INDEX } from '../../src/renderer/lib/settingsSearch'
-import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioIs, studioOffer, STUDIO, theirs, update, type, type RemoteCall } from './speechPage'
+import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, press, row, setUpPage, studioIs, studioOffer, STUDIO, theirs, update, type, type RemoteCall } from './speechPage'
 
 const TTS1: RemoteSpeechModel = { model: { source: 'provider', providerId: 'openai', modelId: 'tts-1' }, label: 'TTS One', voice: 'onyx' }
 const KOKORO = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } as const
@@ -43,8 +43,13 @@ describe('Settings, Speech', () => {
     await openPage({ studio: 'open' })
     expect(studio).not.toHaveBeenCalled()
     expect(fakes.options).toHaveBeenCalledTimes(1)
+    menu('Speaking')!.focus()
     expect(await openMenu('Speaking')).toContain('Studio')
     expect(studio).toHaveBeenCalledTimes(1)
+    // Browse was highlighted before the computer's answer inserted a row above it.
+    await press('Enter')
+    expect(preferences().readAloudNode).toBeNull()
+    expect(dialog()?.textContent).toContain('Speaking models')
   })
 
   it('lists only models that are ready, by where they run, and picking one picks where it runs', async () => {

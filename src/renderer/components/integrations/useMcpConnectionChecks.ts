@@ -21,10 +21,10 @@ export function useMcpConnectionChecks(
 ) {
   const [checks, setChecks] = useState<Record<string, McpConnectionCheck>>({})
   const alive = useRef(true)
+  const pendingAdds = useRef(new Set<string>())
   const checked = useRef(new Map<string, string | undefined>())
   const attempts = useRef(new Map<string, number>())
   const signingIn = useRef(new Set<string>())
-  const identity = { profileId, projectId }
   useEffect(() => {
     alive.current = true
     const pending = signingIn.current
@@ -75,7 +75,8 @@ export function useMcpConnectionChecks(
     }
   }, [snapshot, client, profileId, projectId])
 
-  const authenticate = async (server: McpServerConfig) => {
+  const authenticate = useCallback(async (server: McpServerConfig) => {
+    const identity = { profileId, projectId }
     const installationId = server.installationId ?? server.id
     checked.current.set(installationId, server.configRevision)
     if (signingIn.current.has(installationId)) return
@@ -126,12 +127,12 @@ export function useMcpConnectionChecks(
     } finally {
       if (attempts.current.get(installationId) === attempt) signingIn.current.delete(installationId)
     }
-  }
+  }, [client, profileId, projectId, check])
   const cancel = async (server: McpServerConfig) => {
     const installationId = server.installationId ?? server.id
     // A failed cancellation retains the pending indicator and cancellation control.
     try {
-      await client.cancelMcpAuth({ ...identity, installationId })
+      await client.cancelMcpAuth({ profileId, projectId, installationId })
     } catch (cause) {
       if (alive.current)
         setChecks((current) => ({
@@ -154,10 +155,17 @@ export function useMcpConnectionChecks(
         }
       }))
   }
-  /**
-   * A server Add server just made: its connection is checked at once, and one on OAuth starts its sign-in instead
-   * (which checks it again once signed in).
-   */
-  const added = (server: McpServerConfig) => (server.authMode === 'oauth' ? authenticate(server) : check(server))
+  // The selection and the server list refresh separately. Start sign-in once both show
+  // the new server, so a reply with the old list cannot cancel it as a removed server.
+  useEffect(() => {
+    if (!pendingAdds.current.size) return
+    for (const server of snapshotItems(snapshot).servers) {
+      if (!pendingAdds.current.delete(server.installationId ?? server.id) || server.enabled === false) continue
+      if (server.authMode === 'oauth') void authenticate(server)
+      else void check(server)
+    }
+  }, [snapshot, authenticate, check])
+
+  const added = (id: string) => { pendingAdds.current.add(id) }
   return { checks, check, authenticate, cancel, added }
 }

@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IntegrationsWorkspace } from '../../src/renderer/components/integrations/IntegrationsWorkspace'
+import { getDefaultSettings } from '../../src/shared/settings'
 import type { IntegrationPlatformClient } from '../../src/shared/integrationPlatform'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -46,6 +47,48 @@ describe('Skills & MCP', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Check connection to two"]')!.click())
     expect(testMcp).toHaveBeenCalledTimes(1)
     expect(host.querySelector('[data-mcp-card="two"] [role=status]')?.textContent).toContain('Connected')
+  })
+
+  it('keeps the new server’s sign-in when its enabled setting arrives before the server list', async () => {
+    const added = { ...server('Example', 'mousse'), transport: 'http', url: 'https://example.com/mcp', authMode: 'oauth' }
+    const listing = (servers: unknown[]) => ({ skills: { skills: [] }, mcp: { servers } })
+    let publish!: () => void
+    const client = {
+      snapshot: vi.fn(async () => listing([])),
+      createMcp: async () => ({ server: added, installationId: added.id }),
+      beginMcpAuth: vi.fn(async () => ({ success: true })),
+      cancelMcpAuth: vi.fn(async () => {}),
+      testMcp
+    }
+    const show = (enabledServers: string[]) => {
+      const integrations = getDefaultSettings().integrations
+      integrations.mcp = { ...integrations.mcp, enabled: true, enabledServers }
+      root.render(createElement(IntegrationsWorkspace, {
+        profileId: 'p1', client: client as unknown as IntegrationPlatformClient,
+        policy: { integrations, refresh: () => show([added.id]) }
+      }))
+    }
+    await act(async () => { show([]) })
+    client.snapshot.mockImplementationOnce(() => new Promise((resolve) => { publish = () => resolve(listing([added])) }))
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-action="add-mcp"]')!.click())
+    const form = document.querySelector<HTMLFormElement>('[data-mcp-form]')!
+    await act(async () => form.querySelector<HTMLButtonElement>('[title="A server reached over HTTP"]')!.click())
+    await act(async () => form.querySelector('summary')!.click())
+    await act(async () => form.querySelector<HTMLButtonElement>('[role=combobox]')!.click())
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')].find((option) => option.textContent === 'Sign in with OAuth')!.click())
+    const type = (field: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await act(async () => {
+      type(form.querySelector('input')!, added.name)
+      type(form.querySelector('input[type=url]')!, added.url)
+    })
+    await act(async () => form.requestSubmit())
+    await act(async () => { publish() })
+    expect(client.beginMcpAuth).toHaveBeenCalledTimes(1)
+    expect(client.cancelMcpAuth).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-mcp-card="Example"] [role=status]')?.textContent).toContain('Connected')
   })
 
   it('says it is empty when extensions bring everything', async () => {

@@ -91,7 +91,9 @@ export function Select<T extends string = string>({
   'data-testid': testId
 }: SelectProps<T>) {
   const [open, setOpen] = useState(false)
-  const [active, setActive] = useState(-1)
+  // A reply can insert options above the highlighted one while the menu is open.
+  const [activeValue, setActiveValue] = useState<T>()
+  const setActive = useCallback((index: number) => setActiveValue(options[index]?.value), [options])
   const [minWidth, setMinWidth] = useState(0)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -106,6 +108,7 @@ export function Select<T extends string = string>({
     () => options.map((option, index) => ({ option, index })).filter(({ option }) => !filterable || matches(option, query)),
     [filterable, matches, options, query]
   )
+  const active = activeValue === undefined ? -1 : shown.find(({ option }) => option.value === activeValue)?.index ?? -1
   const baseId = useId()
   const listId = `${baseId}-list`
   const optionId = (index: number) => `${baseId}-opt-${index}`
@@ -134,11 +137,11 @@ export function Select<T extends string = string>({
     setActive(selectedIndex >= 0 && !options[selectedIndex].disabled ? selectedIndex : enabledIndex(0, 1, ''))
     setOpen(true)
     onOpenChange?.(true)
-  }, [disabled, enabledIndex, options, selectedIndex, onOpenChange])
+  }, [disabled, enabledIndex, options, selectedIndex, onOpenChange, setActive])
 
   const close = useCallback(() => {
     setOpen(false)
-    setActive(-1)
+    setActiveValue(undefined)
     setQuery('')
     onOpenChange?.(false)
   }, [onOpenChange])

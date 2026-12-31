@@ -153,8 +153,8 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
     {deletedMcp ? <DeleteServerDialog name={deletedMcp.name} onClose={close} onDelete={() => remove(deletedMcp)} /> : null}
     {dialog?.kind === 'mcp-create' || selectedMcp ? <McpConnectionDialog key={selectedMcp ? itemId(selectedMcp) : 'new'} {...common} scope={scope} server={selectedMcp}
       onSaved={(added) => {
+        if (added) mcpConnections.added(added.installationId)
         saved()
-        if (added) void mcpConnections.added({ ...added.server, installationId: added.installationId })
       }}
       onConnectionChanged={() => { void load(true); if (selectedMcp && isOn('mcp', selectedMcp)) void mcpConnections.check(selectedMcp) }} /> : null}
   </div>
