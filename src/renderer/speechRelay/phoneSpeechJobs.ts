@@ -190,9 +190,6 @@ function publicSelection(selection: DictationSelection | ReadAloudSelection | nu
     : { source: 'local', modelId: selection.modelId, label: selection.label }
 }
 
-/** Bytes of voice ids an answer has room for beside the rest (`SPEECH_HOST_MAX_MESSAGE_BYTES`). */
-const MAX_VOICE_BYTES = 36 * 1024
-
 async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<PhoneSpeechOptions> {
   const { kind } = job
   const [online, states] = await Promise.all([deps.onlineModels(kind).catch(() => []), localStates(kind, deps)])
@@ -213,19 +210,22 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
   const asked = kind === 'readAloud' && job.params.model ? await chosenModel('readAloud', job, deps) : selection
   const speaker = kind === 'readAloud' && asked && !('ok' in asked) ? (asked as ReadAloudSelection) : null
   const voice = speaker ? deps.voiceFor(preferences, speaker) : undefined
-  const voiceIds = speaker ? (voiceAbility(speaker).speak?.voices ?? []).map((entry) => entry.id) : []
+  const voices = speaker ? voiceAbility(speaker).speak?.voices ?? [] : []
+  const voiceIds = voices.map((entry) => entry.id)
+  const labels = speaker?.source === 'provider' && speaker.providerId === 'speech-elevenlabs' ? voices.map((entry) => entry.label) : undefined
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
+  const idBytes = bytes(voiceIds)
   const offered = online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label }))
   // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
   // After the chosen one was deleted, or the computer it is on was unpaired, it picks no online model by itself either (dictation/firstModel.ts).
   const apart = kind === 'dictation' && !selection ? offered.filter((model) => preferences.gone.dictation || deps.dictationWasChosen?.() || listsItsVoiceModels(model.providerId)) : []
-  return {
+  const answer: PhoneSpeechOptions = {
     ok: true,
     takesModel: true,
     kind,
     selection: publicSelection(selection),
     ...(speechNode(kind, preferences, selection) ? { runsElsewhere: true as const } : {}),
     ...(voice ? { voice } : {}),
-    ...(voiceIds.length && new TextEncoder().encode(JSON.stringify(voiceIds)).length <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
       : { reduceNoise: false, warmKeepsListening: true as const, takesVoice: true as const }),
@@ -233,6 +233,13 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     providers: offered.filter((model) => !apart.includes(model)),
     ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
     local
+  }
+  // The voices go along as far as the models leave room for them in one message.
+  const room = SPEECH_HOST_MAX_MESSAGE_BYTES - 1024 - bytes(answer)
+  return {
+    ...answer,
+    ...(voiceIds.length && idBytes <= room ? { modelVoices: voiceIds } : {}),
+    ...(labels?.length && idBytes + bytes(labels) <= room ? { modelVoiceLabels: labels } : {})
   }
 }
 
@@ -500,7 +507,7 @@ async function sendClip(io: PhoneSpeechIo, clip: number, bytes: Uint8Array, mime
 function askedVoice(job: SpeechJobInput, selection: ReadAloudSelection): string | undefined {
   const asked = typeof job.params.voice === 'string' ? job.params.voice : undefined
   const { speak } = voiceAbility(selection)
-  return speak && asked !== undefined && voiceOf(speak, asked) === asked ? asked : undefined
+  return speak && asked !== undefined && voiceOf(speak, asked, selection.source === 'provider' ? selection.providerId : undefined) === asked ? asked : undefined
 }
 
 async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {

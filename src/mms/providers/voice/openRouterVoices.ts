@@ -101,6 +101,7 @@ export class OpenRouterVoices {
   private prices: NonNullable<CacheFile['prices']> = {}
   private byId = new Map<string, ListedVoiceModel>()
   private readonly reading = new Map<string, Promise<void>>()
+  private readonly failing = new Set<string>()
 
   constructor(private readonly path: string) {}
 
@@ -132,6 +133,11 @@ export class OpenRouterVoices {
     }
   }
 
+  /** Whether the last read of a list of models failed; the models read before stay. */
+  get failed(): boolean {
+    return LISTS.some((path) => this.failing.has(path))
+  }
+
   models(): ListedVoiceModel[] {
     this.load()
     return [...this.byId.values()]
@@ -147,14 +153,14 @@ export class OpenRouterVoices {
   /**
    * Reads each list again when its saved one is old, and calls `changed` as soon as one is in: none waits for another,
    * which may never answer. A list still being read is not asked for twice. One that cannot be read, or comes back
-   * empty, leaves its saved models as they are and is asked again at the next refresh.
+   * empty, leaves its saved models as they are and is asked again at the next refresh. With `force`, none is too new.
    */
-  async refresh(baseUrl: string, stopped: AbortSignal, changed: () => void): Promise<void> {
+  async refresh(baseUrl: string, stopped: AbortSignal, changed: () => void, force = false): Promise<void> {
     const saved = this.load()
     const now = Date.now()
     const again = (path: string, list: { readAt: number } | undefined, keep: (body: unknown, readAt: number) => boolean): Promise<void> | undefined => {
       const readAt = list?.readAt ?? 0
-      if (!this.reading.has(path) && now >= readAt && now - readAt < REFRESH_MS) return undefined
+      if (!force && !this.reading.has(path) && now >= readAt && now - readAt < REFRESH_MS) return undefined
       const reading = this.reading.get(path) ?? this.read(baseUrl, path, stopped, keep, changed).finally(() => this.reading.delete(path))
       this.reading.set(path, reading)
       return reading
@@ -180,13 +186,19 @@ export class OpenRouterVoices {
   private async read(baseUrl: string, path: string, stopped: AbortSignal, keep: (body: unknown, readAt: number) => boolean, changed: () => void): Promise<void> {
     const signal = AbortSignal.any([stopped, AbortSignal.timeout(READ_TIMEOUT_MS)])
     const readAt = Date.now()
+    let kept = false
     try {
       const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
       const body: unknown = response.ok ? await response.json() : undefined
-      if (signal.aborted || !response.ok || !keep(body, readAt)) return
+      kept = !signal.aborted && response.ok && keep(body, readAt)
     } catch {
+      // No answer, or one that is not a list.
+    }
+    if (!kept) {
+      this.failing.add(path)
       return
     }
+    this.failing.delete(path)
     this.join()
     // Told first: the list is offered from now on, also when it cannot be kept.
     changed()
