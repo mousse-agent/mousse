@@ -322,7 +322,8 @@ it.each<[string, () => unknown]>([
   await handoffs.kick(GROUP)
   await settled()
   expect(group.in(GROWTH.channelId)).toEqual(['Last spring we sent mails'])
-  expect(JSON.stringify(ledger()?.hands)).not.toContain('Plan the spring campaign')
+  expect(JSON.stringify(ledger())).not.toContain('Plan the spring campaign')
+  expect(await tasks()).toEqual([])
 })
 
 it('gives work on with no trace of a read that was taken away', async () => {
