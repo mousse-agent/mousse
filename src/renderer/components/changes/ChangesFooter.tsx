@@ -37,6 +37,8 @@ interface ChangesFooterProps {
   /** Key of the folder Git runs in (`folderKey`). */
   path: string
   scope: GitScope
+  /** The thread it is shown for, which a push is of. */
+  threadId: string | null
   commits: GitCommit[]
   model: GitActionRowModel
   /** One Git action at a time on this tab. */
@@ -70,7 +72,7 @@ const NOTICE_MS = 15_000
  * then Push, Create PR and the pull request's chip. Push is never implicit; Ctrl/Cmd+Enter commits only from the
  * message field.
  */
-export function ChangesFooter({ state, path, scope, commits, model, running, agentWorking, begin, end, onReviewUncommitted, onResolveConflicts, onRetry, onIncludeAll, commitSelection, onSelectionStale }: ChangesFooterProps) {
+export function ChangesFooter({ state, path, scope, threadId, commits, model, running, agentWorking, begin, end, onReviewUncommitted, onResolveConflicts, onRetry, onIncludeAll, commitSelection, onSelectionStale }: ChangesFooterProps) {
   const footerRef = useRef<HTMLDivElement>(null)
   const messageRef = useRef<HTMLTextAreaElement>(null)
   const [message, setMessage] = useState('')
@@ -144,6 +146,7 @@ export function ChangesFooter({ state, path, scope, commits, model, running, age
       const result = await commitGitChanges(path, text, scope, {
         amend,
         push: flow !== 'commit',
+        originThreadId: threadId,
         ...(flow === 'push-pr' && model.createScope ? { openPullRequest: model.createScope, pullRequestFormHost: 'changes' as const } : {}),
         onPhase: (next) => setPhase({ flow, phase: next }),
         ...(commitSelection && !amend ? { selection: commitSelection } : {})
@@ -167,13 +170,13 @@ export function ChangesFooter({ state, path, scope, commits, model, running, age
       setPhase(null)
       end()
     }
-  }, [begin, end, message, model.createScope, path, scope, commitSelection, onSelectionStale])
+  }, [begin, end, message, model.createScope, path, scope, threadId, commitSelection, onSelectionStale])
 
   const push = async () => {
     if (!begin('push')) return
     setError(null)
     try {
-      await pushGitBranch(path, scope)
+      await pushGitBranch(path, scope, threadId)
     } catch (pushError) {
       if (!isGitCancelled(pushError)) setError(gitErrorMessage(pushError))
     } finally {

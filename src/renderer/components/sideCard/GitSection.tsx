@@ -87,6 +87,16 @@ const PULL_REQUEST_ICONS = {
   closed: GitPullRequestClosed
 } as const
 
+/** How much of the checks has finished, as a ring the size of the icons it stands in for. */
+function ChecksRing({ done }: { done: number }) {
+  return (
+    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3.4}>
+      <circle cx={12} cy={12} r={9.8} opacity={0.28} />
+      <circle cx={12} cy={12} r={9.8} pathLength={100} strokeDasharray={`${Math.round(done * 100)} 100`} transform="rotate(-90 12 12)" />
+    </svg>
+  )
+}
+
 interface PullRequestLinkProps {
   row: PullRequestFoundRow
   /** The Git action running in the section, if any: one at a time. */
@@ -145,10 +155,15 @@ export function PullRequestLink({ row, running = null, onChange, readMergeMethod
       <div className="side-card-git-pr-meta">
         {row.repository && <span className="side-card-git-pr-suffix">{row.repository}</span>}
         <span className="side-card-git-pr-number">{row.number}</span>
-        {row.checks === 'passing' && <CircleCheck className="side-card-git-pr-check" data-checks="passing" size={13} strokeWidth={1.8} aria-hidden="true" />}
-        {row.checks === 'failing' && <CircleX className="side-card-git-pr-check" data-checks="failing" size={13} strokeWidth={1.8} aria-hidden="true" />}
-        {row.checks === 'pending' && <span className="side-card-git-pr-pending" aria-hidden="true" />}
         {row.suffix && <span className="side-card-git-pr-suffix">{row.suffix}</span>}
+        {row.checks && (
+          <span className="side-card-git-pr-checks" data-checks={row.checks} aria-hidden="true">
+            {row.checks === 'passing' ? <CircleCheck size={13} strokeWidth={1.8} />
+              : row.checks === 'failing' ? <CircleX size={13} strokeWidth={1.8} />
+                : <ChecksRing done={row.checksDone} />}
+            {row.checksLabel && <span>{row.checksLabel}</span>}
+          </span>
+        )}
         {/* While a prompt asks, its own buttons stand in for these. */}
         {merge && onChange && !confirm && (
           <span className="side-card-git-pr-actions">
@@ -398,7 +413,7 @@ export function GitSectionView({
     if (!begin('push')) return
     setActionError(null)
     try {
-      await pushGitBranch(path, scope)
+      await pushGitBranch(path, scope, ownThreadId)
     } catch (error) {
       if (!isGitCancelled(error)) setActionError(gitErrorMessage(error))
     } finally {
