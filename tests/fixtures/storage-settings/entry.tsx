@@ -343,6 +343,12 @@ async function run() {
   const manage = () => $<HTMLButtonElement>(tid('storage-manage'))!.click()
   manage()
   await until(() => $$(tid('storage-worktree-row')).length > 0, 'worktree rows')
+  const search = $<HTMLInputElement>('.storage-filters input')!
+  type(search, 'SMALL')
+  await until(() => $$(tid('storage-worktree-row')).length === 1, 'filtered by name')
+  cleanup.match = $(tid('storage-worktree-row'))!.dataset.rowId
+  type(search, '')
+  await until(() => $$(tid('storage-worktree-row')).length === 2, 'filter cleared')
   const rowText = (id: string) => text(`[data-row-id="${id}"]`)
   const rowEl = (id: string) => $(`[data-row-id="${id}"]`)
   const selectGroup = async (value: string) => {

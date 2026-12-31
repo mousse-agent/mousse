@@ -76,7 +76,7 @@ export function StorageCleanupSection(props: CleanupProps) {
 
 function CleanupDialog({ hasRule, onDone, onClose }: CleanupProps & { onClose: () => void }) {
   const [filter, setFilter] = useState('')
-  const [query, setQuery] = useState('')
+  const [search, setSearch] = useState({ group: '', query: '' })
   const [list, setList] = useState<StorageWorktreeList>()
   const [loadError, setLoadError] = useState('')
   const [running, setRunning] = useState(false)
@@ -139,6 +139,7 @@ function CleanupDialog({ hasRule, onDone, onClose }: CleanupProps & { onClose: (
   const busy = running || busyId !== undefined
   const groups = list ? groupWorktreeRows(list.rows) : []
   const group = groups.find((entry) => entry.group === filter) ?? groups[0]
+  const query = search.group === group?.group ? search.query : ''
   const needle = query.trim().toLowerCase()
   const rows = group?.rows.filter((row) => row.label.toLowerCase().includes(needle)) ?? []
   const cleaning = running || Boolean(list?.running)
@@ -161,8 +162,8 @@ function CleanupDialog({ hasRule, onDone, onClose }: CleanupProps & { onClose: (
         <div className="storage-filters">
           <Select variant="quiet" ariaLabel="Folder status" data-testid="storage-status" value={group.group}
             options={groups.map(({ group, title, rows }) => ({ value: group, label: `${title} · ${rows.length}` }))}
-            onChange={(value) => { setFilter(value); setQuery('') }} />
-          <SettingsSearch ariaLabel="Search folders" placeholder="Search folders" value={query} onChange={setQuery} />
+            onChange={(value) => { setFilter(value); setSearch({ group: value, query: '' }) }} />
+          <SettingsSearch ariaLabel="Search folders" placeholder="Search folders" value={query} onChange={(query) => setSearch({ group: group.group, query })} />
         </div>
         <div className="storage-results" key={group.group} tabIndex={0} role="region" aria-label={group.title}>
           {rows.map((row) => <WorktreeRow key={row.id} row={row} now={now} busy={busyId === row.id} disabled={busy} onAction={(target, action, keepReady) => void act(target, action, keepReady)} onConfirm={(target, action) => setConfirm({ row: target, action })} />)}

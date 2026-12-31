@@ -88,6 +88,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     // The worktree list: one group per state, in order, empty ones left out; largest first, saved ones by last use.
     const cleanup = report.cleanup
     expect(cleanup.initialLoads).toBe(0)
+    expect(cleanup.match).toBe('live-2')
     expect(cleanup.groups).toEqual([
       { id: 'live', title: 'In use or recent · 2', rows: ['live-1', 'live-2'] },
       { id: 'trimmed', title: 'Trimmed · 1', rows: ['trimmed-1'] },

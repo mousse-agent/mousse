@@ -122,7 +122,7 @@ export interface StoragePolicyRowsProps {
   branches?: ReactNode
 }
 
-/** The Worktrees group, then Spare worktrees and Branches. Every change saves at once. */
+/** Common cleanup rules stay visible above worktree location and advanced options. */
 export function StoragePolicyRows(props: StoragePolicyRowsProps) {
   const { policy, busy } = props
   const setWorktrees = (change: Partial<StoragePolicy['worktrees']>) => { if (policy) props.onPolicy({ ...policy, worktrees: { ...policy.worktrees, ...change } }) }
