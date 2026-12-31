@@ -611,6 +611,89 @@ it.each(['another profile', 'another channel', 'no channel'])('does not go on wi
   }
 })
 
+const FAILED = 'Could not refresh Groups. Try again.'
+const PARTIAL = 'Some Groups could not be loaded. Try again.'
+it.each([
+  ['no Group was open', FAILED],
+  ['the open Group was left', FAILED],
+  ['another Group was opened', FAILED],
+  ['no Group was open', PARTIAL],
+  ['a Group is open', PARTIAL]
+])('reads a list that failed again by itself, with growing pauses, when %s (%s)', async (when, says) => {
+  vi.useFakeTimers()
+  try {
+    const api = atlas()
+    state().activate('list-again')
+    await state().connect('list-again', api)
+    if (when !== 'no Group was open') await state().open('atlas', 'design')
+    const whole = api['groups.list']
+    let works = false
+    const list = vi.spyOn(api, 'groups.list').mockImplementation(async (input) => {
+      if (works) return whole(input)
+      if (says === FAILED) throw Object.assign(new Error('unavailable'), { code: 'unavailable' })
+      return { groups: [api.other], chatUnavailable: true }
+    })
+    await state().refresh()
+    if (when === 'the open Group was left') state().leave()
+    if (when === 'another Group was opened') await state().open('second')
+    const { target, view } = state()
+    expect(state().listError).toBe(says)
+    expect(list).toHaveBeenCalledTimes(1)
+
+    // 1, 2, 4, 8, 16, 32 seconds and then every minute, each up to a quarter shorter.
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    const asked = list.mock.calls.length
+    expect(asked).toBeGreaterThan(50)
+    expect(asked).toBeLessThan(90)
+    expect(state()).toMatchObject({ listError: says, channelError: null })
+    // What is open stays as it was: the list says nothing about it.
+    expect([state().target, state().view]).toEqual([target, view])
+
+    works = true
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(state()).toMatchObject({ listError: null, error: null })
+    expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
+    expect([state().target, state().view]).toEqual([target, view])
+    list.mockClear()
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    expect(list).not.toHaveBeenCalled()
+  } finally {
+    state().activate(null)
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  ['access_denied', 'list'],
+  ['unavailable', 'answer']
+] as const)('reads a list that failed with %s again at a word, and drops it with its profile', async (code, word) => {
+  vi.useFakeTimers()
+  try {
+    const api = atlas()
+    state().activate('list-word')
+    await state().connect('list-word', api)
+    const list = vi.spyOn(api, 'groups.list').mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await state().refresh()
+    // A refusal does not end with time.
+    if (code === 'access_denied') await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(state().resumeOwed(word)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(state().listError).toBeNull()
+
+    list.mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await state().refresh()
+    state().activate('list-other')
+    list.mockClear()
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    expect(list).not.toHaveBeenCalled()
+  } finally {
+    state().activate(null)
+    vi.useRealTimers()
+  }
+})
+
 it('keeps previously listed Groups when a partial refresh reports chatUnavailable or a save fails unexpectedly', async () => {
   const api = atlas()
   state().activate('partial-keep')
