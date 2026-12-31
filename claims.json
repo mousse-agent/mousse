@@ -95,6 +95,36 @@
       "expiresAt": "2026-12-31T05:14:09.046Z"
     },
     {
+      "task": "settings-open-speed",
+      "session": "pc-0db3bc-ba661f",
+      "machine": "pc-0db3bc",
+      "branch": "settings-open-speed",
+      "paths": [
+        "src/renderer/components/SettingsPage.tsx",
+        "src/renderer/components/settings/AppearanceSettings.tsx",
+        "src/renderer/components/settings/AgentsSettings.tsx",
+        "src/renderer/components/settings/SkillsMcpSettings.tsx",
+        "src/renderer/components/integrations/IntegrationsWorkspace.tsx",
+        "src/renderer/components/integrations/useMcpConnectionChecks.ts",
+        "src/renderer/components/settings/ProjectsSettings.tsx",
+        "src/renderer/lib/projectModelChoices.ts",
+        "src/renderer/components/settings/SettingsModelPicker.tsx",
+        "src/renderer/speechModels/useOnlineVoiceModels.ts",
+        "src/renderer/speechModels/speechCatalogue.ts",
+        "src/renderer/speechModels/modelStates.ts",
+        "src/renderer/speech/SpeechSettings.tsx",
+        "src/renderer/components/settings/SourceControlSettings.tsx",
+        "src/renderer/components/settings/ComputerUseSettings.tsx",
+        "src/renderer/components/providers/ProvidersSettings.tsx",
+        "src/renderer/components/netEngine/legacyRows.tsx",
+        "src/renderer/components/ActivitySection.tsx",
+        "src/mms/stats/LineEditStatsStore.ts",
+        "src/mms/protocol/handlers.ts"
+      ],
+      "claimedAt": "2026-12-31T03:37:19.463Z",
+      "expiresAt": "2026-12-31T05:37:19.463Z"
+    },
+    {
       "task": "speech-settings-per-computer-providers",
       "session": "pc-0db3bc-df302a",
       "machine": "pc-0db3bc",
