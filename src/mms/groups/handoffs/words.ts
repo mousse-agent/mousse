@@ -4,7 +4,7 @@ import { withoutMentions } from '../rollups/withoutMentions'
 
 /**
  * How a bot gives work to a bot in another channel: a block of its own in its answer. Only the words in the block cross.
- * Mousse posts them as the owner's message, so each such message ends with a mark that says a bot wrote it.
+ * Mousse posts them as the owner's message, so each says first whose words it holds, and ends with a mark.
  */
 
 /** Bots one answer can give work to. */
@@ -22,8 +22,8 @@ export function markOf(text: string): Mark | undefined {
 }
 
 /**
- * Whether a message under the owner's name may be the words of a bot. Such a question never gets what is only the owner's,
- * such as their tools. A person who writes the mark themselves only has less for it.
+ * Whether a message under the owner's name looks like the words of a bot. It only ever takes something away: what a
+ * message is, `ChannelHandoffs.originOf` says from what was kept before it was sent.
  */
 export const isHandoffText = (text: string): boolean => markOf(text) !== undefined
 
@@ -52,8 +52,11 @@ export function handoffNote(targets: readonly { botId: string; name: string }[])
 type People = Pick<GroupInfo, 'members' | 'bots'>
 export const nameOf = ({ bots }: Pick<GroupInfo, 'bots'>, botId: string) => bots.find((bot) => bot.botId === botId)?.name ?? 'a former bot'
 
-export const workMessage = (info: People, from: string, to: string, text: string, id: string) =>
-  fitted(`@${nameOf(info, to)} Work from the bot ${nameOf(info, from)}:\n\n${withoutMentions(text, info)}`, `\n\n(Handoff ${id})`)
+const passedOn = (info: People, ownerId: string) =>
+  `Passed on by Mousse under the name of ${info.members.find((one) => one.memberId === ownerId)?.name ?? 'its owner'}, who did not write it.`
+
+export const workMessage = (info: People, ownerId: string, from: string, to: string, text: string, id: string) =>
+  fitted(`The bot ${nameOf(info, from)} has work for @${nameOf(info, to)}. ${passedOn(info, ownerId)}\n\n${withoutMentions(text, info)}`, `\n\n(Handoff ${id})`)
 
 /** Leaves room for the names and the mark. */
 const RESULTS_BYTES = 14 * 1024
@@ -62,9 +65,10 @@ function cut(text: string, bytes: number): string {
   return all.length <= bytes ? text : `${new TextDecoder().decode(all.subarray(0, bytes), { stream: true }).trimEnd()}… (cut)`
 }
 
-export function resultMessage(info: People, from: string, results: readonly { botId: string; text?: string; why?: string }[], id: string) {
+export function resultMessage(info: People, ownerId: string, from: string, results: readonly { botId: string; text?: string; why?: string }[], id: string) {
   const each = Math.floor(RESULTS_BYTES / Math.max(1, results.length))
   const parts = results.map(({ botId, text, why }) =>
     `${nameOf(info, botId)}:\n${text === undefined ? `No result: ${why ?? 'it did not answer'}.` : cut(withoutMentions(text, info), each)}`)
-  return fitted(`@${nameOf(info, from)} Results of the work you gave:\n\n${parts.join('\n\n')}`, `\n\n(Handoff result ${id})`)
+  const bots = results.map(({ botId }) => nameOf(info, botId)).join(', ')
+  return fitted(`From ${results.length === 1 ? 'the bot' : 'the bots'} ${bots}: results of the work @${nameOf(info, from)} gave. ${passedOn(info, ownerId)}\n\n${parts.join('\n\n')}`, `\n\n(Handoff result ${id})`)
 }
