@@ -43,7 +43,7 @@ class FakeGitHub {
     this.asked.push({ branches: each('b'), urls: each('u') })
     if (this.fail) throw Object.assign(new Error('failed'), { stderr: this.fail })
     const from = (repo: string, branch: string) => ({ nodes: this.pulls.filter((pull) => pull.repo === repo && pull.branch === branch).map((pull) => this.standing(pull)) })
-    const missing = each('n').some((name) => name === 'gone')
+    const missing = each('n').some((name) => name === 'gone' || name === 'hidden')
     const data = {
       viewer: { login: 'me' },
       ...Object.fromEntries(each('b').map((branch, index) => {
@@ -53,7 +53,9 @@ class FakeGitHub {
       })),
       ...Object.fromEntries(each('u').map((url, index) => [`l${index}`, this.pulls.map((pull) => this.standing(pull)).find((pull) => pull.url === url) ?? null]))
     }
-    const stdout = JSON.stringify({ data })
+    // A fork whose parent it does not show: the rest of the repository is there.
+    const errors = each('n').flatMap((name, index) => (name === 'hidden' ? [{ type: 'FORBIDDEN', path: [`p${index}`, 'parent'], message: 'no' }] : []))
+    const stdout = JSON.stringify({ data, errors })
     if (missing) throw Object.assign(new Error('failed'), { stdout, stderr: 'gh: Could not resolve to a Repository' })
     return { stdout, stderr: '' }
   }
@@ -112,9 +114,9 @@ describe('the pull requests of threads', () => {
   afterEach(async () => {
     await service.stop()
     vi.useRealTimers()
-    // Its list is written a moment later.
+    const writing = threads['indexWriter'].writeInFlight
     threads.closeThreadStorage()
-    await threads.flushStandaloneIndexAsync()
+    await writing
     rmSync(folder, { recursive: true, force: true })
   })
 
@@ -300,7 +302,8 @@ describe('the pull requests of threads', () => {
     await later(5_000)
     expect(listed(mine)).toEqual([])
     threads.updateThreadMeta(mine, { pullRequest: link(1, 'one') })
-    // As the host said while it was off the list.
+    expect(listed(mine)).toEqual([[1, undefined]])
+    await later(MINUTE)
     expect(listed(mine)).toEqual([[1, 'open']])
     expect(threads.getThread(mine)?.unlinkedPullRequests).toBeUndefined()
   })
@@ -353,16 +356,23 @@ describe('the pull requests of threads', () => {
     push(mine, 'one', 'c1')
     push(mine, 'fix', 'x', { nameWithOwner: 'acme/gone' })
     push(mine, 'fix', 'y', { nameWithOwner: 'acme/gone' })
+    push(mine, 'fix', 'z', { nameWithOwner: 'me/hidden' })
+    push(mine, 'fix', 'w', { nameWithOwner: 'me/hidden' })
     pull(1, 'one', ['c1'])
     const write = vi.spyOn(threads, 'addPullRequests').mockImplementationOnce(() => { throw new Error('disk full') })
     await later(5_000)
     expect(listed(mine)).toEqual([])
     const kept = () => (JSON.parse(readFileSync(join(folder, 'thread-pushes.json'), 'utf8')) as { pushes: ThreadPush[] }).pushes.map(({ commit }) => commit)
-    expect(kept()).toEqual(['c1', 'x', 'y'])
+    expect(kept()).toEqual(['c1', 'x', 'y', 'z', 'w'])
     write.mockRestore()
     await later(MINUTE)
     expect(listed(mine)).toEqual([[1, 'open']])
-    expect(kept()).toEqual(['x', 'y'])
+    expect(kept()).toEqual(['x', 'y', 'z', 'w'])
+    // What is there counts.
+    pull(2, 'fix', ['w'], { repo: 'me/hidden', head: 'me/hidden' })
+    await later(2 * MINUTE)
+    expect(listed(mine)).toEqual([[1, 'open'], [2, 'open']])
+    expect(kept()).toEqual(['x', 'y', 'z'])
   })
 
   it('keeps what was pushed right before a stop, and starts with whatever its file holds', async () => {
@@ -381,18 +391,12 @@ describe('the pull requests of threads', () => {
     expect(listed(mine)).toEqual([[1, 'open']])
   })
 
-  it('never puts an older answer over a newer one, on any thread', () => {
-    const [mine, other, third] = [thread(), thread(), thread()]
+  it('says of a listed one since when it stands so, and lists it the same on every thread', () => {
+    const [mine, other] = [thread(), thread()]
     threads.addPullRequests(mine, [standing(1_500)])
     threads.notePullRequestStates([standing(2_000, { state: 'merged' })])
-    threads.notePullRequestStates([standing(1_000)])
-    expect(listed(mine)).toEqual([[1, 'merged']])
-    // Found by a push of another thread, or linked there, with an answer from before.
-    threads.addPullRequests(other, [standing(1_500)])
-    threads.updateThreadMeta(third, { pullRequest: link(1, 'one') }, { pullRequestInfo: standing(1_500) })
-    expect([listed(other), listed(third)]).toEqual([[[1, 'merged']], [[1, 'merged']]])
-    // Said again: since when it stands so stays.
     threads.notePullRequestStates([standing(3_000, { state: 'merged' })])
-    expect(threads.getThread(mine)?.pullRequests?.[0].askedAt).toBe(2_000)
+    threads.addPullRequests(other, [standing(3_000, { state: 'merged' })])
+    expect([mine, other].map((id) => threads.getThread(id)?.pullRequests?.map(({ state, askedAt }) => [state, askedAt]))).toEqual([[['merged', 2_000]], [['merged', 3_000]]])
   })
 })

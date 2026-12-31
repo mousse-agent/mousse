@@ -4439,7 +4439,7 @@ export class CodexProviderService {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
       ...botEnvironment,
-      // Key by key: the owner's own variables stay.
+      // Key by key: the owner's own variables stay, but for a trace of Git set in Codex's settings, which this replaces.
       ...(input.bot ? {} : Object.fromEntries(Object.entries(threadGitEnv(input.threadId)).map(([name, value]) => [`shell_environment_policy.set.${name}`, value]))),
       ...codexMcpConfigOverrides(input.mcp)
     } as ThreadConfig

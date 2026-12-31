@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   pullRequestIdentityKey,
+  withStanding,
   type CreatePullRequestInput,
   type GitPullRequestInfo,
   type GitPullRequestLookup,
@@ -915,6 +916,8 @@ export class GitHubCodeHost implements CodeHost {
   private readonly viewers: ReadCache<string>
   private readonly linkSubjects: ReadCache<LinkSubject | null>
   private readonly pullRequestListeners = new Set<(standings: readonly PullRequestStanding[]) => void>()
+  /** The newest the host said of a pull request, by address. */
+  private readonly standings = new Map<string, PullRequestStanding>()
 
   constructor(
     private readonly runExecutable: ExecutableRunner = gitHubRunner,
@@ -945,24 +948,28 @@ export class GitHubCodeHost implements CodeHost {
     return () => { this.pullRequestListeners.delete(listener) }
   }
 
-  private tell(standings: readonly PullRequestStanding[]): void {
-    if (standings.length) for (const listener of this.pullRequestListeners) listener(standings)
-  }
-
-  /** Tells what the host answered, and gives it back with when it was asked. */
+  /** Tells what the host answered, and gives it back: with when it was asked, or standing as the answer to a later question said when that came first. */
   private heard<T extends PullRequestStanding>(answers: readonly T[], askedAt: number): T[] {
-    const pullRequests = answers.map((answer) => ({ ...answer, askedAt }))
-    this.tell(pullRequests)
+    const pullRequests = answers.map((answer) => {
+      const url = answer.url.toLowerCase()
+      const known = this.standings.get(url)
+      const newest = (known?.askedAt ?? 0) > askedAt ? withStanding(answer, known!) : { ...answer, askedAt }
+      const { title, state, isDraft, checkCounts } = newest
+      remember(this.standings, url, { url: answer.url, title, state, isDraft, checkCounts, askedAt: newest.askedAt })
+      return newest
+    })
+    if (pullRequests.length) for (const listener of this.pullRequestListeners) listener(pullRequests)
     return pullRequests
   }
 
   async followPullRequests(host: string, pushes: readonly PushedBranch[], urls: readonly string[]): Promise<Array<FoundPullRequest[] | null>> {
     const probe = await this.probeGh()
     if (!probe.ok) throw new PullRequestReadError(probe.message, probe.reason)
+    const askedAt = this.clock()
     try {
-      const { found, standings } = await followGitHubPullRequests(this.runExecutable, host, pushes, urls, this.clock())
-      this.tell(standings)
-      return found
+      const { found, listed } = await followGitHubPullRequests(this.runExecutable, host, pushes, urls)
+      const newest = new Map(this.heard([...found.flatMap((pulls) => pulls ?? []), ...listed], askedAt).map((pull) => [pull.url, pull]))
+      return found.map((pulls) => pulls && pulls.map(({ url }) => newest.get(url)!))
     } catch (error) {
       rethrowGitPolicyError(error)
       throw await this.detailFailure(undefined, null, 0, error)

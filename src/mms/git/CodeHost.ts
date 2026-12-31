@@ -54,7 +54,8 @@ export interface LinkSubjectQuery {
 export interface CodeHost {
   /**
    * Tells `listener` what every read here says about pull requests, once per answer of the host (a value served again
-   * from a cache is not told again), with when it was asked (`askedAt`). Returns how to stop.
+   * from a cache is not told again), with when it was asked (`askedAt`). Never an older answer after a newer one: no read
+   * here says where one stood before what was said of it already. Returns how to stop.
    */
   onPullRequests(listener: (standings: readonly PullRequestStanding[]) => void): () => void
   /**

@@ -403,7 +403,7 @@ export async function commitGitChanges(
   if (push) {
     options.onPhase?.('pushing')
     try {
-      await trackGitOperation(key, 'push', (operationId) => git.push(scope, { expectedBranch, operationId, originThreadId: options.originThreadId }), gitOperationOwner(scope))
+      await trackGitOperation(key, 'push', (operationId) => git.push(scope, { expectedBranch, operationId, ...pushedFrom(scope, options.originThreadId) }), gitOperationOwner(scope))
     } catch (error) {
       pushError = new CommitPushError(error)
     }
@@ -429,11 +429,14 @@ export async function suggestGitCommitMessage(key: string, scope: GitScope, sele
   return { message: suggestion.message, truncated: suggestion.truncated }
 }
 
+/** A thread's own worktree says whose push it is. */
+const pushedFrom = (scope: GitScope, originThreadId: string | null | undefined) => scope.workspaceThreadId || !originThreadId ? {} : { originThreadId }
+
 /** Push the current branch (publishing it when it has no upstream) from the thread, if any, then refresh. Rejects with Git's message. */
 export async function pushGitBranch(key: string, scope: GitScope, originThreadId: string | null): Promise<void> {
   const expectedBranch = useGitStatusStore.getState().entries[key]?.status?.branch ?? undefined
   try {
-    await trackGitOperation(key, 'push', (operationId) => window.mousse.git.push(scope, { expectedBranch, operationId, originThreadId }), gitOperationOwner(scope))
+    await trackGitOperation(key, 'push', (operationId) => window.mousse.git.push(scope, { expectedBranch, operationId, ...pushedFrom(scope, originThreadId) }), gitOperationOwner(scope))
   } finally {
     forgetUpstreamCheck(key)
     // Refused because the branch changed or is gone: the next click names the one shown now.

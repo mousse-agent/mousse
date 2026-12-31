@@ -1,4 +1,3 @@
-import type { PullRequestStanding } from '../../shared/pullRequests'
 import type { FoundPullRequest, PushedBranch } from './CodeHost'
 import { CHECK_COUNT_FIELDS, checkCounts, count, nodes, object, text, type Fields } from './githubLists'
 import type { ExecutableRunner } from './ghRunner'
@@ -27,11 +26,11 @@ function followQuery(pushes: number, urls: number): string {
   return `query(${variables.join(',')}){viewer{login} ${[...pushed, ...listed].join(' ')}}`
 }
 
-function foundPullRequest(node: Fields, askedAt: number): FoundPullRequest[] {
+function foundPullRequest(node: Fields): FoundPullRequest[] {
   const state = upper(node.state).toLowerCase()
   const nameWithOwner = text(object(node.repository).nameWithOwner)
   if (!count(node.number) || !text(node.url) || !nameWithOwner || (state !== 'open' && state !== 'closed' && state !== 'merged')) return []
-  return [{ number: count(node.number), nameWithOwner, url: text(node.url), title: text(node.title), state, isDraft: node.isDraft === true, checkCounts: checkCounts(node.statusCheckRollup), askedAt }]
+  return [{ number: count(node.number), nameWithOwner, url: text(node.url), title: text(node.title), state, isDraft: node.isDraft === true, checkCounts: checkCounts(node.statusCheckRollup) }]
 }
 
 /**
@@ -39,7 +38,7 @@ function foundPullRequest(node: Fields, askedAt: number): FoundPullRequest[] {
  * One that was merged or closed before the push had it from an earlier one, before the branch was made anew. Null when
  * the host did not answer about the repository.
  */
-function pullRequestsOf(answer: unknown, { commit, at }: PushedBranch, askedAt: number): FoundPullRequest[] | null {
+function pullRequestsOf(answer: unknown, { commit, at }: PushedBranch): FoundPullRequest[] | null {
   const repository = object(answer)
   const pushedTo = text(repository.nameWithOwner).toLowerCase()
   if (!pushedTo) return null
@@ -47,14 +46,21 @@ function pullRequestsOf(answer: unknown, { commit, at }: PushedBranch, askedAt: 
     .filter((node) => text(object(node.headRepository).nameWithOwner).toLowerCase() === pushedTo
       && !(Date.parse(text(node.closedAt)) < at - CLOCK_SKEW_MS)
       && nodes(node.commits).some((entry) => object(entry.commit).oid === commit))
-    .flatMap((node) => foundPullRequest(node, askedAt))
+    .flatMap(foundPullRequest)
 }
 
-/** What GitHub answered, also when it names some repository or address it does not have; null when it answered nothing. */
-function answered(stdout: unknown): Fields | null {
+interface Answer {
+  data: Fields
+  /** The parts of the request that failed, wholly or somewhere in them: a repository or address GitHub does not have, or does not show. */
+  failed: ReadonlySet<unknown>
+}
+
+/** What GitHub answered, also when some of it failed; null when it answered nothing. */
+function answered(stdout: unknown): Answer | null {
   try {
-    const data = object(object(JSON.parse(text(stdout))).data)
-    return data.viewer ? data : null
+    const { data: said, errors } = object(JSON.parse(text(stdout)))
+    const data = object(said)
+    return data.viewer ? { data, failed: new Set((Array.isArray(errors) ? errors : []).map((error) => (object(error).path as unknown[] | undefined)?.[0])) } : null
   } catch {
     return null
   }
@@ -64,9 +70,8 @@ export async function followGitHubPullRequests(
   run: ExecutableRunner,
   host: string,
   pushes: readonly PushedBranch[],
-  urls: readonly string[],
-  askedAt: number
-): Promise<{ found: Array<FoundPullRequest[] | null>; standings: PullRequestStanding[] }> {
+  urls: readonly string[]
+): Promise<{ found: Array<FoundPullRequest[] | null>; listed: FoundPullRequest[] }> {
   const values = [
     ...pushes.flatMap(({ nameWithOwner, branch }, index) => {
       const [owner, name] = nameWithOwner.split('/')
@@ -74,17 +79,21 @@ export async function followGitHubPullRequests(
     }),
     ...urls.map((url, index) => `u${index}=${url}`)
   ]
-  let data: Fields | null = null
+  let answer: Answer | null = null
   try {
     const { stdout } = await run('gh', ['api', 'graphql', '--hostname', host, '-f', `query=${followQuery(pushes.length, urls.length)}`, ...values.flatMap((value) => ['-f', value])], { maxOutput: 4 * 1024 * 1024 })
-    data = answered(stdout)
+    answer = answered(stdout)
   } catch (error) {
     // gh fails when any part of the answer does (a repository that is gone); the rest of it still counts.
-    data = answered((error as { stdout?: unknown } | null)?.stdout)
-    if (!data) throw error
+    answer = answered((error as { stdout?: unknown } | null)?.stdout)
+    if (!answer) throw error
   }
-  if (!data) throw new Error('GitHub CLI returned an unexpected answer.')
-  const answers = data
-  const found = pushes.map((push, index) => pullRequestsOf(answers[`p${index}`], push, askedAt))
-  return { found, standings: [...found.flatMap((pulls) => pulls ?? []), ...urls.flatMap((_, index) => foundPullRequest(object(answers[`l${index}`]), askedAt))] }
+  if (!answer) throw new Error('GitHub CLI returned an unexpected answer.')
+  const { data, failed } = answer
+  const found = pushes.map((push, index) => {
+    const pulls = pullRequestsOf(data[`p${index}`], push)
+    // None, and part of the answer missing, is not an answer.
+    return pulls?.length || !failed.has(`p${index}`) ? pulls : null
+  })
+  return { found, listed: urls.flatMap((_, index) => foundPullRequest(object(data[`l${index}`]))) }
 }

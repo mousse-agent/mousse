@@ -556,12 +556,16 @@ export function threadPullRequestsOf(thread: { pullRequest?: ThreadPullRequestLi
   return [...list, summaryOfLink(link)]
 }
 
+/** The pull request, standing as another answer of the host says. */
+export function withStanding<T extends PullRequestStanding>(pullRequest: T, { state, isDraft, checkCounts, askedAt }: Pick<PullRequestStanding, 'state' | 'isDraft' | 'checkCounts' | 'askedAt'>): T {
+  return { ...pullRequest, state, isDraft, checkCounts, askedAt, ...('checks' in pullRequest ? { checks: checkStateOf(checkCounts) } : {}) }
+}
+
 /** A pull request as read when the host was asked at `askedAt`, with the state and checks the thread's list has, when it heard those later. */
 export function asListed<T extends GitPullRequestInfo>(pullRequest: T, listed: readonly ThreadPullRequestSummary[], askedAt = pullRequest.askedAt): T {
   const entry = listed.find((known) => sameUrl(known.url, pullRequest.url))
   if (!entry?.state || (entry.askedAt ?? 0) <= (askedAt ?? 0)) return pullRequest
-  const checkCounts = entry.checkCounts ?? { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 }
-  return { ...pullRequest, state: entry.state, isDraft: entry.isDraft === true, checkCounts, checks: checkStateOf(checkCounts) }
+  return withStanding(pullRequest, { state: entry.state, isDraft: entry.isDraft === true, checkCounts: entry.checkCounts ?? { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 }, askedAt: entry.askedAt })
 }
 
 /**

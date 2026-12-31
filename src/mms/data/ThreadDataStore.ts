@@ -360,8 +360,6 @@ const SEARCH_INDEX_RECONCILE_MS = 60 * 60 * 1000
 
 /** The addresses of unlinked pull requests a thread keeps; past it the oldest leaves. */
 const MAX_UNLINKED_PULL_REQUESTS = 50
-/** The pull requests of any repository whose standing is kept in memory; past it the one heard of longest ago leaves. */
-const MAX_PULL_REQUEST_STANDINGS = 1_000
 
 /**
  * The thread's pull request list after its link is written: a new link joins it (or updates its entry), an unlink takes
@@ -486,8 +484,6 @@ export class ThreadDataStore extends EventEmitter {
   private readonly loadedDirs = new Map<string, string>()
   private threadsInUse?: (threadId: string) => boolean
   private threadDataClock?: () => number
-  /** The newest the host said of a pull request, by address: of one on no list too, which a thread may list later. */
-  private readonly pullRequestStandings = new Map<string, PullRequestStanding>()
 
   private threadDb(): ThreadDbStore {
     if (!this.threadDbStore) {
@@ -1761,7 +1757,6 @@ export class ThreadDataStore extends EventEmitter {
     if (partial.name !== undefined && partial.name !== thread.name) this.nameGuard?.(thread, partial.name)
 
     const now = new Date().toISOString()
-    const linked = partial.pullRequest && this.newestStanding(partial.pullRequest.url, opts.pullRequestInfo)
     const updated = this.writeThreadMeta(thread, (base) => {
       // A conditional change (`ifRevision`) is compared with the thread as it is written from: on disk under the list
       // lock when this store's list is not trusted, so a change another process made is never written over.
@@ -1771,7 +1766,7 @@ export class ThreadDataStore extends EventEmitter {
         ...partial,
         ...(partial.startedFrom ? { startedFrom: this.withComputer(partial.startedFrom) } : {}),
         ...(partial.sentFrom ? { sentFrom: this.withComputer(partial.sentFrom) } : {}),
-        ...('pullRequest' in partial ? linkedPullRequests(base, partial.pullRequest, linked) : {}),
+        ...('pullRequest' in partial ? linkedPullRequests(base, partial.pullRequest, opts.pullRequestInfo) : {}),
         // Every write of the model or the permission mode, by any route, moves the revision on (`ifRevision`).
         ...('modelOverride' in partial || 'permissionMode' in partial ? { settingsRevision: (base.settingsRevision ?? 0) + 1 } : {}),
         updatedAt: opts.touch === false ? base.updatedAt : now
@@ -1865,23 +1860,12 @@ export class ThreadDataStore extends EventEmitter {
     return true
   }
 
-  /** The newer of what is kept of the pull request and `heard`, which is kept from here on. */
-  private newestStanding(address: string, heard?: PullRequestStanding): PullRequestStanding | undefined {
-    const url = address.toLowerCase()
-    const kept = this.pullRequestStandings.get(url)
-    if (!heard || (kept && (kept.askedAt ?? 0) > (heard.askedAt ?? 0))) return kept
-    this.pullRequestStandings.delete(url)
-    this.pullRequestStandings.set(url, { url: heard.url, title: heard.title, state: heard.state, isDraft: heard.isDraft, checkCounts: heard.checkCounts, askedAt: heard.askedAt })
-    if (this.pullRequestStandings.size > MAX_PULL_REQUEST_STANDINGS) this.pullRequestStandings.delete(this.pullRequestStandings.keys().next().value!)
-    return heard
-  }
-
   /**
-   * What the host said about pull requests, kept on every thread whose list holds one of them (matched by URL); an older
-   * answer than the one kept changes nothing. Threads whose entries already say so are not written.
+   * What the host said about pull requests (`CodeHost.onPullRequests`), kept on every thread whose list holds one of them
+   * (matched by URL). Threads whose entries already say so are not written.
    */
   notePullRequestStates(standings: readonly PullRequestStanding[]): void {
-    const news = new Map(standings.filter(({ url }) => url).map((standing) => [standing.url.toLowerCase(), this.newestStanding(standing.url, standing)!]))
+    const news = new Map(standings.filter(({ url }) => url).map((standing) => [standing.url.toLowerCase(), standing]))
     if (!news.size) return
     const written: string[] = []
     for (const thread of this.listAllThreads()) {
@@ -1904,7 +1888,7 @@ export class ThreadDataStore extends EventEmitter {
     if (!thread) return
     const entries = found
       .filter(({ url }) => !thread.unlinkedPullRequests?.includes(url.toLowerCase()))
-      .map((pullRequest) => ({ ...summaryOfLink(pullRequest), ...pullRequestSummaryFields(this.newestStanding(pullRequest.url, pullRequest)!) }))
+      .map((pullRequest) => ({ ...summaryOfLink(pullRequest), ...pullRequestSummaryFields(pullRequest) }))
     if (this.writePullRequests(thread, entries)) this.emit('list-changed', { id })
   }
 

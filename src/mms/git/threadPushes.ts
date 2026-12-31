@@ -20,7 +20,7 @@ import { parsePushUrls, parseRemoteUrl } from './GitHubCodeHost'
  *   push that is up to date packs nothing, and publishes nothing of the thread's.
  * - What: a branch the server took moves `refs/remotes/<remote>/<branch>` in the repository, which Git logs as `update by
  *   push`. A refused push, a dry run or a fetch logs none. The log is the whole repository's, so a branch in it counts for
- *   a push only when its command names the branch or the branch got what was checked out there.
+ *   a push only when its command names the branch, or leaves it to Git and the branch got what was checked out there.
  */
 
 /** A branch a thread pushed, and where to. `threadId` is null when its process serves several threads. */
@@ -36,10 +36,14 @@ interface PushCommand {
   sid: string
   threadId: string | null
   folder: string
-  /** The branches its command line can name, as they are called on the server. */
-  names: ReadonlySet<string>
+  /** The branches its command line names, as `<remote>/<branch>`. */
+  named: ReadonlySet<string>
+  /** It leaves a branch to what is checked out or configured. */
+  open: boolean
   startedAt: number
   endedAt: number
+  /** Mousse's own, which says itself that the server took it. */
+  own?: true
 }
 
 /** `repository`: its shared Git folder, the same for all its worktrees. */
@@ -66,20 +70,23 @@ const PACKED_MS = HOUR
 /** The newest entries read of a log. */
 const LOG_ENTRIES = 50
 
-/** The branches named after `push`: each `<branch>` or `<what>:<branch>`. */
-function branchNames(argv: unknown): Set<string> {
+/** The options of `git push` that take the argument after them. */
+const WITH_VALUE = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec', '--recurse-submodules'])
+
+/** Where a command line sends what: `push <remote> <branch>`, `push <remote> <what>:<branch>`, or nothing said. */
+function destinations(argv: unknown): Pick<PushCommand, 'named' | 'open'> {
   const args = Array.isArray(argv) ? argv.map(String) : []
-  return new Set(args.slice(args.indexOf('push') + 1).flatMap((arg) => {
-    const name = arg.replace(/^.*:|^\+/, '').replace(/^refs\/heads\//, '')
-    return arg.startsWith('-') || !name || /\s/.test(name) ? [] : [name]
-  }))
+  const [remote, ...refspecs] = args.slice(args.indexOf('push') + 1).filter((arg, index, all) => !arg.startsWith('-') && !WITH_VALUE.has(all[index - 1]))
+  const branches = refspecs.map((refspec) => refspec.replace(/^\+/, '').replace(/^.*:/, '').replace(/^refs\/heads\//, ''))
+  const leftToGit = (branch: string) => !branch || branch === 'HEAD' || branch === '@' || branch.includes('*')
+  return { named: new Set(branches.filter((branch) => !leftToGit(branch)).map((branch) => `${remote}/${branch}`)), open: !branches.length || branches.some(leftToGit) }
 }
 
 /** What Git's event file of a finished command says when it pushed or packed; undefined for any other. */
 export function gitCommandOf(events: string): { push: PushCommand } | { packed: string } | undefined {
   if (!/"name":"(?:push|pack-objects)"/.test(events)) return undefined
   let folder: string | undefined
-  let names = new Set<string>()
+  let to: Pick<PushCommand, 'named' | 'open'> = { named: new Set(), open: false }
   let startedAt = Number.NaN
   let command: unknown
   let last: Record<string, unknown> = {}
@@ -94,7 +101,7 @@ export function gitCommandOf(events: string): { push: PushCommand } | { packed: 
     }
     if (last.event === 'start') {
       startedAt = Date.parse(String(last.time))
-      names = branchNames(last.argv)
+      to = destinations(last.argv)
     } else if (last.event === 'cmd_name') command = last.name
     else if (last.event === 'def_repo' && typeof last.worktree === 'string') folder ??= last.worktree
   }
@@ -103,7 +110,7 @@ export function gitCommandOf(events: string): { push: PushCommand } | { packed: 
   const endedAt = Date.parse(String(last.time))
   if (command !== 'push' || !folder || Number.isNaN(startedAt) || Number.isNaN(endedAt)) return undefined
   const mark = sid.split('/')[0]
-  return { push: { sid, threadId: mark.startsWith(THREAD_MARK) ? mark.slice(THREAD_MARK.length) : null, folder, names, startedAt, endedAt } }
+  return { push: { sid, threadId: mark.startsWith(THREAD_MARK) ? mark.slice(THREAD_MARK.length) : null, folder, ...to, startedAt, endedAt } }
 }
 
 const hasEnded = (events: string): boolean => /"event":"(?:atexit|signal)"/.test(events.slice(events.lastIndexOf('\n', events.length - 2) + 1))
@@ -153,9 +160,15 @@ export class ThreadPushes {
     if (this.hurry === hurry) this.hurry = new AbortController()
   }
 
-  /** A push Mousse itself made for the thread. */
-  made(threadId: string, folder: string, pushed: { remote: string; branch: string; commit: string }): Promise<void> {
-    return this.next(async () => this.tell(await this.addressed({ threadId, folder }, [{ ref: `${pushed.remote}/${pushed.branch}`, commit: pushed.commit, at: Date.now() }])))
+  /** A push Mousse itself made for the thread. Remembered at once, for the push of another thread that is being looked into. */
+  made(threadId: string, folder: string, { remote, branch, commit }: { remote: string; branch: string; commit: string }): Promise<void> {
+    const at = Date.now()
+    const to = `${remote}/${branch}`
+    const known = this.located([{ sid: '', threadId, folder, named: new Set([to]), open: false, startedAt: at - LOGGED_BEFORE_END_MS, endedAt: at, own: true }])
+    return this.next(async () => {
+      await known
+      this.tell(await this.addressed({ threadId, folder }, [{ to, commit, at }]))
+    })
   }
 
   private next(work: () => Promise<void>): Promise<void> {
@@ -281,8 +294,8 @@ export class ThreadPushes {
   }
 
   /** Whether it sent the server something: what Git packed ran below it. */
-  private sent({ sid }: PushCommand): boolean {
-    return [...this.packed.keys()].some((packed) => packed.startsWith(`${sid}/`))
+  private sent({ sid, own }: PushCommand): boolean {
+    return own || [...this.packed.keys()].some((packed) => packed.startsWith(`${sid}/`))
   }
 
   /** The branches the server took from this command, oldest first. */
@@ -291,20 +304,20 @@ export class ThreadPushes {
     const logged = (await this.log(push.folder, '--remotes', '--grep-reflog=^update by push')).reverse()
     const own: LogEntry[] = []
     for (const entry of logged) if (loggedBy(push, entry.at) && await this.isOwn(push, entry)) own.push(entry)
-    return this.addressed(push, own.map(({ ref, ...entry }) => ({ ...entry, ref: ref.replace(/^refs\/remotes\//, '') })))
+    return this.addressed(push, own)
   }
 
-  /** The pushes of branches logged as `<remote>/<branch>`, to the addresses the checkout has for that remote. */
+  /** The pushes of these branches, to the addresses the checkout has for their remotes. */
   private async addressed({ threadId, folder }: Pick<PushCommand, 'threadId' | 'folder'>, entries: readonly LogEntry[]): Promise<ThreadPush[]> {
     if (!entries.length) return []
     const pushes: ThreadPush[] = []
     for (const [remote, urls] of parsePushUrls(await this.git(folder, 'remote', '-v') ?? '')) {
       for (const url of urls) {
         const address = parseRemoteUrl(url)
-        const own = entries.filter(({ ref }) => ref.startsWith(`${remote}/`))
+        const own = entries.filter(({ to }) => to.startsWith(`${remote}/`))
         if (!address || !own.length) continue
         const host = await this.webHost(url, address.host.toLowerCase())
-        pushes.push(...own.map(({ ref, commit, at }) => ({ threadId, folder, host, nameWithOwner: address.nameWithOwner, branch: ref.slice(remote.length + 1), commit, at })))
+        pushes.push(...own.map(({ to, commit, at }) => ({ threadId, folder, host, nameWithOwner: address.nameWithOwner, branch: to.slice(remote.length + 1), commit, at })))
       }
     }
     return pushes
@@ -320,14 +333,14 @@ export class ThreadPushes {
 
   /**
    * Whether a logged branch is of this push: its command names the branch, or else, when no command of that moment does,
-   * the branch got what was checked out where it ran. Of nobody when that is so of two threads: a pull request that is
-   * missing can be linked, a wrong one misleads.
+   * it leaves the branch to Git, which sent what was checked out where it ran. Of nobody when that is so of two threads:
+   * a pull request that is missing can be linked, a wrong one misleads.
    */
-  private async isOwn(push: RepositoryPush, { ref, commit, at }: LogEntry): Promise<boolean> {
+  private async isOwn(push: RepositoryPush, { to, commit, at }: LogEntry): Promise<boolean> {
     const near = this.recent.filter((other) => other.repository === push.repository && loggedBy(other, at) && this.sent(other))
-    let owners = near.filter(({ names }) => [...names].some((name) => ref.startsWith('refs/remotes/') && ref.endsWith(`/${name}`)))
+    let owners = near.filter(({ named }) => named.has(to))
     if (!owners.length) {
-      const held = await Promise.all(near.map((other) => this.checkedOut(other, at)))
+      const held = await Promise.all(near.map(async (other): Promise<string[]> => other.open ? this.checkedOut(other, at) : []))
       owners = near.filter((_, index) => held[index].includes(commit))
     }
     // Two of one thread's are told once.
@@ -345,8 +358,8 @@ export class ThreadPushes {
   private async log(folder: string, ...which: string[]): Promise<LogEntry[]> {
     const log = await this.git(folder, 'log', '-g', ...which, '-n', String(LOG_ENTRIES), '--date=unix', '--format=%gD %H')
     return (log ?? '').split('\n').flatMap((line) => {
-      const [, ref, seconds, commit] = /^(.+)@\{(\d+)\} ([0-9a-f]+)$/.exec(line) ?? []
-      return ref ? [{ ref, commit, at: Number(seconds) * 1000 }] : []
+      const [, to, seconds, commit] = /^(?:refs\/remotes\/)?(.+)@\{(\d+)\} ([0-9a-f]+)$/.exec(line) ?? []
+      return to ? [{ to, commit, at: Number(seconds) * 1000 }] : []
     })
   }
 
@@ -357,7 +370,8 @@ export class ThreadPushes {
 }
 
 interface LogEntry {
-  ref: string
+  /** The branch that moved, as `<remote>/<branch>`; or `HEAD`. */
+  to: string
   commit: string
   at: number
 }
