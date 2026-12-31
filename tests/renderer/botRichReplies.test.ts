@@ -94,8 +94,33 @@ describe('a voice reply with a chat-only block', () => {
     expect(copied).toHaveBeenCalledWith('**Subject:** Friday\n\nSee [the plan](https://example.com).\n\nThe email is in chat.')
     act(() => useBotsStore.getState().setReplyingTo(trip.id, quoteOf(fake.chats.trip![0]!)))
     await settle()
-    expect(host.querySelector('.bot-replying')!.textContent).toContain('**Subject:** Friday')
+    expect(host.querySelector('.bot-replying')!.textContent).toContain('Subject: Friday')
     expect(host.textContent).not.toContain('chat-only')
+  })
+})
+
+describe('the quote of a message a reply answers', () => {
+  const url = 'https://github.com/mousse-agent/mousse/pull/4443'
+  it.each<[string, 'bot' | 'owner', string, string]>([
+    ['a link cut in its address', 'bot', '**1. Quote fixes** — [Desktop #4443](https://github.com/mousse-agent/mou…', '1. Quote fixes — Desktop #4443…'],
+    ['links, code and marks', 'bot', `*Both* [Desktop](${url}) and [wiki](https://example.com/a_(b)) run \`npm test\` ~~now~~`, 'Both Desktop and wiki run npm test now'],
+    ['a label cut short', 'bot', 'It is **very** [importa…', 'It is very importa…'],
+    ['a list item', 'owner', '2. use the [second](https://example.com) one', '2. use the second one'],
+    ['marks a person typed that mark nothing', 'owner', 'snake_case_name is 2 * 3 * 4 <b>', 'snake_case_name is 2 * 3 * 4 <b>'],
+    ['a picture alone', 'bot', '![Map](https://example.com/map.png)', 'photo']
+  ])('reads as the message does: %s', async (_name, author, text, shown) => {
+    const quoted = { id: 'm1', author, text }
+    fake.chats.trip = [message(1, { author, text: 'First' }), message(2), message(3, { author: 'owner', text: 'Go on', replyTo: quoted })]
+    await open()
+    const strip = host.querySelector<HTMLButtonElement>('.chat-transcript .bot-reply-quote')!
+    expect(strip.querySelector('span')!.textContent).toBe(shown)
+    expect(strip.getAttribute('aria-label')).toMatch(new RegExp(`: ${shown.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`))
+    // One button that leads to the message, with no link of its own; the quote it holds is as it was sent.
+    expect(strip.querySelector('a, button')).toBeNull()
+    await act(async () => strip.querySelector('span')!.click())
+    await settle()
+    expect(host.querySelector('.is-shown')?.outerHTML).toContain('data-message-id="m1"')
+    expect(useBotsStore.getState().chats.trip!.messages.at(-1)!.replyTo).toEqual({ id: 'm1', author, text })
   })
 })
 
