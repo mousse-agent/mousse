@@ -1,7 +1,5 @@
-import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import { Select, type SelectOption } from '../components/ui/Select'
-import { chooseModel, type Catalogue, type ModelRow } from './speechCatalogue'
-import { SPEECH_KINDS } from './speechKinds'
+import type { Catalogue, ModelRow } from './speechCatalogue'
 
 const BROWSE = 'browse'
 
@@ -14,8 +12,19 @@ const withProvider = (name: string, through: string | undefined): string => (thr
 /** Beside a paid model of the same name, only this tells the free one. */
 const menuName = ({ name, model, through }: ModelRow): string => withProvider(model.modelId.endsWith(':free') ? `${name} (free)` : name, through)
 
-/** The models of `kind` that can be used now, by where they run, and the way to all others. */
-export function ModelSelect({ kind, id, catalogue, onPicked, onOpenChange }: { kind: PhoneSpeechKind; id: string; catalogue: Catalogue; onPicked?: () => void; onOpenChange: (open: boolean) => void }) {
+interface ModelSelectProps {
+  id: string
+  catalogue: Catalogue
+  /** What it says while no model is chosen. */
+  placeholder?: string
+  disabled?: boolean
+  onOpenChange?(open: boolean): void
+  onPick(row: ModelRow): void
+  onBrowse(): void
+}
+
+/** The models that can be used now, by where they run, and the way to all others. */
+export function ModelSelect({ id, catalogue, placeholder = 'Choose a model', disabled, onOpenChange, onPick, onBrowse }: ModelSelectProps) {
   const { places, menu, current } = catalogue
   const where = current && (current.through ? `${current.through}, ${current.placeName}` : current.placeName)
   const listed = places.flatMap((place) => {
@@ -33,16 +42,16 @@ export function ModelSelect({ kind, id, catalogue, onPicked, onOpenChange }: { k
       id={id}
       className="sp-select"
       value={current?.key}
-      placeholder="Choose a model"
+      placeholder={placeholder}
+      disabled={disabled}
       align="end"
       filterAfter={FILTER_AFTER}
       options={options}
       onOpenChange={onOpenChange}
       onChange={(key) => {
         const row = menu.find((entry) => entry.key === key)
-        if (!row) return SPEECH_KINDS[kind].openWindow()
-        chooseModel(kind, row)
-        onPicked?.()
+        if (row) onPick(row)
+        else if (key === BROWSE) onBrowse()
       }}
       {...(current ? { title: `${current.name}, ${where}`, renderValue: () => <span className="sp-chosen"><span>{current.name}</span><span className="sp-place">{where}</span></span> } : {})}
     />

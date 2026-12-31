@@ -481,6 +481,7 @@ export const PROTOCOL_METHODS = [
   'providers.useLimitReset',
   'providers.setUsageProxyKey',
   'providers.clearUsageProxyKey',
+  'providers.speechConnections',
   'providers.setSpeechKey',
   'providers.refreshSpeechModels',
   'providers.synthesizeSpeech',

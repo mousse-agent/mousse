@@ -101,6 +101,7 @@ import { DomainRpcError, type TrustedProfileBinding } from '../../mms/protocol/d
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { registerNativeBrowserIpc, type NativeBrowserHost } from '../browser/NativeBrowserHost'
+import type { SpeechConnections } from '../../shared/speechProviders'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechRelay'
 import { windowConnectionEventChannel } from './windowConnectionEvents'
@@ -643,7 +644,10 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.local.detect': 'rows',
   'providers.local.connect': '.',
   'providers.local.setModel': 'ok',
-  'providers.local.checkTools': '.'
+  'providers.local.checkTools': '.',
+  'providers.speechConnections': '.',
+  'providers.setSpeechKey': 'ok',
+  'providers.refreshSpeechModels': 'ok'
 })
 
 export function registerGuiIpc(
@@ -5044,6 +5048,7 @@ export function registerGuiIpc(
   )
   registerHandler('readAloud:nativeCancel', (event, slotId: unknown) => nativeTts.cancel(event.sender, slotId))
   registerHandler('readAloud:nativeClose', (event, slotId: unknown) => nativeTts.close(event.sender, slotId))
+  registerHandler('providers:speechConnections', () => guiMms.request<SpeechConnections>('providers.speechConnections', {}))
   registerHandler('providers:setSpeechKey', async (_e, providerId: string, apiKey: string | null, replace: boolean) => {
     await guiMms.request('providers.setSpeechKey', { providerId, apiKey, replace })
   })

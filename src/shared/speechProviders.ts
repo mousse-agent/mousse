@@ -21,7 +21,26 @@ export function isSpeechProvider(id: string): id is SpeechProviderId {
   return Object.hasOwn(SPEECH_PROVIDERS, id)
 }
 
-export function speechUse(id: SpeechProviderId): 'listen' | 'speak' | 'both' {
+export type SpeechUse = 'listen' | 'speak' | 'both'
+
+/** A provider a computer can use for speech, as its Settings, Speech lists it. Never says anything of a key. */
+export interface SpeechConnection {
+  id: string
+  label: string
+  use: SpeechUse
+  /** It has a key of its own for speech, changed in Settings, Speech. Without this it is set up in Settings, Providers. */
+  own?: true
+  /** How the last read of its list of speech models went (`VoiceModel.list`). */
+  list?: 'ok' | 'denied' | 'failed'
+}
+
+/** `providers.speechConnections`. `version` differs whenever the models of one of them do. */
+export interface SpeechConnections {
+  connections: SpeechConnection[]
+  version: string
+}
+
+export function speechUse(id: SpeechProviderId): SpeechUse {
   if (id === 'speech-openai' || id === 'speech-sarvam' || id === 'speech-soniox') return 'listen'
   return id === 'speech-inworld' ? 'speak' : 'both'
 }

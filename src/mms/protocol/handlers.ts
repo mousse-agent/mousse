@@ -598,6 +598,11 @@ function noteSentFrom(ctx: HandlerContext, threadId: string): void {
   }
 }
 
+/** Speech providers are changed on this computer, or by a person on another one that has Full here (a routed call). */
+function requireSpeechOwner(ctx: HandlerContext): void {
+  if (!connectionIsLocal(ctx.connection) && !ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Speech providers are managed in Settings, Speech.')
+}
+
 /**
  * Who a protocol request answers a question as: always the user, through the client the request
  * came in on (a request with no connection of its own arrives over the Bridge). An agent answers
@@ -5609,15 +5614,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const agent = (await ctx.mms.harness?.instances.usage({ kind: 'device' }))?.find((entry) => entry.id === providerId)
       return { usage: agent ? usageText(agent.label, agent) : undefined }
     }
+    case 'providers.speechConnections': {
+      requireSpeechOwner(ctx)
+      await ctx.mms.providerAuth.init()
+      return ctx.mms.providerAuth.speechConnections((await ctx.mms.harness?.llmProviders({ kind: 'device' })) ?? [])
+    }
     case 'providers.setSpeechKey': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Manage speech keys on this computer.')
+      requireSpeechOwner(ctx)
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
       await ctx.mms.providerAuth.setSpeechKey(providerId, p.apiKey === null ? null : asString(p.apiKey, 'apiKey', 8192), p.replace === true)
       return { ok: true }
     }
     case 'providers.refreshSpeechModels': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Refresh speech models on this computer.')
+      requireSpeechOwner(ctx)
       await ctx.mms.providerAuth.refreshSpeechModels(asString(isObject(params) ? params.providerId : undefined, 'providerId', 128))
       return { ok: true }
     }

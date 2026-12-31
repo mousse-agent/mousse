@@ -1,4 +1,5 @@
 import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
+import { sentQuotesOf, withoutQuoteSourcesNote } from '../../shared/quoteSources'
 import type { ChatImageAttachment, QueuedMessage, SteerWaitState } from '../../shared/types'
 import { IMAGE_ONLY_TEXT } from '../utils/messageAttachments'
 
@@ -144,7 +145,10 @@ export function splitQueuedContent(content: string): { text: string; markers: st
  */
 export function queuedContentWithText(content: string, text: string): string {
   const unsaid = content.trim().startsWith(IMAGE_ONLY_TEXT) && !splitQueuedContent(content).text ? IMAGE_ONLY_TEXT : ''
-  return [text.trim() || unsaid, splitQueuedContent(content).markers].filter(Boolean).join('\n\n')
+  const { text: was, markers } = splitQueuedContent(content)
+  // The note of where the quotes are from names them by their place: it goes when they change.
+  const sameQuotes = JSON.stringify(sentQuotesOf(was)) === JSON.stringify(sentQuotesOf(text))
+  return [text.trim() || unsaid, sameQuotes ? markers : withoutQuoteSourcesNote(markers).trim()].filter(Boolean).join('\n\n')
 }
 
 /**

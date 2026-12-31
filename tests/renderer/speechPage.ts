@@ -13,6 +13,7 @@ import type { DictationSelection } from '../../src/shared/dictation'
 import type { ProviderSnapshotsEvent } from '../../src/shared/harness/status'
 import type { LocalModelState, LocalModelStatus } from '../../src/shared/localModels'
 import type { ReadAloudSelection } from '../../src/shared/readAloud'
+import { SPEECH_PROVIDERS, speechUse, type SpeechConnection, type SpeechProviderId } from '../../src/shared/speechProviders'
 import type { VoiceModel } from '../../src/shared/voiceModels'
 
 /** Settings, Speech and the model window in one page, with this computer's downloads, its providers and "Studio" faked. */
@@ -31,10 +32,17 @@ function bridge(named: Record<string, unknown>): unknown {
 
 export type RemoteCall = { method: string; params: Record<string, unknown>; requestId: string }
 
+export type ProvidersCall = { node: string; method: string; params: Record<string, unknown> }
+
 export const fakes = {
   options: vi.fn(async (): Promise<{ llmProviders: never[]; voiceModels: VoiceModel[] }> => ({ llmProviders: [], voiceModels: fakes.online })),
   /** What Studio answers; a promise that never settles is an answer still on its way. */
   studio: (_call: RemoteCall): unknown => undefined,
+  /** The speech providers of this computer (`''`) and of others by node; what is connected and changed lands here. */
+  connections: {} as Record<string, SpeechConnection[]>,
+  /** Runs before a call about speech providers is answered: a test holds or refuses it here. */
+  providers: async (_call: ProvidersCall): Promise<unknown> => undefined,
+  providerCalls: [] as ProvidersCall[],
   /** Ready models of this computer; the others are not downloaded. */
   ready: [] as string[],
   online: [] as VoiceModel[],
@@ -74,13 +82,30 @@ export async function openPage(start: { preferences?: Partial<SpeechPreferences>
 export const update = vi.fn(async (_patch: unknown) => undefined)
 export const studioIs = (state: 'open' | 'closed'): void => useComputersStore.setState({ devices: [{ node: STUDIO, name: 'Studio', kind: 'computer', state }] as never })
 
+const own = (id: string): SpeechConnection => ({ id, label: SPEECH_PROVIDERS[id as SpeechProviderId], use: speechUse(id as SpeechProviderId), own: true })
+export const connected = (...ids: SpeechProviderId[]): SpeechConnection[] => ids.map(own)
+
+/** What the service of `node` answers about its speech providers. */
+async function answerProviders(node: string, method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  const call = { node, method, params }
+  fakes.providerCalls.push(call)
+  await fakes.providers(call)
+  const there = fakes.connections[node] ?? []
+  if (method === 'providers.speechConnections') return { connections: there, version: JSON.stringify(there) }
+  if (method === 'providers.setSpeechKey') {
+    const rest = there.filter(({ id }) => id !== params.providerId)
+    fakes.connections[node] = params.apiKey === null ? rest : params.replace ? there : [...rest, own(params.providerId as string)]
+  }
+  return undefined
+}
+
 export function setUpPage(): void {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear()
   Element.prototype.scrollIntoView = () => undefined
   // jsdom lays nothing out; the dialog looks for what is on screen.
   Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList
-  Object.assign(fakes, { studio: () => studioOffer(), ready: [], online: [] })
+  Object.assign(fakes, { studio: () => studioOffer(), ready: [], online: [], connections: {}, providers: async () => undefined, providerCalls: [] })
   for (const fake of [fakes.options, fakes.download, fakes.cancel, fakes.refresh, fakes.remove, update]) fake.mockClear()
   fakes.download.mockImplementation(() => new Promise(() => undefined))
   const listeners = new Set<(status: LocalModelStatus) => void>()
@@ -94,6 +119,9 @@ export function setUpPage(): void {
     'speech.onRemoteProgress': (listener: typeof fakes.progress) => ((fakes.progress = listener), () => undefined),
     'providers.onSnapshots': (listener: (event: ProviderSnapshotsEvent) => void) => (watching.add(listener), () => watching.delete(listener)),
     'providers.refreshSpeechModels': fakes.refresh,
+    'providers.speechConnections': () => answerProviders('', 'providers.speechConnections'),
+    'providers.setSpeechKey': (providerId: string, apiKey: string | null, replace: boolean) => answerProviders('', 'providers.setSpeechKey', { providerId, apiKey, replace }),
+    'providers.remote': answerProviders,
     'settings.getOptions': fakes.options,
     ...Object.fromEntries(['dictation', 'readAloud'].flatMap((kind) => [
       [`${kind}.localModels`, list],
@@ -105,7 +133,7 @@ export function setUpPage(): void {
   })
   useAppStore.setState({ profileId: 'default', profileReady: false })
   useComputersStore.setState({ devices: [] })
-  useModelStates.setState({ here: {}, computers: {}, asked: {} })
+  useModelStates.setState({ here: {}, computers: {}, asked: {}, again: {} })
   page = document.body.appendChild(document.createElement('div'))
   root = createRoot(page)
 }

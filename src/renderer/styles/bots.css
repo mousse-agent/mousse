@@ -214,6 +214,9 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
    the bubble's own fill, and its time steps aside while they show: the two are never drawn over each other, and nothing
    moves. Each group carries the fill, so a group that fades (the reaction bar after a pick) takes its fill with it. */
 .bot-message-tools[data-inside] { bottom: 3px; }
+/* The steps are open under the time: the tools stay beside the time, where the bubble ended without them. */
+.bot-message-tools[data-foot] { top: var(--bot-tools-foot); bottom: auto; translate: var(--bot-tools-shift, 0) -100%; }
+.bot-message-tools[data-foot][data-inside] { margin-top: -3px; }
 .bot-message-tools[data-inside] > * { border-radius: 8px; background: var(--bot-bubble-fill); box-shadow: 0 0 0 2px var(--bot-bubble-fill); }
 /* (The time stays while a picture's menu has put the tools away.) */
 .bot-message:not(.is-menu-open):hover .bot-message-line:has(> .bot-message-tools[data-inside]) > .bot-bubble .bot-bubble-time,
@@ -285,16 +288,34 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
    show. Never a fill: not the app's focus fill (a square grey box), not on hover or after a click. Hover only lightens
    the words; keyboard focus alone brightens them and underlines them, which takes no room. Never a ring: keyboard focus
    in the app is never an outline. In a bot's chat (`data-brief`) the line is only the time, and the chevron shows on
-   hover and keyboard focus, in room the button always keeps for it, so nothing moves. */
+   hover, on keyboard focus and while the steps are open, in room the button always keeps for it, so nothing moves. */
 .bot-worked { display: inline-flex; align-items: center; gap: 2px; padding: 0; border-radius: 3px; font-size: 11.5px; line-height: 16px; color: color-mix(in srgb, var(--text-secondary) 64%, transparent); font-variant-numeric: tabular-nums; transition: color 150ms ease-out; }
 :is(.bot-bubble, .group-row) .bot-worked:is(:hover, :focus, :focus-visible) { outline: none; background: none; }
-:is(.bot-bubble, .group-row) .bot-worked:hover { color: color-mix(in srgb, var(--text-secondary) 80%, transparent); }
+:is(.bot-bubble, .group-row) .bot-worked:hover, .bot-bubble .bot-worked[data-brief][aria-expanded='true'] { color: color-mix(in srgb, var(--text-secondary) 80%, transparent); }
 :is(.bot-bubble, .group-row) .bot-worked:focus-visible { color: var(--text-secondary); text-decoration: underline; text-underline-offset: 2px; }
+/* At the left with no time beside it too: at the right it would move away as wider steps open. */
+.bot-bubble-foot > .bot-worked { margin-right: auto; }
 .bot-worked-chevron { transition: transform 150ms ease-out, opacity 150ms ease-out; }
-.bot-worked[data-brief]:not(:hover, :focus-visible) > .bot-worked-chevron { opacity: 0; }
+/* Two characters are a small thing to press: a little around them counts too. */
+.bot-worked[data-brief] { position: relative; }
+.bot-worked[data-brief]::after { content: ''; position: absolute; inset: -4px -8px; }
+.bot-worked[data-brief]:not(:hover, :focus-visible, [aria-expanded='true']) > .bot-worked-chevron { opacity: 0; }
 .bot-worked-chevron[data-open] { transform: rotate(90deg); }
 .bot-steps { list-style: none; margin: 8px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--bot-meta); line-height: 19px; color: var(--text-secondary); }
 .bot-steps li { display: flex; align-items: center; gap: 8px; }
+/* In a bot's chat the steps open under the time (BotStepsFold.tsx), down a small rail: each step brings its icon and the
+   piece of the rail to the next one. */
+.bot-steps-fold { min-width: 0; }
+.bot-steps-fold.is-moving { overflow: clip; }
+.bot-message.is-quiet .bot-steps-fold { flex: 1 0 100%; }
+.bot-message.is-quiet .bot-bubble-foot:has(> [aria-expanded='true']) { opacity: 1; }
+.bot-rail { list-style: none; margin: 0; padding: 10px 0 2px; font-size: var(--bot-meta); line-height: 21px; color: var(--text-secondary); }
+.bot-rail > li { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; }
+.bot-rail > li:not(:last-child)::before { content: ''; position: absolute; left: 10px; top: 28px; bottom: -3px; width: 1px; background: color-mix(in srgb, var(--text-primary) 20%, transparent); }
+.bot-rail-icon { display: grid; place-items: center; flex: none; width: 21px; height: 21px; border-radius: 50%; background: color-mix(in srgb, var(--text-primary) 8%, var(--bot-bubble-fill)); }
+.bot-rail-text { flex: 1 1 auto; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.bot-rail-text > b { font-weight: 400; color: color-mix(in srgb, var(--text-primary) 88%, transparent); }
+.bot-rail .bot-step-open { flex: none; margin-left: 6px; padding: 0 8px; line-height: 20px; }
 .bot-step-commands { min-width: 0; margin: 8px 0 4px; color: var(--text-secondary); font-size: var(--bot-meta); }
 .bot-step-commands p { margin: 0 0 3px; }
 .bot-step-commands summary { padding: 4px 2px; cursor: pointer; overflow-wrap: anywhere; }

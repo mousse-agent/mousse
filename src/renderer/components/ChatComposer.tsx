@@ -307,6 +307,11 @@ export interface ChatComposerProps {
    * instead of turning it into a text-file attachment (e.g. Spaces Groups, which send text only).
    */
   allowAttachments?: boolean
+  /**
+   * The thread or bot this composer writes to, kept with the text quoted here (`registerQuote`), so that only this
+   * conversation's agent is told where in it the text was. Absent: nothing is told.
+   */
+  conversation?: string
   /** Text quoted into this composer stays out of local storage (`registerQuote`): a Group's messages are not kept there. */
   quotesInMemory?: boolean
   /**
@@ -518,6 +523,7 @@ export function ChatComposer({
   ariaLabel,
   placeholder,
   allowAttachments = true,
+  conversation,
   quotesInMemory = false,
   isTextValid,
   onSend,
@@ -1886,7 +1892,7 @@ export function ChatComposer({
     const node = composerInputRef.current
     if (!node || disabled) return
     const current = node.value
-    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory, source)))
+    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory, source, conversation)))
   }
   // Review with… on text selected in the conversation: the model and account it picked, and the text as the excerpt.
   const reviewRef = useRef(review)

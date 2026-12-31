@@ -89,7 +89,7 @@ afterEach(async () => {
 describe('Settings, Speech for another computer', () => {
   it('shows and changes the models, the voice and the speed that computer uses, on it alone', async () => {
     await set('Computer', 'Studio')
-    expect([menu('Listening')!.textContent, menu('Speaking')!.textContent, control('Speed')!.textContent]).toEqual(['Moonshine Base', 'Kokoro 82M', '1×'])
+    expect([menu('Listening')!.textContent, menu('Speaking')!.textContent, control('Speed')!.textContent]).toEqual(['Moonshine BaseStudio', 'Kokoro 82MStudio', '1×'])
     expect(row('Pause before sending')).toBeUndefined()
     await set('Speed', '1.5×')
     await click(control('Voice'))
@@ -103,7 +103,7 @@ describe('Settings, Speech for another computer', () => {
     expect(saved[STUDIO]!.voices['kokoro-82m']).toMatch(/^(?!af_heart$).+/)
     expect(changes()).toHaveLength(4)
     expect(changes().every(({ node }) => node === STUDIO)).toBe(true)
-    expect([menu('Listening')!.textContent, menu('Speaking')!.textContent, control('Speed')!.textContent]).toEqual(['Parakeet', 'Kitten TTS Nano', '1.5×'])
+    expect([menu('Listening')!.textContent, menu('Speaking')!.textContent, control('Speed')!.textContent]).toEqual(['ParakeetStudio', 'Kitten TTS NanoStudio', '1.5×'])
   })
 
   it('never shows one computer the answer of another, nor sends it its changes, when switching while calls are out', async () => {
@@ -116,7 +116,7 @@ describe('Settings, Speech for another computer', () => {
     expect(menu('Speaking')).toBeUndefined()
     await set('Computer', 'Laptop')
     await read.release()
-    expect([menu('Speaking')!.textContent, control('Speed')!.textContent]).toEqual(['Kitten TTS Nano', '2×'])
+    expect([menu('Speaking')!.textContent, control('Speed')!.textContent]).toEqual(['Kitten TTS NanoLaptop', '2×'])
 
     const write = held()
     before = ({ method }) => (method === 'speech.configure' ? write.promise : undefined)
@@ -147,7 +147,7 @@ describe('Settings, Speech for another computer', () => {
     // Also the one it had before.
     await pick('Speaking', 'Kokoro 82M')
     expect(changes()).toMatchObject([{ node: STUDIO, method: 'speech.choose', params: { selection: { modelId: 'kokoro-82m' } } }])
-    expect(menu('Speaking')!.textContent).toBe('Kokoro 82M')
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MStudio')
     expect(control('Voice')).not.toBeNull()
   })
 
@@ -183,12 +183,12 @@ describe('Settings, Speech for another computer', () => {
     }
     await pick('Speaking', 'Kitten TTS Nano')
     expect(page.querySelector('[role=alert]')!.textContent).toContain('Allow it there in Settings, Devices.')
-    expect(menu('Speaking')!.textContent).toBe('Kokoro 82M')
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MStudio')
     expect(saved[STUDIO]!.readAloud).toBe('kokoro-82m')
     before = () => undefined
     await pick('Speaking', 'Kitten TTS Nano')
     expect(page.querySelector('[role=alert]')).toBeNull()
-    expect(menu('Speaking')!.textContent).toBe('Kitten TTS Nano')
+    expect(menu('Speaking')!.textContent).toBe('Kitten TTS NanoStudio')
   })
 
   it('shows what was saved when only the answer to a change was lost', async () => {
@@ -210,7 +210,7 @@ describe('Settings, Speech for another computer', () => {
     expect(menu('Listening')).toBeUndefined()
     before = () => undefined
     await act(async () => vi.advanceTimersByTimeAsync(3_000))
-    expect(menu('Listening')!.textContent).toBe('Moonshine Base')
+    expect(menu('Listening')!.textContent).toBe('Moonshine BaseStudio')
   })
 
   it('never turns into the page of this computer when that one goes offline or is unpaired, and comes back with it', async () => {
