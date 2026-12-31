@@ -69,9 +69,8 @@ export type Item = {
 export type Hand = {
   id: string
   from: HandoffSeat
-  /** The question it was given away in, which the work is written from. Nothing of the answer is kept. */
+  /** The question it was given away in. Neither its words nor those of the answer are kept. */
   messageId: string
-  question: string
   /** The bots the work went through, this one last. */
   path: string[]
   began: { messageId: string }

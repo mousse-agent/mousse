@@ -133,7 +133,8 @@ type Names = Pick<GroupInfo, 'members' | 'bots'>
  * - Only what the owner asked begins it, themselves or by a schedule. What another person or another bot asks never does.
  * - A bot's answer only picks who gets work, from the routes. None of its words are kept or cross, as it was written with
  *   all that the bot reads. The work is written apart (`write`), from the question and the other channel's own messages.
- * - The question counts only where everyone in the other channel may read it, or its owner agreed that their words go there.
+ * - The question counts only where everyone in the other channel may read it: an owner's question can be private too, and
+ *   their yes to a route is none to the words of a later question. Until then its words are in memory alone, never on disk.
  *   A result goes back only to people who may read the channel it was written in. That is checked again before each post,
  *   also of words that were kept: those that may not go any more are dropped and not written anew.
  * - It never goes in a circle: work has the bots it went through with it, goes to none of them again and through
@@ -153,6 +154,8 @@ export class ChannelHandoffs {
   private readonly pumping = new Map<string, Promise<void>>()
   /** By posting ID, how often the Group could not be reached. */
   private readonly tried = new Map<string, number>()
+  /** By `Hand.id`, the question that work is still to be written from. */
+  private readonly questions = new Map<string, { groupId: string; text: string }>()
 
   constructor(private readonly deps: ChannelHandoffsDeps) {
     this.store = new HandoffStore(deps.root, deps.profileId, deps.codec ?? createSecretCodec)
@@ -170,9 +173,7 @@ export class ChannelHandoffs {
     const kept = found?.memberId === memberId ? found : this.store.empty(account, groupId, memberId)
     if (kept.allowed.includes(opId)) return
     kept.allowed.push(opId)
-    const there = kept.routes.find((one) => same(one.from, route.from) && same(one.to, route.to))
-    if (there && route.asks) there.asks = true
-    if (!there) kept.routes.push({ id: opId, from: { ...route.from }, to: { ...route.to }, ...(route.asks ? { asks: true } : {}) })
+    if (!kept.routes.some((one) => same(one.from, route.from) && same(one.to, route.to))) kept.routes.push({ id: opId, from: { ...route.from }, to: { ...route.to } })
     this.store.save(kept)
     this.deps.changed?.(groupId)
   }
@@ -300,12 +301,13 @@ export class ChannelHandoffs {
     items.sort((a, b) => (a.to.botId < b.to.botId ? -1 : 1))
     try {
       const { path, parent, began } = this.begun(kept!, question)!
+      this.questions.set(id, { groupId: question.groupId, text: question.text })
       this.edit(question.groupId, (now) => {
         // Asked once more after a cut: what it gave away the first time, if that went out, stands.
         if (now.hands.some((hand) => hand.id === id && hand.state !== 'held')) return
         now.hands = now.hands.filter((hand) => hand.id !== id)
         now.hands.push({
-          id, from: { botId: question.botId, channelId: question.channelId }, messageId: question.messageId, question: question.text,
+          id, from: { botId: question.botId, channelId: question.channelId }, messageId: question.messageId,
           path, began, ...(parent ? { parent } : {}), state: 'held', items, createdAt: this.now()
         })
         for (const item of items) {
@@ -388,6 +390,7 @@ export class ChannelHandoffs {
     this.started = false
     this.life = {}
     this.tried.clear()
+    this.questions.clear()
     for (const timer of this.timers.values()) clearTimeout(timer)
     this.timers.clear()
   }
@@ -406,8 +409,21 @@ export class ChannelHandoffs {
     this.pumping.set(groupId, next)
     void next.finally(() => {
       if (this.pumping.get(groupId) === next) this.pumping.delete(groupId)
+      this.forget(groupId)
     })
     return next
+  }
+
+  /** Drops the words of each question that no work is to be written from any more. */
+  private forget(groupId: string): void {
+    let hands: Hand[] = []
+    try {
+      hands = this.of(groupId)?.hands ?? []
+    } catch {
+      // Nothing can be written while it can't be read.
+    }
+    const open = new Set(hands.filter((hand) => hand.items.some((item) => item.state === 'waiting' && item.text === undefined)).map(({ id }) => id))
+    for (const [id, question] of this.questions) if (question.groupId === groupId && !open.has(id)) this.questions.delete(id)
   }
 
   private async pump(groupId: string, life: object): Promise<void> {
@@ -582,7 +598,7 @@ export class ChannelHandoffs {
   }
 
   private async sendWork(kept: KeptHandoffs, hand: Hand, item: Item, still: () => boolean): Promise<void> {
-    const { info, version, needs, permitted } = await this.checked(kept, hand.from, item.to, 'work', still, item.yes, hand.parent === undefined)
+    const { info, version, needs, permitted } = await this.checked(kept, hand.from, item.to, 'work', still, item.yes)
     // Everything is looked at again once it is written.
     if (item.text === undefined) return this.write(kept.groupId, hand, item, info, permitted)
     if (needs) throw needs
@@ -625,10 +641,12 @@ export class ChannelHandoffs {
 
   /** The only place where work gets its words. Its inputs are all here, and none of them comes from the bot's answer. */
   private async write(groupId: string, hand: Hand, { id, to }: Item, info: GroupInfo, still: () => boolean): Promise<void> {
+    const question = this.questions.get(hand.id)?.text
+    if (question === undefined) throw new Refused('Mousse was restarted before it was written')
     const history = await earlierMessages({ groupId, channelId: to.channelId, before: NEWEST }, info, hand.from.botId,
       (input) => this.deps.groups.call('groups.history', input, undefined, false, { still }))
     if (!still()) throw refusal('withdrawn')
-    const said = await this.deps.write(groupId, hand.from.botId, writingOf(info, to.botId, hand.question, history), AbortSignal.timeout(WRITE_MS))
+    const said = await this.deps.write(groupId, hand.from.botId, writingOf(info, to.botId, question, history), AbortSignal.timeout(WRITE_MS))
     if (said === undefined) throw refusal('unavailable')
     if (isNothing(said) || !isGroupMessageText(said)) throw new Refused('there was no work for it in the question')
     this.edit(groupId, (kept) => {
@@ -697,10 +715,10 @@ export class ChannelHandoffs {
   /**
    * Whether words may go from one bot's channel to the other's now. Who may do it is asked first and the Group's own list
    * read last, so a change in between shows in one of them, and one after it in the revision the post names. `result`: the
-   * other way, back to `from`. `word`: only that there is no result, so it takes no more than the place of `from`. `began`:
-   * the question is the owner's own. `needs`: whose yes the reporting lines want first.
+   * other way, back to `from`. `word`: only that there is no result, so it takes no more than the place of `from`. `needs`:
+   * whose yes the reporting lines want first.
    */
-  private async checked(kept: KeptHandoffs, from: HandoffSeat, to: HandoffSeat, what: 'work' | 'result' | 'word', still: () => boolean, yes?: Item['yes'], began = false): Promise<{ info: GroupInfo; version: number; needs?: NeedsYes; permitted: () => boolean }> {
+  private async checked(kept: KeptHandoffs, from: HandoffSeat, to: HandoffSeat, what: 'work' | 'result' | 'word', still: () => boolean, yes?: Item['yes']): Promise<{ info: GroupInfo; version: number; needs?: NeedsYes; permitted: () => boolean }> {
     const { account, groupId, memberId } = kept
     const failedOnly = what === 'word'
     const [source, into] = what === 'work' ? [from, to] : [to, from]
@@ -753,7 +771,7 @@ export class ChannelHandoffs {
       if (!failedOnly) {
         const may = channels.get(source.channelId)!.memberIds
         const all = readersOf({ info, channel: channels.get(into.channelId)! }).every((reader) => may.includes(reader))
-        if (!all && !(what === 'work' && began && route()?.asks)) throw new Refused(what === 'work' ? 'not everyone there may read the question' : 'not everyone here may read its channel')
+        if (!all) throw new Refused(what === 'work' ? 'not everyone in its channel can read the question, so its owner has to give the words for that channel there' : 'not everyone here may read its channel')
       }
       const permitted = () => still() && (failedOnly || (route() !== undefined && reporting!.still()))
       if (!permitted()) throw refusal('withdrawn')
