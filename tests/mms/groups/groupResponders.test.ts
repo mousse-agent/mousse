@@ -265,7 +265,7 @@ let group: FakeGroup
 let account: string | undefined
 /** The ledger of handoffs as the bots ask it. Without anything said, every message is its writer's own. */
 const ledger = (more: Partial<NonNullable<GroupRespondersDeps['handoffs']>> = {}): NonNullable<GroupRespondersDeps['handoffs']> =>
-  ({ note: () => '', take: (_question, reply) => reply, done: () => undefined, originOf: () => ({ kind: 'none' }), ...more })
+  ({ note: async () => '', take: (_question, reply) => reply, done: () => undefined, originOf: () => ({ kind: 'none' }), ...more })
 let vault: ReturnType<typeof osVault>
 let requests: { settings: ResponderSettings; text: string; signal: AbortSignal; images?: readonly ChatImageAttachment[] }[]
 let think: (text: string, signal: AbortSignal) => Promise<string>
@@ -361,7 +361,7 @@ afterEach(() => {
 it.each(['delegated', 'unknown', 'none'] as const)('lets words under the owner’s name start another bot only when they are the owner’s own: %s', async (kind) => {
   const seat = { botId: hex(77), channelId: GENERAL }
   handoffs = {
-    note: () => '', take: (_question, reply) => reply, done: () => undefined,
+    note: async () => '', take: (_question, reply) => reply, done: () => undefined,
     originOf: () => (kind === 'delegated' ? { kind, origin: seat, to: seat, record: {} as never } : { kind })
   }
   const responders = open()
@@ -402,7 +402,7 @@ it('asks a personal bot in private, takes only a plain yes or no, and none once 
 
 it('takes work for another channel out of the answer, and tells what became of each question', async () => {
   const done = vi.fn()
-  handoffs = ledger({ note: () => 'You can give work', take: (_question, reply) => reply.replace('WORK', '(Work for Design.)'), done })
+  handoffs = ledger({ note: async () => 'You can give work', take: (_question, reply) => reply.replace('WORK', '(Work for Design.)'), done })
   const responders = open()
   const { botId } = await responders.save(change())
   think = async () => 'On it. WORK'

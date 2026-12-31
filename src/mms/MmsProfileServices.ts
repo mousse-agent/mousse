@@ -2261,6 +2261,8 @@ export class MmsProfileServices {
       mayCarry: async () => false,
       write: (groupId, botId, prompt, signal) => this.groupResponders.write(groupId, botId, prompt, signal),
       runsHere: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
+      creator: (groupId, botId) => this.groupCreators.check(groupId, botId),
+      bots: (groupId) => this.groupResponders.here().filter((bot) => bot.groupId === groupId),
       tasks: () => this.groupTargets,
       decide: (groupId, botId, question, signal) => this.groupResponders.decide(groupId, botId, question, signal),
       changed: (groupId) => this.events.emit({

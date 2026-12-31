@@ -62,6 +62,6 @@ export class FakeGroup {
     // One that is there already is told, whatever the revision is now.
     if (!kept && expectedRevision !== revision) throw no('stale_revision')
     if (!kept) log.push({ messageId, memberId: ME, text })
-    return { clientMessageId: messageId }
+    return { clientMessageId: messageId, messageId }
   }
 }

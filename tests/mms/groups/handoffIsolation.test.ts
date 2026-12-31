@@ -7,6 +7,7 @@ import { GroupResponders, type GroupRespondersDeps } from '../../../src/mms/grou
 import { ChannelHandoffs } from '../../../src/mms/groups/handoffs/ChannelHandoffs'
 import { HandoffStore } from '../../../src/mms/groups/handoffs/handoffStore'
 import { WRITING } from '../../../src/mms/groups/handoffs/words'
+import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
 import { GroupTargets } from '../../../src/mms/groups/targets/GroupTargets'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
@@ -27,12 +28,16 @@ const names = new Map([[CEO.botId, 'CEO'], [GROWTH.botId, 'Growth'], [DESIGN.bot
 const MARKER = 'PURPLE-FALCON'
 /** In a question of the owner. */
 const PRIVATE = 'ORANGE-OTTER'
+/** In #design too, and never chosen for anybody. */
+const UNTOLD = 'GREY-HERON'
 const no = (code: string) => new DomainRpcError(code, code)
 const settled = async () => { for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve)) }
 
 type Row = { channelId: string; messageId: string; sequence: string; memberId: string; botId?: string; text: string; mentions: string[] }
 class FakeGroup {
   revision = 5
+  /** What the owner of the bots is in it. */
+  role = 'owner'
   members = new Map([[ME, 'Me'], [ANN, 'Ann'], [DAN, 'Dan']])
   readers = new Map([[CEO.channelId, [ME]], [GROWTH.channelId, [ME, ANN]], [DESIGN.channelId, [ME, DAN]]])
   rows: Row[] = []
@@ -72,8 +77,8 @@ class FakeGroup {
     switch (op) {
       case 'groups.list': return { groups: [{ groupId: GROUP, myMemberId: ME }] }
       case 'groups.info': return {
-        groupId: GROUP, revision: String(this.revision), myMemberId: ME,
-        members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: memberId === ME ? 'owner' : 'member' })),
+        groupId: GROUP, revision: String(this.revision), myMemberId: ME, role: this.role,
+        members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: memberId === ME ? this.role : 'member' })),
         bots: ALL.map(({ botId }) => ({ botId, name: names.get(botId), ownerMemberId: ME, online: true }))
       }
       case 'groups.channels.info': return {
@@ -122,7 +127,7 @@ class FakeGroup {
 }
 
 let home: string, group: FakeGroup
-let responders: GroupResponders, handoffs: ChannelHandoffs, reads: ChannelReads, targets: GroupTargets
+let responders: GroupResponders, handoffs: ChannelHandoffs, reads: ChannelReads, targets: GroupTargets, creators: GroupCreators
 const vault = osVault()
 /** Every request to a model: whose, and all it was given. */
 let model: { name: string; given: string; writing: boolean }[]
@@ -147,7 +152,13 @@ async function start() {
     groups: service, root: join(home, 'targets'), profileId: 'p1', owner, codec, home: (groupId, botId) => responders.home(groupId, botId),
     manages: async () => ({ decision: { do: 'go' }, still: () => true })
   })
+  creators = new GroupCreators({
+    profileId: 'p1', root: join(home, 'creators'), codec, owner, groups: service, changed: () => undefined,
+    personal: (_groupId, botId) => names.get(botId)
+  })
   handoffs = new ChannelHandoffs({
+    creator: (groupId, botId) => creators.check(groupId, botId),
+    bots: () => responders.here(),
     on: true, groups: service, root: join(home, 'handoffs'), profileId: 'p1', owner, codec,
     permit: async () => ({ decision: { do: 'go' }, version: 1, still: () => true }),
     mayRead: ({ groupId, botId, channelId }) => reads.mayRead(groupId, botId, channelId),
@@ -324,6 +335,60 @@ it.each<[string, () => unknown]>([
   expect(group.in(GROWTH.channelId)).toEqual(['Last spring we sent mails'])
   expect(JSON.stringify(ledger())).not.toContain('Plan the spring campaign')
   expect(await tasks()).toEqual([])
+})
+
+/** An approved setup made this Group, and the CEO proposed it. */
+const madeByCeo = () => creators.give({ account: 'acc', groupId: GROUP, memberId: ME, ...CEO, mousseBotId: 'CEO', opId: hex(82) }, () => true)
+
+it('lets the bot that made the Group tell #growth what it chose to, and nothing it did not', async () => {
+  group.write(DESIGN.channelId, `Nobody may know of ${UNTOLD}`)
+  await letRead()
+  madeByCeo()
+  // Ann reads #growth alone, there is no route, and nobody is asked.
+  await ask()
+  expect(JSON.stringify(model.filter((one) => one.name === 'CEO'))).toContain(UNTOLD)
+  const [, work] = group.in(GROWTH.channelId)
+  expect(work).toContain(`Use ${MARKER}`)
+  expect(work).not.toMatch(/I know|Have Growth plan/)
+  expect(model.some((one) => one.writing)).toBe(false)
+  expect(await tasks()).toMatchObject([{ title: `Use ${MARKER}`, state: 'done' }])
+  const back = group.in(CEO.channelId).filter((text) => text.includes('Handoff result'))
+  expect(back).toEqual([expect.stringContaining('The campaign is planned')])
+  expect(JSON.stringify([await reached(), back])).not.toContain(UNTOLD)
+})
+
+it.each<[string, () => void]>([
+  ['its owner ended it', () => creators.end({ groupId: GROUP, account: 'acc', botId: CEO.botId })],
+  ['its owner gave the Group to somebody else', () => { group.role = 'admin' }]
+])('sends none of its words once %s between the answer and the send, also after a restart', async (_, end) => {
+  await letRead()
+  madeByCeo()
+  group.before = (op) => { if (op === 'groups.send') throw no('offline') }
+  await ask()
+  expect(JSON.stringify(ledger())).toContain(`Use ${MARKER}`)
+  end()
+  stop()
+  group.before = () => undefined
+  await start()
+  await handoffs.kick(GROUP)
+  await settled()
+  await refused('no longer its owner’s say')
+  expect(await tasks()).toEqual([])
+})
+
+it('ends that say with its owner’s word: the strict rules hold again at once, also after a restart', async () => {
+  await letRead()
+  madeByCeo()
+  creators.end({ groupId: GROUP, account: 'acc', botId: CEO.botId })
+  await route()
+  await ask()
+  await refused('not everyone there may read all that the bot reads')
+  stop()
+  await start()
+  // The setup step that gave it runs again, and brings nothing back.
+  madeByCeo()
+  await ask()
+  await refused('not everyone there may read all that the bot reads')
 })
 
 it('gives work on with no trace of a read that was taken away', async () => {

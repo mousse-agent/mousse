@@ -4,11 +4,12 @@ import { GROUP_SEND_PASSING, isGroupMessageText, type ChannelInfo, type GroupInf
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import { earlierMessages } from '../bots/earlierMessages'
 import { refusal } from '../bots/responderWire'
+import type { CreatorProof } from '../creator/GroupCreators'
 import type { GroupService } from '../GroupService'
 import { withoutMentions } from '../rollups/withoutMentions'
 import { readersOf } from '../tools/ChannelTools'
 import { HandoffStore, type Hand, type Item, type KeptHandoffs, type Origin, type TaskLink } from './handoffStore'
-import { HANDOFFS_AT_ONCE, handoffNote, isNothing, markOf, nameOf, resultMessage, takeLines, workMessage, writingOf } from './words'
+import { creatorNote, HANDOFFS_AT_ONCE, handoffNote, isNothing, markOf, nameOf, resultMessage, takeLines, workMessage, writingOf } from './words'
 
 /**
  * Whether bots give work to other channels at all. Off until the hosted tests of delegated turns, their tools and lost
@@ -60,6 +61,10 @@ export interface ChannelHandoffsDeps {
    */
   decide?: (groupId: string, managerBotId: string, question: string, signal: AbortSignal) => Promise<'yes' | 'no' | undefined>
   tasks?: () => HandoffTasks | undefined
+  /** Whether that bot made the Group for its owner and still has their say there (`GroupCreators.check`). A throw is no yes. */
+  creator?: (groupId: string, botId: string) => Promise<CreatorProof | undefined>
+  /** The owner's bots that this computer runs in that Group. */
+  bots?: (groupId: string) => HandoffSeat[]
   /** The routes or what waits for the owner are not as they were. */
   changed?: (groupId: string) => void
   codec?: () => SecretCodec
@@ -114,6 +119,7 @@ const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringif
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const wordsOf = (text: string) => createHash('sha256').update(text).digest('hex')
 const passes = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'peer_offline' || code === 'outcome_uncertain' || code === 'cannot_check' || code === 'stale_generation' || code === 'stale_revision' || code === 'withdrawn'
+const handOf = ({ groupId, botId, messageId }: Pick<HandoffQuestion, 'groupId' | 'botId' | 'messageId'>) => digest('handoff', groupId, botId, messageId)
 const same = (a: HandoffSeat, b: HandoffSeat) => a.botId === b.botId && a.channelId === b.channelId
 
 /** It may not go on, and asking again changes nothing. Its words are read in the channel that gave the work. */
@@ -139,6 +145,10 @@ type Names = Pick<GroupInfo, 'members' | 'bots'>
  *   their yes to a route is none to the words of a later question. Until then its words are in memory alone, never on disk.
  *   A result goes back only to people who may read the channel it was written in. That is checked again before each post,
  *   also of words that were kept: those that may not go any more are dropped and not written anew.
+ * - The bot that made the Group for its owner (`creator`) has their say over all this: it gives work to any of their bots
+ *   there, without a route or a line, and writes the words, also for people who can't read what it read. Only words that it
+ *   puts there on purpose cross. That holds for a question of the owner alone, is checked again right before the post, and
+ *   passes to no bot it gives work to. A result comes back to it under the same rules as to any other bot.
  * - It never goes in a circle: work has the bots it went through with it, goes to none of them again and through
  *   `MOST_BOTS` at most. A bot that reads its results gives away nothing more for them.
  * - Both messages are posted as the owner's, but are a bot's words. `originOf` says so from what was kept before they were
@@ -158,6 +168,8 @@ export class ChannelHandoffs {
   private readonly tried = new Map<string, number>()
   /** By `Hand.id`, the question that work is still to be written from. */
   private readonly questions = new Map<string, { groupId: string; text: string }>()
+  /** By `Hand.id`, what an answer that is being written may rest on. */
+  private readonly creators = new Map<string, CreatorProof>()
 
   constructor(private readonly deps: ChannelHandoffsDeps) {
     this.store = new HandoffStore(deps.root, deps.profileId, deps.codec ?? createSecretCodec)
@@ -266,36 +278,62 @@ export class ChannelHandoffs {
   }
 
   /** What a bot is told before it answers. Never throws: without it the bot answers and gives nothing away. */
-  note(question: HandoffQuestion, info: Names): string {
+  async note(question: HandoffQuestion, info: Names): Promise<string> {
     try {
-      const kept = this.of(question.groupId)
-      if (!kept) return ''
+      const account = this.owner()
+      if (!account) return ''
       this.arrived(question)
-      return handoffNote(this.targets(kept, question).map(({ botId }) => ({ botId, name: nameOf(info, botId) })))
+      const kept = this.of(question.groupId) ?? this.store.empty(account, question.groupId, question.ownerId)
+      const creator = await this.creatorFor(kept, question)
+      if (creator) this.creators.set(handOf(question), creator)
+      const named = this.targets(kept, question, !!creator).map(({ botId }) => ({ botId, name: nameOf(info, botId) }))
+      return creator ? creatorNote(named) : handoffNote(named)
     } catch (error) {
       console.warn('[groups] a bot answers without its handoffs', { code: codeOf(error) })
       return ''
     }
   }
 
-  /** Keeps whom an answer gives work to until it is posted, and nothing else of it. Gives the answer as people read it. */
+  /** Only what the owner asked themselves, never work or a result, is answered with their say. */
+  private async creatorFor(kept: KeptHandoffs, question: HandoffQuestion): Promise<CreatorProof | undefined> {
+    const begun = this.on() ? this.begun(kept, question) : undefined
+    if (!begun || begun.parent || !this.deps.creator) return undefined
+    try {
+      return await this.deps.creator(question.groupId, question.botId)
+    } catch (error) {
+      console.warn('[groups] whether a bot made its Group can not be told', { code: codeOf(error) })
+      return undefined
+    }
+  }
+
+  /**
+   * Keeps whom an answer gives work to until it is posted, and nothing else of it but the words that the bot that made the
+   * Group put there for them. Gives the answer as people read it.
+   */
   take(question: HandoffQuestion, reply: string, info: Names): string {
     const items: Item[] = []
+    const id = handOf(question)
+    const proof = this.creators.get(id)
+    this.creators.delete(id)
+    const creator = proof?.still() ? proof : undefined
+    const account = this.owner()
     let kept: KeptHandoffs | undefined
     try {
-      kept = this.of(question.groupId)
+      kept = this.of(question.groupId) ?? (creator && account ? this.store.empty(account, question.groupId, question.ownerId) : undefined)
     } catch {
       // Without what is kept nothing is given away, and the answer says so.
     }
-    const targets = kept ? this.targets(kept, question) : []
-    const id = digest('handoff', question.groupId, question.botId, question.messageId)
-    const said = takeLines(reply, (to) => {
+    const routed = kept ? this.targets(kept, question) : []
+    const any = kept && creator ? this.targets(kept, question, true) : []
+    const said = takeLines(reply, (to, words) => {
       const name = nameOf(info, to)
-      const target = targets.find((one) => one.botId === to)
+      const own = isGroupMessageText(words) ? any.find((one) => one.botId === to) : undefined
+      const target = own ?? routed.find((one) => one.botId === to)
+      if (!target && any.some((one) => one.botId === to)) return `(Not given to ${name}: it had no words.)`
       if (!target) return `(Not given to ${name}: it can't take work from here.)`
       if (items.some((item) => item.to.botId === to)) return `(Not given to ${name} twice.)`
       if (items.length >= HANDOFFS_AT_ONCE) return `(Not given to ${name}: ${HANDOFFS_AT_ONCE} at once is the most.)`
-      items.push({ id: digest('item', id, to), to: target, state: 'waiting' })
+      items.push({ id: digest('item', id, to), to: target, ...(own ? { text: words, creator: creator!.version } : {}), state: 'waiting' })
       return `(Work for ${name}.)`
     })
     if (!items.length) return said
@@ -303,7 +341,8 @@ export class ChannelHandoffs {
     items.sort((a, b) => (a.to.botId < b.to.botId ? -1 : 1))
     try {
       const { path, parent, began } = this.begun(kept!, question)!
-      this.questions.set(id, { groupId: question.groupId, text: question.text })
+      if (items.some((item) => item.text === undefined)) this.questions.set(id, { groupId: question.groupId, text: question.text })
+      if (!this.of(question.groupId)) this.store.save(kept!)
       this.edit(question.groupId, (now) => {
         // Asked once more after a cut: what it gave away the first time, if that went out, stands.
         if (now.hands.some((hand) => hand.id === id && hand.state !== 'held')) return
@@ -316,7 +355,7 @@ export class ChannelHandoffs {
           const route = now.routes.find((one) => same(one.from, question) && same(one.to, item.to))
           origin(now, {
             id: item.id, kind: 'work', account: now.account, groupId: now.groupId, from: [{ botId: question.botId, channelId: question.channelId }],
-            to: item.to, path, began, routes: route ? [route.id] : []
+            to: item.to, path, began, routes: route && item.creator === undefined ? [route.id] : [], ...(item.creator === undefined ? {} : { creator: item.creator })
           })
         }
       })
@@ -333,6 +372,7 @@ export class ChannelHandoffs {
    */
   done(question: AnsweredQuestion, posted: readonly string[], whole = posted.length > 0): void {
     const { groupId, messageId, botId } = question
+    this.creators.delete(handOf(question))
     try {
       if (!this.of(groupId)) return
       this.arrived(question)
@@ -401,6 +441,7 @@ export class ChannelHandoffs {
     this.life = {}
     this.tried.clear()
     this.questions.clear()
+    this.creators.clear()
     for (const timer of this.timers.values()) clearTimeout(timer)
     this.timers.clear()
   }
@@ -653,7 +694,7 @@ export class ChannelHandoffs {
   }
 
   private async sendWork(kept: KeptHandoffs, hand: Hand, item: Item, still: () => boolean): Promise<void> {
-    const { info, version, needs, permitted } = await this.checked(kept, hand.from, item.to, 'work', still, item.yes)
+    const { info, version, needs, permitted } = await this.checked(kept, hand.from, item.to, 'work', still, item)
     // Everything is looked at again once it is written.
     if (item.text === undefined) return this.write(kept.groupId, hand, item, info, permitted)
     if (needs) throw needs
@@ -664,7 +705,7 @@ export class ChannelHandoffs {
       one.post ??= workMessage(info, kept.memberId, hand.from.botId, item.to.botId, item.text!, item.id)
       one.postedAt ??= this.now()
       from.words = wordsOf(one.post)
-      from.reporting ??= version
+      if (one.creator === undefined) from.reporting ??= version
       const title = [...withoutMentions(item.text!, info).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()]
       one.title = (title.length > TITLE / 2 ? `${title.slice(0, TITLE / 2 - 1).join('').trimEnd()}…` : title.join('')) || 'Work from another channel'
     })
@@ -713,7 +754,7 @@ export class ChannelHandoffs {
     for (const item of hand.items) {
       if (item.result === undefined) continue
       try {
-        const checked = await this.checked(kept, hand.from, item.to, 'result', still, item.yes)
+        const checked = await this.checked(kept, hand.from, item.to, 'result', still, item)
         if (checked.needs) throw new Refused('the reporting lines do not allow it now')
         permits.push(checked.permitted)
         versions.push(checked.version)
@@ -766,17 +807,21 @@ export class ChannelHandoffs {
    * other way, back to `from`. `word`: only that there is no result, so it takes no more than the place of `from`. `needs`:
    * whose yes the reporting lines want first.
    */
-  private async checked(kept: KeptHandoffs, from: HandoffSeat, to: HandoffSeat, what: 'work' | 'result' | 'word', still: () => boolean, yes?: Item['yes']): Promise<{ info: GroupInfo; version: number; needs?: NeedsYes; permitted: () => boolean }> {
+  private async checked(kept: KeptHandoffs, from: HandoffSeat, to: HandoffSeat, what: 'work' | 'result' | 'word', still: () => boolean, { yes, creator }: Pick<Item, 'yes' | 'creator'> = {}): Promise<{ info: GroupInfo; version: number; needs?: NeedsYes; permitted: () => boolean }> {
     const { account, groupId, memberId } = kept
     const failedOnly = what === 'word'
     const [source, into] = what === 'work' ? [from, to] : [to, from]
     const route = () => this.of(groupId)?.routes.find((one) => same(one.from, from) && same(one.to, to))
     let reporting: HandoffPermit | undefined
     let needs: NeedsYes | undefined
+    let made: CreatorProof | undefined
     const here = this.deps.runsHere(groupId, into)
     if (here === 'later') throw refusal('unavailable')
     if (here !== 'yes') throw new Refused('it is not running on this computer')
-    if (!failedOnly) {
+    if (!failedOnly && creator !== undefined) {
+      made = await this.deps.creator?.(groupId, from.botId)
+      if (!made || made.version !== creator) throw new Refused('it has no longer its owner’s say in this Group')
+    } else if (!failedOnly) {
       if (!route()) throw new Refused('its owner took that away')
       const ask = { groupId, by: from.botId, to: to.botId }
       reporting = await this.deps.permit({ ...ask, power: 'delegate' })
@@ -792,7 +837,9 @@ export class ChannelHandoffs {
     for (const seat of seats) {
       if (!(await this.deps.mayRead({ account, groupId, ...seat }))) throw new Refused('a bot lost its channel')
     }
-    if (!failedOnly && !(await this.deps.mayCarry({ account, groupId, botId: source.botId, channelId: into.channelId })))
+    /** Who made the Group chose these words for these people. A result is nobody's choice, so it goes by the readers. */
+    const chosen = what === 'work' && made !== undefined
+    if (!failedOnly && !chosen && !(await this.deps.mayCarry({ account, groupId, botId: source.botId, channelId: into.channelId })))
       throw new Refused('not everyone there may read all that the bot reads')
     const { groups } = this.deps
     for (let read = 0; read < READS; read++) {
@@ -816,12 +863,12 @@ export class ChannelHandoffs {
         // The bot there could not answer.
         if (channelId === into.channelId && channel.adminsOnly) throw new Refused('only admins can post there')
       }
-      if (!failedOnly) {
+      if (!failedOnly && !chosen) {
         const may = channels.get(source.channelId)!.memberIds
         const all = readersOf({ info, channel: channels.get(into.channelId)! }).every((reader) => may.includes(reader))
         if (!all) throw new Refused(what === 'work' ? 'not everyone in its channel can read the question, so its owner has to give the words for that channel there' : 'not everyone here may read its channel')
       }
-      const permitted = () => still() && (failedOnly || (route() !== undefined && reporting!.still()))
+      const permitted = () => still() && (failedOnly || (made ? made.still() : route() !== undefined && reporting!.still()))
       if (!permitted()) throw refusal('withdrawn')
       return { info, version: reporting?.version ?? 0, ...(needs ? { needs } : {}), permitted }
     }
@@ -885,12 +932,14 @@ export class ChannelHandoffs {
     return { path: [...hand.path, botId], parent: item.id, began: hand.began }
   }
 
-  private targets(kept: KeptHandoffs, question: HandoffQuestion): HandoffSeat[] {
+  /** `any`: all of the owner's bots in other channels, for the bot that made the Group. Else those it has a route to. */
+  private targets(kept: KeptHandoffs, question: HandoffQuestion, any = false): HandoffSeat[] {
     const begun = this.on() ? this.begun(kept, question) : undefined
     if (!begun || begun.path.length >= MOST_BOTS) return []
-    return kept.routes
-      .filter(({ from, to }) => same(from, question) && !begun.path.includes(to.botId) && this.deps.runsHere(kept.groupId, to) !== 'no')
-      .map(({ to }) => ({ ...to }))
+    const seats = any
+      ? (this.deps.bots?.(kept.groupId) ?? []).filter(({ channelId }) => channelId !== question.channelId)
+      : kept.routes.filter(({ from }) => same(from, question)).map(({ to }) => to)
+    return seats.filter((to) => !begun.path.includes(to.botId) && this.deps.runsHere(kept.groupId, to) !== 'no').map(({ botId, channelId }) => ({ botId, channelId }))
   }
 
   /** The bot answered its results, or never will. What it said is the result of the work they were a part of. */
