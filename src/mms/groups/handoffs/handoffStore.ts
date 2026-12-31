@@ -1,18 +1,56 @@
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
-import type { HandoffRoute, HandoffSeat } from '../../../shared/groupHandoffs'
+import type { HandoffSeat, KeptHandoffRoute } from '../../../shared/groupHandoffs'
 import { atomicWriteFileSync, fsyncDirectorySync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 
-/** Work for one bot. `waiting`: to be posted. `sent`: its answer is awaited. `settled`: it has a result or a reason. */
+/**
+ * Where a message that Mousse posts for a bot comes from. Written before the message is sent, and never changed after but
+ * for what is only known later: the reporting lines it went out under and the ID the Group gave it.
+ */
+export type Origin = {
+  /** Of the work, or of the results. */
+  id: string
+  kind: 'work' | 'result'
+  account: string
+  groupId: string
+  /** Whose words these are. Of results: every bot that was given the work. */
+  from: HandoffSeat[]
+  to: HandoffSeat
+  /** The bots the work went through, the one that gave it last. */
+  path: string[]
+  /** The owner's message, or that of a schedule of theirs, which it all began with. */
+  began: { messageId: string }
+  /** The route the owner agreed to. Of results: those they came back on. */
+  routes: string[]
+  /** The version of the reporting lines. */
+  reporting?: number
+  /** The digest of the exact words, once they are written. */
+  words?: string
+  messageId?: string
+}
+
+/**
+ * The task that stands for the work among the shared ones: one for each, made under its ID by the same bot each time.
+ * `want`: what it should say by now. It is dropped here once it says how the work ended.
+ */
+export type TaskLink = { id: string; by: string; to: HandoffSeat; title: string; want: 'working' | 'done' | 'blocked'; note?: string; itemId?: string; said?: 'working'; tries: number }
+
+/**
+ * Work for one bot. `asking`: whoever may allow it is asked. `waiting`: to be posted. `sent`: its answer is awaited.
+ * `settled`: it has a result or a reason.
+ */
 export type Item = {
   id: string
   to: HandoffSeat
   text: string
-  state: 'waiting' | 'sent' | 'settled'
+  state: 'asking' | 'waiting' | 'sent' | 'settled'
+  /** `to`: a manager by its bot ID, or the owner. It counts for this version of the reporting lines alone. */
+  ask?: { to: string; version: number; digest: string; since: number }
+  yes?: { by: string; version: number }
   /** The message exactly as it is posted, kept before it is sent, so a repeat is the same one. */
   post?: string
   postedAt?: number
@@ -34,15 +72,20 @@ export type Hand = {
   messageId: string
   /** The bots the work went through, this one last. */
   path: string[]
+  began: { messageId: string }
   parent?: string
   state: 'held' | 'open' | 'returning' | 'returned'
   items: Item[]
   createdAt: number
   back?: { id: string; post?: string; postedAt?: number; messageId?: string; since?: number }
 }
-export type KeptHandoffs = { v: 1; profile: string; account: string; groupId: string; memberId: string; routes: HandoffRoute[]; hands: Hand[]
-  /** The newest messages that were posted for bots, by ID (`ChannelHandoffs.isHandoff`). */
-  posted: string[] }
+export type KeptHandoffs = { v: 1; profile: string; account: string; groupId: string; memberId: string; hands: Hand[]
+  routes: KeptHandoffRoute[]
+  /** The setup steps that allowed a route. One that runs again brings back nothing its owner took away since. */
+  allowed: string[]
+  /** The newest ones. A message with a mark and no origin here is nobody's. */
+  origins: Origin[]
+  tasks: TaskLink[] }
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const FILE = /^[0-9a-f]{32}\.sealed$/
@@ -83,6 +126,11 @@ export class HandoffStore {
     }
   }
 
+  /** One that can't be opened goes too. */
+  delete(account: string, groupId: string): void {
+    fs.rmSync(join(this.root, this.nameOf(account, groupId)), { force: true, maxRetries: 3, retryDelay: 20 })
+  }
+
   /** This profile left the Group: whichever account's they are. */
   deleteGroup(groupId: string): void {
     for (const name of this.names()) {
@@ -94,7 +142,7 @@ export class HandoffStore {
   }
 
   empty(account: string, groupId: string, memberId: string): KeptHandoffs {
-    return { v: 1, profile: this.profile, account, groupId, memberId, routes: [], hands: [], posted: [] }
+    return { v: 1, profile: this.profile, account, groupId, memberId, routes: [], allowed: [], hands: [], origins: [], tasks: [] }
   }
 
   private nameOf(account: string, groupId: string): string {
@@ -106,7 +154,8 @@ export class HandoffStore {
       const [sum, text] = JSON.parse(this.vault()?.decrypt(fs.readFileSync(path)) ?? '[]') as string[]
       if (typeof text !== 'string' || digest(text) !== sum) return undefined
       const kept = JSON.parse(text) as KeptHandoffs
-      return kept.v === 1 && kept.profile === this.profile && Array.isArray(kept.routes) && Array.isArray(kept.hands) && Array.isArray(kept.posted) ? kept : undefined
+      return kept.v === 1 && kept.profile === this.profile &&
+        [kept.routes, kept.allowed, kept.hands, kept.origins, kept.tasks].every(Array.isArray) ? kept : undefined
     } catch {
       return undefined
     }

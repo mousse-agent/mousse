@@ -1,15 +1,15 @@
 import { isSetupKey, type SetupKey } from '../../../shared/groupSetup'
 import type { GroupSetupSection } from '../setup/section'
-import type { ChannelHandoffs } from './ChannelHandoffs'
+import { HANDOFFS_ON, type ChannelHandoffs } from './ChannelHandoffs'
 
 const MOST_ROUTES = 100
 
-/** `SetupHandoffs` with the channel of each bot, which the plan has elsewhere. */
+/** With the channel of each bot, which the plan has elsewhere. */
 type End = { bot: SetupKey; channel: SetupKey }
 export type CheckedHandoffs = { routes: { from: End; to: End }[] }
 
 /** The part of a Group setup that lets bots give work to bots in other channels. */
-export function createHandoffsSection(deps: { handoffs(): Pick<ChannelHandoffs, 'allow'> }): GroupSetupSection<CheckedHandoffs> {
+export function createHandoffsSection(deps: { handoffs(): Pick<ChannelHandoffs, 'allow'>; on?: boolean }): GroupSetupSection<CheckedHandoffs> {
   return {
     id: 'handoffs',
     title: 'Work between channels',
@@ -33,6 +33,7 @@ export function createHandoffsSection(deps: { handoffs(): Pick<ChannelHandoffs, 
       }
     },
     read(part, plan) {
+      if (!(deps.on ?? HANDOFFS_ON)) throw new Error('Work between channels is not available yet. Leave it out.')
       const given = part as { routes?: unknown } | null
       if (!given || typeof given !== 'object' || Object.keys(given).some((key) => key !== 'routes') || !Array.isArray(given.routes) ||
           !given.routes.length || given.routes.length > MOST_ROUTES) throw new Error(`handoffs needs "routes", a list of 1 to ${MOST_ROUTES}.`)
@@ -64,8 +65,8 @@ export function createHandoffsSection(deps: { handoffs(): Pick<ChannelHandoffs, 
       text: `Let ${names.bot(from.bot)} give work to ${names.bot(to.bot)}`,
       async run(at) {
         const seat = ({ bot, channel }: End) => ({ botId: at.botId(bot), channelId: at.channelId(channel) })
-        const { account, groupId, memberId, signal } = at
-        await deps.handoffs().allow({ account, groupId, memberId }, { from: seat(from), to: seat(to) }, () => !signal.aborted && at.still())
+        const { account, groupId, memberId, opId, signal } = at
+        await deps.handoffs().allow({ account, groupId, memberId, opId }, { from: seat(from), to: seat(to) }, () => !signal.aborted && at.still())
       }
     }))
   }
