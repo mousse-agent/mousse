@@ -1085,26 +1085,14 @@ describe('what it keeps on its own computer, done from here', () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   })
 
-  const failedTurn = (text: string) => [
-    message(1, { id: 'o1', author: 'owner', text, activationId: 'a1', attachments: [{ name: 'log.txt', path: 'attachments/2026-11-08/log.txt' }, { name: 'passwd', path: '/etc/passwd' }] }),
-    message(2, { id: 'e1', kind: 'error', text: 'I hit an error, so I stopped.', error: { text: 'I hit an error, so I stopped.' }, activationId: 'a1' })
-  ]
-
-  it('retries a failed turn with its files, each read here from its place there, and never a full path it names', async () => {
-    await open(remote(), failedTurn('Read the log.'))
-    await act(async () => useBotsStore.getState().retry('n_laptop:b_inbox', 'e1'))
-    expect(fake.calls).toContainEqual(['remoteFile', 'n_laptop:b_inbox', 'attachments/2026-11-08/log.txt'])
-    const sent = fake.calls.find(([name]) => name === 'send')!
-    expect(sent[2]).toBe('Read the log.')
-    expect(sent[4]).toEqual([{ name: 'log.txt', path: '/home/me/.mousse/bots/remote-files/log.txt' }])
-  })
-
-  it('retries a failed turn of files alone', async () => {
-    await open(remote(), failedTurn(''))
-    await act(async () => useBotsStore.getState().retry('n_laptop:b_inbox', 'e1'))
-    const sent = fake.calls.find(([name]) => name === 'send')!
-    expect(sent[2]).toBe('')
-    expect(sent[4]).toEqual([{ name: 'log.txt', path: '/home/me/.mousse/bots/remote-files/log.txt' }])
+  it('has its computer answer again on Retry: nothing is sent from here a second time', async () => {
+    await open({ ...remote(), retry: { messageId: 'e1' } }, [
+      message(1, { id: 'o1', author: 'owner', text: 'Read the log.', activationId: 'a1' }),
+      message(2, { id: 'e1', kind: 'error', text: 'I hit an error, so I stopped.', error: { text: 'I hit an error, so I stopped.' }, activationId: 'a1' })
+    ])
+    await click(button('Retry'))
+    expect(fake.calls).toContainEqual(['retry', 'n_laptop:b_inbox'])
+    expect(fake.calls.some(([name]) => name === 'send')).toBe(false)
   })
 
   it('shows its pictures from their copies here, read as they come, and nothing from a full path of that computer', async () => {

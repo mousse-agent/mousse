@@ -1,4 +1,4 @@
-import { transformWithEsbuild } from 'vite'
+import { transform } from 'esbuild'
 
 /**
  * Compacts emitted JavaScript chunks of the Electron main/daemon build to cut V8's retained script
@@ -17,7 +17,8 @@ export const COMPACT_MAIN_LINE_LIMIT = 160
 export async function compactMainChunk(code, options = {}) {
   const format = options.format === 'es' ? 'esm' : options.format === 'cjs' ? 'cjs' : undefined
   const sourcemap = Boolean(options.sourcemap)
-  const result = await transformWithEsbuild(code, options.fileName ?? 'chunk.js', {
+  const result = await transform(code, {
+    sourcefile: options.fileName ?? 'chunk.js',
     loader: 'js',
     ...(format ? { format } : {}),
     target: 'esnext',
@@ -31,7 +32,7 @@ export async function compactMainChunk(code, options = {}) {
   })
   return {
     code: result.code,
-    map: sourcemap ? result.map : null
+    map: sourcemap ? JSON.parse(result.map) : null
   }
 }
 
@@ -41,6 +42,8 @@ export function compactMainPlugin() {
     name: 'compact-main',
     apply: 'build',
     enforce: 'post',
+    // By default the bundler removes dead code after every plugin, which prints the code again, expanded.
+    outputOptions: (options) => ({ ...options, minify: false }),
     // Vite's built-in target transform runs after user plugins and expands whitespace again.
     // Rollup's hook order places this after that transform, before ASCII escaping in generateBundle.
     renderChunk: {

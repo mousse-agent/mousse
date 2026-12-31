@@ -32,7 +32,8 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
 import { replyPictureFiles } from '../../src/mms/webPictures/replyWebImage'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
+import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
 const cleanups: Array<() => void> = []
 
@@ -204,6 +205,58 @@ describe('personal bot transfer engine', () => {
     await transferDirect(src.fixture, dst.fixture, botId, 'trf_waitingquestion')
     expect(dst.fixture.bots.service.openMessages(botId)).toMatchObject([{ waiting: true, question: { words: 'Ship it?' } }])
     expect(chatOf(dst.fixture, botId).map((message) => message.text)).toEqual(['Hello.'])
+  })
+
+  it('offers Retry there for a message a usage limit held here, and none for one the owner wrote past', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Limited', reply: 'Hello.' })
+    const ask = async (text: string, outcome: Record<string, unknown>) => {
+      src.fixture.clock.now += 1_000
+      const { message } = await src.fixture.bots.service.chatSend({ botId, text, clientRequestId: text })
+      await flush()
+      for (let n = 1; src.fixture.store.activation(message.activationId!)!.status === 'running'; n += 1) await runDispatch(src.fixture, message.activationId!, n, { status: 'failed', outcome })
+    }
+    await ask('An old one', { error: 'boom' })
+    const limit = { error: 'provider_usage_limit', usageLimitUntil: new Date(src.fixture.clock.now + 60 * 60_000).toISOString() }
+    await ask('What is on today?', limit)
+    // Tried again meanwhile, and at the limit again.
+    src.fixture.limited.clear()
+    await src.fixture.bots.service.resume(botId)
+    await flush()
+    const again = src.fixture.store.laneActivations(botId, 'chat', ['running'])[0]!.id
+    for (let n = 1; src.fixture.store.activation(again)!.status === 'running'; n += 1) await runDispatch(src.fixture, again, n, { status: 'failed', outcome: limit })
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_unansweredhere')
+    const there = dst.fixture
+    expect(there.bots.chat.summary(there.bots.published(botId)).retry).toEqual({})
+    await there.bots.service.chatRetry(botId)
+    await flush()
+    const [turn] = there.store.laneActivations(botId, 'chat', ['running'])
+    expect(turn?.trigger).toMatchObject({ input: 'What is on today?' })
+    expect(there.bots.chat.summary(there.bots.published(botId)).retry).toBeUndefined()
+  })
+
+  it('offers Retry there for a message whose answer the move stopped, also one Retry had asked for again', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Moved', reply: 'Hello.' })
+    src.fixture.clock.now += 1_000
+    const { message } = await src.fixture.bots.service.chatSend({ botId, text: 'Plan the trip', clientRequestId: 'plan' })
+    await flush()
+    await runDispatch(src.fixture, message.activationId!, 1, { status: 'failed', outcome: { error: 'boom' } })
+    await src.fixture.bots.service.chatRetry(botId)
+    await flush()
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_retriedmoved1')
+    const there = dst.fixture
+    const line = chatOf(there, botId).at(-1)!
+    expect(line.error?.text).toBe('I stopped to move to another computer before I could answer.')
+    expect(there.bots.chat.summary(there.bots.published(botId)).retry).toEqual({ messageId: line.id })
+    await there.bots.service.chatRetry(botId)
+    await flush()
+    const [again] = there.store.laneActivations(botId, 'chat', ['running'])
+    expect(again?.trigger).toMatchObject({ input: 'Plan the trip' })
+    await runDispatch(there, again!.id, 1, { text: '' })
+    expect(chatOf(there, botId).at(-1)?.text).toBe(NO_ANSWER_REPLY)
   })
 
   it('shows the pictures of its messages there once their files are gone', async () => {

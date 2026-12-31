@@ -90,6 +90,8 @@ export interface PersonalBotsClient {
   send(botId: string, text: string, clientRequestId: string, attachments?: BotChatAttachment[], replyTo?: string, options?: { spoken?: true; quotes?: SentQuoteSource[] }): Promise<BotChatMessage>
   /** Stops the turn the chat shows (`activationId`), or the owner's reply without it. */
   stop(botId: string, activationId?: string): Promise<void>
+  /** The owner's last messages, which got no answer, are answered again (`BotSummary.retry`). */
+  retry(botId: string): Promise<void>
   /** Stops one piece of work; the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
   /** Resumes bot work waiting on an explicit browser human-handoff ask, once. */
@@ -255,6 +257,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     send: async (botId, text, clientRequestId, attachments, replyTo, options) =>
       (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(options?.spoken ? { spoken: true } : {}), ...(options?.quotes?.length ? { quotes: options.quotes } : {}) })).message,
     stop: async (botId, activationId) => { await call('bots.chat.stop', { botId, ...(activationId ? { activationId } : {}) }) },
+    retry: async (botId) => { await call('bots.chat.retry', { botId }) },
     stopWork: async (botId, workId) => { await call('bots.work.stop', { botId, workId }) },
     resumeBrowserAsk: async (botId, workId, askId) => { await call('bots.browser.resumeAsk', { botId, workId, askId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },

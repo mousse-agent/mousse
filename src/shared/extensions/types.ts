@@ -91,6 +91,11 @@ interface ExtensionMcpServerBase {
   id: string
   name?: string
   description?: string
+  /**
+   * True for capability-only servers (for example `searchProviders`) that answer Mousse's private RPCs and expose no
+   * agent tools: Mousse hides them from agent `tools/list` and does not start them during ordinary tool listing.
+   */
+  private?: boolean
 }
 
 /** A bundled MCP server Mousse launches as a local child process (needs `mcp:local-process`). */
@@ -203,15 +208,31 @@ export interface ExtensionSettingContribution {
   accounts?: ExtensionAccountsSpec
 }
 
+/** One search provider backing Mousse's `web_search` tool via private RPC (`mousse/search/v1`). */
+export interface ExtensionSearchProviderContribution {
+  id: string
+  /** Display name shown in Settings (defaults to the extension's name). */
+  name?: string
+  /** Id of an MCP server declared in `contributes.mcpServers` that handles `mousse/search/v1`. */
+  server: string
+  /** Contract version (`1`). */
+  protocolVersion: 1
+  /** Local/self-hosted provider (starts with external fallback off). Default: false. */
+  local?: boolean
+  /** Disclosed destinations for privacy notices (required for local-process providers that contact remote APIs). */
+  destinations?: string[]
+}
+
 /** The contribution points v1 understands. Other keys are kept by name in `ignoredContributions`. */
 export interface ExtensionContributes {
   skills?: ExtensionSkillContribution[]
   mcpServers?: ExtensionMcpServerContribution[]
   sidePanels?: ExtensionSidePanelContribution[]
   settings?: ExtensionSettingContribution[]
+  searchProviders?: ExtensionSearchProviderContribution[]
 }
 
-export const EXTENSION_KNOWN_CONTRIBUTIONS: readonly (keyof ExtensionContributes)[] = ['skills', 'mcpServers', 'sidePanels', 'settings']
+export const EXTENSION_KNOWN_CONTRIBUTIONS: readonly (keyof ExtensionContributes)[] = ['skills', 'mcpServers', 'sidePanels', 'settings', 'searchProviders']
 
 /** A preview screenshot bundled inside an extension package. */
 export interface ExtensionManifestScreenshot {

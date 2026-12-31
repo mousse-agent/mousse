@@ -1507,7 +1507,13 @@ export class ToolRegistry {
       // so it stops at its deadline or when the owner writes.
       const quick = BOT_CHAT_QUICK_TOOLS.has(name) ? turn.bot?.quickCalls : undefined
       outcome = quick
-        ? await quick.run({ tool: name, readOnly: true, signal: ctx.signal, call: (signal) => this.runHandler(tool, args, { ...ctx, signal }, turn.toolAccess) })
+        ? await quick.run({
+            tool: name,
+            readOnly: true,
+            signal: ctx.signal,
+            call: (signal, deadlineAt) =>
+              this.runHandler(tool, args, { ...ctx, signal, ...(deadlineAt !== undefined ? { deadlineAt } : {}) }, turn.toolAccess)
+          })
         : await this.runHandler(tool, args, ctx, turn.toolAccess)
       if (outcome.timedOut) trace.timedOut = true
     } catch (error) {
