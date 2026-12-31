@@ -17,6 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - A bot that looks at a thread's reply while helpers there still work now also hears when all of it is done.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
+- Adding a computer over SSH no longer waits up to half a minute at the end when part of it had to be tried again.
 - In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
 - When Groups could not be refreshed, the refresh button turns into a warning that you press to try again, instead of a message and a box under your Groups. It spins while it refreshes, and Mousse also keeps trying by itself until your Groups are back.
 - Pictures you send in a thread now stand above your message instead of in a box inside it. Several are one row you scroll sideways, with arrows, and videos and files look the same way.
