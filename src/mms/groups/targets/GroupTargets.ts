@@ -175,6 +175,7 @@ export class GroupTargets implements GroupTargetsPort {
         !views.every((view) => ID.test(view.botId) && ID.test(view.channelId) && ID.test(view.home))) throw refusal('invalid_params')
     const request = digest(memberId, items.map((item) => [item.key, item.kind, item.botId, item.channelId, item.title, item.under ?? null, item.due ?? null, item.measure ? [item.measure.goal, item.measure.now, item.measure.unit] : null]),
       views.map(({ botId, home, channelId }) => [botId, home, channelId]))
+    const none: KeptTargets = { v: 1, profile: this.deps.profileId, account, groupId, memberId, version: 0, items: [], views: [], setups: [] }
     const before = () => {
       if (this.mine() !== account) throw refusal('unavailable')
       const kept = this.store.load(account, groupId)
@@ -182,7 +183,7 @@ export class GroupTargets implements GroupTargetsPort {
       const mine = kept?.memberId === memberId ? kept : undefined
       const done = mine?.setups.find((one) => one.opId === opId)
       if (done && done.request !== request) throw refusal('id_conflict')
-      return { done: !!done, kept: mine ?? { v: 1 as const, profile: this.deps.profileId, account, groupId, memberId, version: 0, items: [], views: [], setups: [] } }
+      return { done: !!done, kept: mine ?? none }
     }
     if (before().done) return
     const { bots, channels } = await this.working(groupId, memberId, seats, views.map(({ channelId }) => channelId))
