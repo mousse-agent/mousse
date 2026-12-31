@@ -12,10 +12,12 @@
  * turn runs (read at its next step, handed back, or never offered), a fast notice, a batch past the character cap.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { NOTICES_CAME_STEER } from '../../src/mms/bots/activation/BotEngine'
 import type { JobThreadView } from '../../src/mms/bots/jobs'
+import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { notice } from '../../src/shared/mousseContext'
-import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -184,5 +186,181 @@ describe("a thread the owner's turn started ends while that turn still runs", ()
     await flush()
     expect(row(turn.id).status).toBe('running')
     expect(row(noticeOf(jobId).id).status).toBe('running')
+  })
+})
+
+describe('a thread that replies while its subagents still work', () => {
+  const replies = async (runId: string, result: string, status: JobThreadView['status'] = 'subagents') => {
+    threads.set('t1', { status, title: 'Page A', result, runId })
+    f.bots.threadRunEnded('t1')
+    await flush()
+  }
+  const noticesOf = (jobId: string) => f.store.listActivations(botId).filter((activation) => activation.idempotencyKey.startsWith(`job:${jobId}:`)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const read = async (id: string, status: 'completed' | 'failed' = 'completed') => {
+    const { payload } = await start(f, id)
+    await finish(f, payload, status, { text: '[SILENT]' })
+    f.clock.now += 1_000
+  }
+
+  it('gives the bot each reply once and the end last, also after a restart', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Which color do you want?')
+    await read(noticesOf(jobId!)[0]!.id)
+    // Its subagents change state many times meanwhile, and Mousse restarts: the same reply is not told again.
+    await replies('r1', 'Which color do you want?')
+    await f.restart()
+    f.host.jobThread = (threadId) => threads.get(threadId)
+    await f.bots.reconcileOnStartup()
+    await replies('r1', 'Which color do you want?')
+    expect(noticesOf(jobId!)).toHaveLength(1)
+    const first = noticesOf(jobId!)[0]!
+    const text = (first.trigger as { input: string }).input
+    expect(text).toContain('Which color do you want?')
+    expect(text).toContain('it is not finished')
+    expect(f.store.job(jobId!)).toMatchObject({ state: 'running', line: 'Which color do you want?' })
+
+    await replies('r2', 'Page A is fixed.', 'done')
+    expect(noticesOf(jobId!)).toHaveLength(2)
+    expect((noticesOf(jobId!)[1]!.trigger as { input: string }).input).toContain('Page A is fixed.')
+    expect(f.store.job(jobId!)!.state).toBe('done')
+  })
+
+  it.each([
+    ['read', 'completed', false],
+    ['lost with two failed turns', 'failed', true]
+  ] as const)('ends on a reply the bot was given and %s: the end repeats it only when it was lost', async (_name, outcome, repeats) => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Page A is fixed.')
+    await read(noticesOf(jobId!)[0]!.id, outcome)
+    // A failed turn has its notice once more; failing again, that ends there.
+    if (repeats) await read(running()[0]!.id, outcome)
+    expect(running()).toEqual([])
+    await replies('r1', 'Page A is fixed.', 'done')
+    const end = noticesOf(jobId!).at(-1)!
+    expect(end.idempotencyKey).not.toContain(':again')
+    expect((end.trigger as { input: string }).input.includes('Page A is fixed.')).toBe(repeats)
+  })
+
+  it('a reply whose turn failed reaches the bot again beside the newer one, as the turn it was; a stopped one does not', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Which color?')
+    const first = noticesOf(jobId!)[0]!
+    const { payload } = await start(f, first.id)
+    await replies('r2', 'I chose blue.')
+    await finish(f, payload, 'failed')
+    const again = noticesOf(jobId!).find((entry) => entry.idempotencyKey.endsWith(':again1'))!
+    expect(again).toMatchObject({ provenance: first.provenance, readOutside: first.readOutside, grantDigest: first.grantDigest })
+    // Every mark of the first goes with it: what it was issued for, whose it is, and any limit it was under.
+    expect({ ...again.trigger, input: '' }).toEqual({ ...first.trigger, input: '' })
+    const text = prompt(running()[0]!.id)
+    expect(text).toContain('Which color?')
+    expect(text).toContain('Your turn that was given this failed.')
+    expect(text).toContain('I chose blue.')
+
+    const before = noticesOf(jobId!).length
+    f.store.moveActivation(running()[0]!.id, ['running'], 'cancelled', { endReason: 'stopped' })
+    expect(noticesOf(jobId!)).toHaveLength(before)
+  })
+
+  it.each(['the same permissions', 'permissions taken back meanwhile'] as const)('a usage limit costs no try: the reply waits for its end, with %s', async (permissions) => {
+    // Wider than the starter permissions, which need no approval.
+    const entry = f.bots.get(botId)
+    const saved = f.bots.save({ ...entry.draft, permissions: { ...entry.published!.permissions, appTools: [...entry.published!.permissions.appTools, BOT_THREADS_PERMISSION] } }, entry.draftHash)
+    f.bots.approve(botId, botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions))
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Which color?')
+    const limit = async () => {
+      const until = new Date(f.clock.now + 3_600_000).toISOString()
+      const { payload } = await start(f, running()[0]!.id)
+      await finish(f, payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: until } })
+      expect(running()).toEqual([])
+      expect(queued()).toHaveLength(1)
+      f.clock.now += 3_600_001
+      f.limited.clear()
+    }
+    // Two limits in a row take nothing from it.
+    await limit()
+    await f.bots.maintain()
+    await limit()
+    if (permissions === 'permissions taken back meanwhile') f.bots.revoke(botId)
+    await f.bots.maintain()
+    await flush()
+    const reads = running().filter((turn) => prompt(turn.id).includes('Which color?'))
+    expect(reads).toHaveLength(permissions === 'the same permissions' ? 1 : 0)
+    if (!reads.length) return
+    // A real failure then ends it: it had its second try.
+    await read(reads[0]!.id, 'failed')
+    expect(running()).toEqual([])
+    expect(noticesOf(jobId!).every((notice) => row(notice.id).status === 'failed')).toBe(true)
+  })
+
+  it('an end that comes while the bot reads that reply does not hand it over twice', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Page A is fixed.')
+    const { payload, prepared } = await start(f, noticesOf(jobId!)[0]!.id)
+    expect(prepared.prompt).toContain('Page A is fixed.')
+    await replies('r1', 'Page A is fixed.', 'done')
+    expect(prepared.steer!.peek()).toContain('nothing it started still works')
+    expect(prepared.steer!.peek()).not.toContain('Page A is fixed.')
+    await finish(f, payload, 'completed', { text: '[SILENT]' })
+  })
+
+  it('an end that came while the bot read that reply still brings it when that turn fails', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Page A is fixed.')
+    const { payload } = await start(f, noticesOf(jobId!)[0]!.id)
+    await replies('r1', 'Page A is fixed.', 'done')
+    await finish(f, payload, 'failed')
+    const text = prompt(running()[0]!.id)
+    expect(text.split('Page A is fixed.')).toHaveLength(2)
+    expect(text).toContain('nothing it started still works')
+  })
+
+  it('a reply is told while a subagent waits for a person, beside what waits and once', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Half of page A is fixed.', 'needs_input')
+    await replies('r1', 'Half of page A is fixed.', 'needs_input')
+    const inputs = noticesOf(jobId!).map((entry) => (entry.trigger as { input: string }).input)
+    expect(inputs.map((input) => [input.includes('waits for a person'), input.includes('Half of page A is fixed.')]).sort()).toEqual([[false, true], [true, false]])
+    expect(f.store.job(jobId!)!.state).toBe('needs_input')
+  })
+
+  it('a bot whose permissions were taken back is told nothing, and the newest reply once they are back; a deleted one never', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    // Wider than the starter permissions, which need no approval.
+    const entry = f.bots.get(botId)
+    const saved = f.bots.save({ ...entry.draft, permissions: { ...entry.published!.permissions, appTools: [...entry.published!.permissions.appTools, BOT_THREADS_PERMISSION] } }, entry.draftHash)
+    const digest = botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions)
+    f.bots.approve(botId, digest)
+    f.bots.revoke(botId)
+    await replies('r1', 'First.')
+    expect(noticesOf(jobId!)).toEqual([])
+    f.bots.approve(botId, digest)
+    await replies('r1', 'First.')
+    expect(noticesOf(jobId!)).toHaveLength(1)
+    await f.bots.service.delete(botId, 'local')
+    await replies('r2', 'Second.')
+    expect(noticesOf(jobId!)).toHaveLength(1)
+  })
+
+  it('a subagent that works again after the job ended does not tell the old reply anew', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Page A is fixed.', 'done')
+    threads.set('t1', { status: 'subagents', title: 'Page A', result: 'Page A is fixed.', runId: 'r1' })
+    const chat = f.store.activation(row(noticesOf(jobId!)[0]!.id).id)!.threadId!
+    f.bots.launchedThreadChanged(chat, 't1')
+    await flush()
+    expect(f.store.listActivations(botId).filter((activation) => activation.idempotencyKey.startsWith('job:'))).toHaveLength(1)
+  })
+
+  it('a bot at a usage limit is given the newest reply once it can work again, with no line in the chat', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    f.store.db.transaction(() => f.store.setPaused(botId, 'usage_limit', new Date(f.clock.now + 60_000).toISOString()))
+    await replies('r1', 'First.')
+    expect(noticesOf(jobId!)).toEqual([])
+    expect(chatOf(f, botId).filter((message) => message.kind === 'run_report')).toEqual([])
+    f.store.db.transaction(() => f.store.setPaused(botId, null))
+    await replies('r2', 'Second.')
+    expect(noticesOf(jobId!).map((notice) => (notice.trigger as { input: string }).input.includes('Second.'))).toEqual([true])
   })
 })
