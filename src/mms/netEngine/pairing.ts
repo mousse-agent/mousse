@@ -138,8 +138,10 @@ export interface JoinOptions {
   access?: GivenAccess
 }
 
-/** How often one join is asked for while another connection to that computer takes its place (`askJoin`). */
+/** How often one join is asked for while an older pairing with that computer is in its way (`askJoin`). */
 const JOIN_TRIES = 4
+/** The helper's join errors that come from an older pairing with that computer, not from this join. */
+const OLDER_IN_THE_WAY = new Set(['path_replaced', 'grant_revoked'])
 /** The helper's join errors after which a Send link cannot finish: its pending link goes (§3.6, §5.3). */
 const LINK_ENDED = new Set([
   'attempts_exhausted',
@@ -957,9 +959,11 @@ export class EnginePairing {
   }
 
   /**
-   * `join` at the helper, asked again when that computer's older pairing got in its way (`path_replaced`): the helper
+   * `join` at the helper, asked again when that computer's older pairing got in its way. `path_replaced`: the helper
    * keeps one connection for each device, and its own try to reach that device again takes the join's place. Refused
-   * there, that try is not repeated. An answer lost with the connection may be a pairing made: `already` is that one.
+   * there, that try is not repeated. `grant_revoked`: removed here a moment ago, that computer had not ended the older
+   * pairing when the join came, let it in on that one, and ended it then. An answer lost with the connection may be a
+   * pairing made: `already` is that one.
    */
   private async askJoin(fields: Record<string, unknown>, wanted: () => boolean): Promise<Record<string, unknown>> {
     for (let tries = 1; ; tries += 1) {
@@ -967,7 +971,7 @@ export class EnginePairing {
         const answer = await this.helper().request('join', fields, engineLimits().joinDeadlineMs)
         return tries > 1 ? { ...answer, already: false } : answer
       } catch (error) {
-        if (helperCode(error) !== 'path_replaced' || tries >= JOIN_TRIES || this.stopped || this.crashed || !wanted()) throw error
+        if (!OLDER_IN_THE_WAY.has(helperCode(error) ?? '') || tries >= JOIN_TRIES || this.stopped || this.crashed || !wanted()) throw error
       }
     }
   }
