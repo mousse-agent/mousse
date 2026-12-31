@@ -459,3 +459,63 @@ describe('two saved asks on one thread, over the whole daemon', () => {
     await vi.waitFor(() => expect(turns.some((prompt) => prompt.includes('My own words.'))).toBe(true), { timeout: 30_000 })
   })
 })
+
+/**
+ * Every reply of a thread reaches its bot, and through it the owner, once: as it comes though a subagent of the thread
+ * still works, at the end, and after a follow-up. The stand-in bot passes on each answer it is given, so what the chat
+ * shows is what the bot was told.
+ */
+it('the owner hears each reply of a thread the bot started once: beside its working subagent, at the end and after a follow-up', async () => {
+  let threadId: string | undefined
+  let projectId = ''
+  let release = () => {}
+  const reviewed = new Promise<void>((resolve) => { release = resolve })
+  cleanup.push(() => release())
+  const w = await world(async (input, mcp) => {
+    const { prompt } = input
+    if (prompt.includes('REVIEW-BRIEF')) {
+      if (input.threadId !== threadId) {
+        await reviewed
+        return 'Review: looks good.'
+      }
+    }
+    if (input.threadId === threadId) {
+      if (prompt.includes('Check it once more')) return 'Reply three: checked again.'
+      if (prompt.includes('Review: looks good.')) return 'Reply two: page A is fixed.'
+      const sub = await callTool(mcp, 'thread_create', { kind: 'subagent', title: 'Reviewer', message: 'REVIEW-BRIEF', workspace: 'shared' })
+      expect(sub.isError, sub.text).toBeFalsy()
+      return 'Reply one: which color?'
+    }
+    const answer = [...prompt.matchAll(/<quoted from="its answer">\s*([^\n]+)/g)].map((match) => match[1]!)
+    if (answer.length) return `Heard: ${answer.join(' + ')}`
+    if (prompt.includes('Fix page A')) {
+      const made = await callTool(mcp, 'thread_create', { kind: 'thread', title: 'Page A', message: 'Fix page A', projectId })
+      threadId = (JSON.parse(made.text!) as { threadId: string }).threadId
+      return 'Started.'
+    }
+    if (prompt.includes('Once more please')) {
+      await callTool(mcp, 'thread_send', { threadId, content: 'Check it once more.' })
+      return 'Asked.'
+    }
+    return '[SILENT]'
+  })
+  const daemon = await w.boot(1)
+  const bots = daemon.mms.personalBots!
+  bots.publish(BOT, bots.save(definition).draftHash)
+  bots.approve(BOT, botManifestDigest(definition.permissions))
+  projectId = daemon.mms.projects.openProject(w.folder).id
+  const heard = () => bots.service.chatList(BOT, { limit: 100 }).messages.map((message) => message.text).filter((text) => text.startsWith('Heard:'))
+  const say = (text: string) => bots.service.chatSend({ botId: BOT, text, clientRequestId: randomUUID() })
+
+  await say('Fix page A')
+  await vi.waitFor(() => expect(heard()).toEqual(['Heard: Reply one: which color?']), { timeout: 30_000 })
+  release()
+  await vi.waitFor(() => expect(heard()).toHaveLength(2), { timeout: 30_000 })
+  await say('Once more please')
+  await vi.waitFor(() => expect(heard()).toHaveLength(3), { timeout: 30_000 })
+  // Late looks at the thread, as each upkeep pass takes, tell nothing again.
+  await bots.maintain()
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(heard()).toEqual(['Heard: Reply one: which color?', 'Heard: Reply two: page A is fixed.', 'Heard: Reply three: checked again.'])
+  expect(daemon.store.openJobsOn(threadId!)).toEqual([])
+})
