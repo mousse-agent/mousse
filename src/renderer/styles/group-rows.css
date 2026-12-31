@@ -43,10 +43,11 @@
 .group-row-side > .bot-bubble-sending {
   margin: 0;
   font-size: 10.5px;
-  line-height: 24px;
+  /* One line of the words beside it, so it makes no row taller. */
+  line-height: calc(var(--bot-text) * 1.5);
 }
 .group-row-side > .bot-bubble-sending {
-  height: 24px;
+  height: calc(var(--bot-text) * 1.5);
 }
 .group-row:not(:hover, :focus-within) > .group-row-side > .bot-bubble-time:not(:has(.bot-bubble-sending)) {
   opacity: 0;
