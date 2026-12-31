@@ -325,6 +325,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
     const scratch = request.purpose === 'turn' ? undefined : mkdtempSync(join(tmpdir(), 'mousse-acp-'))
     const child = spawnHarness({ ...context.env, env: launchEnv(launch.env) }, `acp-${request.purpose}`, resolved.command, [...resolved.args, ...launch.args], {
       stdio: ['pipe', 'pipe', 'pipe'],
+      ...(request.purpose === 'turn' && !request.bot ? { gitThread: request.threadId ?? null } : {}),
       ...(scratch ? { cwd: scratch } : {})
     }) as ChildProcessWithoutNullStreams
     const connection = connectAcpProcess(child, request.handlers, {

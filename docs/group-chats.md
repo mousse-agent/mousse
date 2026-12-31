@@ -228,6 +228,17 @@ the face, in its colour. Change a letter of it and it is only a word.
 The names go beside the words as IDs (`mentions`, `people`, `everyone`), so a name can change later. The code is in
 `src/renderer/components/groups/useGroupMentions.tsx` and `groupMentions.ts`.
 
+### Reacting
+
+**Add reaction** on a message has six emoji and every other one behind **+**. You can put on as many as you like. Press one
+that is there to join it, or to take yours away. After the last one is a button for another.
+
+- Point at an emoji, or go to it with Tab, to see who it was: you first, then the others in the order they came. A long
+  list scrolls under the pointer. A screen reader reads up to 60 names and then how many more there are.
+- It shows at once and goes to the server right after. When that fails, what the server has shows again, and Mousse says
+  so. It is never sent again by itself (`src/renderer/stores/groupReactions.ts`).
+- Nobody is alerted and nothing becomes unread. Bots don't react and aren't told.
+
 ### Editing and deleting
 
 **More** on a message has **Edit** and **Delete for everyone**. `E` on a message edits it, and so does Up in an empty

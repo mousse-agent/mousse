@@ -33,7 +33,7 @@ export const FULL_RUN_TRIGGERS = [
 ]
 
 /** Changed paths that need no test at all. */
-const INERT = ['docs/**', '**/*.md', '.github/**', 'LICENSE*', '.gitignore', '.gitattributes', '.editorconfig', '.prettier*', 'eslint.config.*']
+const INERT = ['docs/**', '**/*.md', '.github/**', 'LICENSE*', '.gitignore', '.gitattributes', '.editorconfig', '.prettier*', '.oxlintrc.json']
 
 const toPosix = (path) => path.split(sep).join('/')
 const match = (patterns) => picomatch(patterns, { dot: true })

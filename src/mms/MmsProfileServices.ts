@@ -258,6 +258,8 @@ import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { forgetThreadText } from './run/forgetThreadText'
 import { threadSessionRefs } from './run/threadSessionRefs'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
+import { ThreadPullRequestService } from './git/ThreadPullRequestService'
+import { threadPushes } from './git/threadPushes'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
 import { runAnswer } from './automations/runAnswer'
@@ -429,6 +431,8 @@ export class MmsProfileServices {
   private stopProjectFolderWatch?: () => void
   /** Watches the pull requests of threads that opted in and tells them about checks and reviews. */
   readonly pullRequestWatch: PullRequestWatchService
+  /** Lists on each thread the pull requests that came from it, and keeps their state and checks right. */
+  private readonly threadPullRequests: ThreadPullRequestService
   readonly storagePolicy: StoragePolicyStore
   /** Storage cleanup rules: the one scheduler for worktree retirement and the trash sweep. */
   readonly storageCleanup: StorageCleanupService
@@ -2412,13 +2416,7 @@ export class MmsProfileServices {
         }
       },
       archive: (threadId) => this.archiveExpiredThread(threadId),
-      onRunEnd: (listener) => {
-        const handler = (event: ThreadEvent): void => {
-          if (event.type === 'run.status' && TERMINAL_RUN_STATUSES.has((event.payload as RunRecord).status)) listener(event.threadId)
-        }
-        this.orchestrator.on('run-event', handler)
-        return () => { this.orchestrator.off('run-event', handler) }
-      },
+      onRunEnd: (listener) => this.onRunEnd(listener),
       log: (message, details) => console.warn(message, details)
     })
     this.threadHide = new ThreadHideService({
@@ -2478,17 +2476,20 @@ export class MmsProfileServices {
       wake: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId, this.runEngine.store.starterOf(payload.setByRun)) },
       projectFolders: () => this.projects.listProjects().map((project) => project.path),
       onChanged: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
-      noteStates: (details) => { this.threads.notePullRequestStates(details) },
-      onRunEnd: (listener) => {
-        const handler = (event: ThreadEvent): void => {
-          if (event.type !== 'run.status') return
-          if (TERMINAL_RUN_STATUSES.has((event.payload as RunRecord).status)) listener(event.threadId)
-        }
-        this.orchestrator.on('run-event', handler)
-        return () => { this.orchestrator.off('run-event', handler) }
-      }
+      onRunEnd: (listener) => this.onRunEnd(listener)
     })
     this.orchestrator.setPullRequestWatch(this.pullRequestWatch)
+    this.threadPullRequests = new ThreadPullRequestService({
+      threads: this.threads,
+      codeHost: this.gitService.codeHost,
+      pushes: threadPushes,
+      threadOf: async (folder) => {
+        const owner = (await this.worktreeList.atPath(folder))?.owner
+        return (owner?.kind === 'thread' || owner?.kind === 'subagent') && owner.profileId === this.profileId ? owner.threadId : undefined
+      },
+      onRunEnd: (listener) => this.onRunEnd(listener),
+      file: join(homeDir, 'thread-pushes.json')
+    })
     // A bot's wakes on a thread look when its run ends or it is archived, not only at the next tick. The run's end is
     // told before its turn lets go of the thread, and its next run may start at once: the wakes take the outcome from
     // this event, not from how the thread stands.
@@ -3605,6 +3606,7 @@ export class MmsProfileServices {
     this.threadHide.stop()
     void this.incognitoReaper.stop()
     void this.pullRequestWatch.stop()
+    void this.threadPullRequests.stop()
     this.stopProjectFolderWatch?.()
     // The worktree a run is on is still asked about until that run has stopped.
     void this.storageCleanup.stop().finally(() => this.dropWorktreeUseCheck?.())
@@ -4384,6 +4386,8 @@ export class MmsProfileServices {
     const modesWritten = startupPhase('start.threadModes', () => this.orchestrator.writeExistingThreadModes(this.homeDir))
     if (modesWritten !== null) logInfo('startup', `${modesWritten} threads got the permission mode they ran in`)
     this.requests.assertAccepting()
+    // Before anything runs for a thread: what it starts carries the thread's mark only from now on.
+    startupPhase('start.threadPullRequests', () => this.threadPullRequests.start())
     startupPhase('start.runEngineWorkers', () => this.startRunEngineWorkers())
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.
     startupPhase('start.threadWakes', () => this.threadWakes.start())
@@ -4734,6 +4738,15 @@ export class MmsProfileServices {
     }
   }
 
+  /** Calls `listener` when a run of any thread ends; returns the unsubscribe function. */
+  private onRunEnd(listener: (threadId: string) => void): () => void {
+    const handler = (event: ThreadEvent): void => {
+      if (event.type === 'run.status' && TERMINAL_RUN_STATUSES.has((event.payload as RunRecord).status)) listener(event.threadId)
+    }
+    this.orchestrator.on('run-event', handler)
+    return () => { this.orchestrator.off('run-event', handler) }
+  }
+
   private async finishStop(): Promise<void> {
     // Invoke each cleanup in its own promise. Calling the methods while
     // constructing the array would let one synchronous throw prevent every
@@ -4745,6 +4758,7 @@ export class MmsProfileServices {
       // An incognito chat's delete on its way reads and writes the thread databases: it ends before they close.
       () => this.incognitoReaper.stop(),
       () => this.pullRequestWatch.stop(),
+      () => this.threadPullRequests.stop(),
       () => this.stopProjectFolderWatch?.(),
       () => this.storageCleanup.stop(),
       () => this.storageUsage.stop(),

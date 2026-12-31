@@ -18,7 +18,7 @@ export interface JobThreadView {
   /** How it stands, as a bot's list of started threads says (`launchedThreadsOf`), or `gone` when it was deleted. */
   status: BotLaunchedThread['status'] | 'gone'
   title?: string
-  /** The final text of its last run, once its turn ended. */
+  /** The final text of its last run, once its turn ended: also while its subagents still work (`subagents`). */
   result?: string
   /** The thread's own requests waiting for a person (not its subagents'), oldest first, when it waits for one. */
   asks?: BotThreadAsk[]

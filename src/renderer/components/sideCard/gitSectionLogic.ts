@@ -454,8 +454,10 @@ export interface PullRequestFoundRow {
   title: string
   /** Icon for the check state; null when there are no checks or the PR is finished. */
   checks: PullRequestChecksTone | null
-  /** "Checks passed", "2 failed", "Checks running" or "Waiting for approval". */
+  /** What stands beside the icon: "2 failed", "5 of 8" (finished, of all) or "Waiting for approval"; null when all passed. */
   checksLabel: string | null
+  /** How much of the checks has finished, 0 to 1. */
+  checksDone: number
   /** What colours and shapes the pull request icon. */
   state: 'open' | 'draft' | 'merged' | 'closed'
   /** Muted word after the number. */
@@ -479,15 +481,16 @@ export interface PullRequestCreateRow {
 
 export type PullRequestRow = PullRequestFoundRow | PullRequestCreateRow
 
-function checksText(tone: PullRequestChecksTone, counts: GitPullRequestInfo['checkCounts']): { label: string; spoken: string } {
-  if (tone === 'passing') return { label: 'Checks passed', spoken: 'checks passed' }
+function checksText(tone: PullRequestChecksTone, counts: GitPullRequestInfo['checkCounts']): { label: string | null; tooltip: string } {
+  if (tone === 'passing') return { label: null, tooltip: 'Checks passed' }
   if (tone === 'failing') {
     const count = Math.max(1, counts.failed)
-    return { label: `${count} failed`, spoken: `${count} ${count === 1 ? 'check' : 'checks'} failed` }
+    return { label: `${count} failed`, tooltip: `${count} ${count === 1 ? 'check' : 'checks'} failed` }
   }
   // Runs held for a maintainer's approval have not started; when they are all that is left, say so.
-  if (counts.waiting > 0 && counts.waiting >= counts.pending) return { label: 'Waiting for approval', spoken: 'waiting for approval' }
-  return { label: 'Checks running', spoken: 'checks running' }
+  if (counts.waiting > 0 && counts.waiting >= counts.pending) return { label: 'Waiting for approval', tooltip: 'Waiting for approval' }
+  const done = `${counts.total - counts.pending} of ${counts.total}`
+  return { label: done, tooltip: `${done} checks finished` }
 }
 
 /**
@@ -521,8 +524,10 @@ function foundRow(
   worktreeThread: boolean
 ): PullRequestFoundRow {
   const open = pullRequest.state === 'open'
-  const tone = open && pullRequest.checks !== 'none' ? pullRequest.checks : null
-  const checks = tone ? checksText(tone, pullRequest.checkCounts) : null
+  const counts = pullRequest.checkCounts
+  // Checks that still run when it is merged or closed show until they end.
+  const tone = (open || counts.pending > counts.waiting) && pullRequest.checks !== 'none' ? pullRequest.checks : null
+  const checks = tone ? checksText(tone, counts) : null
   const suffix = pullRequest.state === 'merged' ? 'Merged' : pullRequest.state === 'closed' ? 'Closed' : pullRequest.isDraft ? 'Draft' : null
   const number = `#${pullRequest.number}`
   const title = pullRequest.title.trim()
@@ -544,13 +549,14 @@ function foundRow(
     title,
     checks: tone,
     checksLabel: checks?.label ?? null,
+    checksDone: counts.total ? (counts.total - counts.pending) / counts.total : 0,
     state: pullRequest.state === 'open' && pullRequest.isDraft ? 'draft' : pullRequest.state,
     suffix,
     review,
     linked,
     hint: linked && worktreeThread ? LINKED_WORKTREE_HINT : null,
-    tooltip: [title ? `${number} ${title}` : number, review?.label, checks?.label].filter(Boolean).join('\n'),
-    ariaLabel: ['Pull request ' + number, title, suffix?.toLowerCase(), review?.label.toLowerCase(), checks?.spoken].filter(Boolean).join(', ')
+    tooltip: [title ? `${number} ${title}` : number, review?.label, checks?.tooltip].filter(Boolean).join('\n'),
+    ariaLabel: ['Pull request ' + number, title, suffix?.toLowerCase(), review?.label.toLowerCase(), checks?.tooltip.toLowerCase()].filter(Boolean).join(', ')
   }
 }
 

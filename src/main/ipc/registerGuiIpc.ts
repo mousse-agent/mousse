@@ -4664,7 +4664,7 @@ export function registerGuiIpc(
   gitMutation('git:revert', 'git.revert', (input: GitRevertRequest) => ({ ...input }))
   gitMutation('git:restoreReverted', 'git.restoreReverted', (revertId: string) => ({ revertId }))
   gitMutation('git:revertedList', 'git.revertedList')
-  gitMutation('git:push', 'git.push', (options?: GitPushOptions) => ({ expectedBranch: options?.expectedBranch, operationId: options?.operationId }))
+  gitMutation('git:push', 'git.push', (options?: GitPushOptions) => ({ expectedBranch: options?.expectedBranch, operationId: options?.operationId, ...(options?.originThreadId ? { originThreadId: options.originThreadId } : {}) }))
   gitMutation('git:init', 'git.init')
   gitMutation('git:stage', 'git.stage', (input: { paths?: string[]; all?: boolean }) => ({ paths: input?.paths, all: input?.all }))
   gitMutation('git:unstage', 'git.unstage', (input: { paths?: string[]; all?: boolean }) => ({ paths: input?.paths, all: input?.all }))

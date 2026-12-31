@@ -1,0 +1,135 @@
+/* Under the words of a message: each emoji with how many people chose it. */
+.group-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: fit-content;
+  /* The button after a full line still is within the row. */
+  max-width: calc(100% - 8px);
+  margin: 4px 0 2px;
+}
+.group-reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  /* An emoji that peeks out from behind another one stays over the chip. */
+  isolation: isolate;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  background: var(--ui-hover);
+}
+/* At full strength: the grey of the count would show through an emoji. */
+.group-reaction-emoji {
+  position: relative;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.group-reaction:hover,
+.group-reaction:focus-visible {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+.group-reaction[aria-pressed='true'] {
+  color: var(--text-primary);
+  background: rgba(var(--accent-rgb), 0.24);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+}
+
+/* One more, after the others. It takes no room, so it never starts a line of its own. */
+.group-reactions > .bot-react-bar {
+  width: 28px;
+  margin-right: -32px;
+}
+.group-reactions .bot-react-add {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  border-radius: 12px;
+  color: var(--text-secondary);
+}
+.group-reactions .bot-react-add:hover {
+  color: var(--text-primary);
+  background: var(--ui-hover);
+}
+.group-row:not(:hover, :focus-within) .group-reactions > .bot-react-bar:not(.is-open) {
+  visibility: hidden;
+}
+
+/* A new one pops in. In one that was there the number rolls on. Mine makes the emoji jump, and somebody else's peeks out
+   from behind it. */
+.group-reaction[data-comes] {
+  animation: group-reaction-in calc(280ms * var(--ui-motion-scale)) cubic-bezier(0.34, 1.5, 0.64, 1);
+}
+.group-reaction-emoji[data-more='me'] {
+  animation: group-reaction-pop calc(340ms * var(--ui-motion-scale)) ease-out;
+}
+.group-reaction-emoji[data-more='other']::before {
+  content: attr(data-emoji);
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  opacity: 0;
+  animation: group-reaction-peek calc(900ms * var(--ui-motion-scale)) ease-in-out;
+}
+.group-reaction-count {
+  overflow: hidden;
+  line-height: 18px;
+}
+.group-reaction-count > span {
+  position: relative;
+  display: block;
+}
+.group-reaction-count > [data-from] {
+  --way: 100%;
+  animation: group-reaction-roll calc(220ms * var(--ui-motion-scale)) cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+.group-reaction-count > [data-way='down'] {
+  --way: -100%;
+}
+/* The number before goes out on the side the new one doesn't come from. */
+.group-reaction-count > [data-from]::before {
+  content: attr(data-from);
+  position: absolute;
+  inset-inline: 0;
+  bottom: var(--way);
+  text-align: center;
+}
+@keyframes group-reaction-in {
+  from {
+    opacity: 0;
+    scale: 0.5;
+  }
+}
+@keyframes group-reaction-pop {
+  35% {
+    scale: 1.45;
+    rotate: -10deg;
+  }
+  70% {
+    scale: 0.94;
+  }
+}
+@keyframes group-reaction-peek {
+  25%,
+  65% {
+    opacity: 1;
+    translate: 7px -4px;
+    rotate: 16deg;
+  }
+}
+@keyframes group-reaction-roll {
+  from {
+    translate: 0 var(--way);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .group-reaction,
+  .group-reaction * {
+    animation: none !important;
+  }
+}

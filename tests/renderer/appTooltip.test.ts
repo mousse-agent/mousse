@@ -156,6 +156,34 @@ describe('the app tooltip', () => {
     expect(row.getAttribute('title')).toBe('Helper')
   })
 
+  it('shows to the keyboard what asks for it, also where that had to scroll to it', () => {
+    // jsdom does not know who moved the focus.
+    const matches = send.matches.bind(send)
+    send.matches = (selector: string) => matches(selector.replace(':focus-visible', ':focus'))
+    act(() => send.focus())
+    expect(tooltip()).toBeNull()
+    act(() => send.blur())
+    send.dataset.tooltipOnFocus = ''
+    act(() => send.focus())
+    expect(tooltip()).toBe('Send')
+    fire(window, 'scroll')
+    expect(tooltip()).toBe('Send')
+    act(() => send.blur())
+    expect([tooltip(), send.title]).toEqual([null, 'Send'])
+  })
+
+  it('scrolls when it is long, and begins at its first line the next time', () => {
+    hoverSend()
+    const bubble = () => document.querySelector<HTMLElement>('[role="tooltip"]')!
+    bubble().scrollTop = 40
+    act(() => void bubble().dispatchEvent(new Event('scroll')))
+    expect([tooltip(), bubble().scrollTop]).toEqual(['Send', 40])
+    titleBar.title = 'Another'
+    move(send, titleBar)
+    wait()
+    expect([tooltip(), bubble().scrollTop]).toEqual(['Another', 0])
+  })
+
   it('follows a title that changes while it shows', async () => {
     hoverSend()
     send.title = 'Queue'

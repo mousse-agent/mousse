@@ -911,7 +911,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     version: 2,
     since: { selection: 2 }
   }),
-  'git.push': write('folder', [...FOLDER, 'operationId', 'expectedBranch'], KEYS),
+  'git.push': write('folder', [...FOLDER, 'originThreadId', 'operationId', 'expectedBranch'], KEYS, { owned: { originThreadId: 'thread' }, version: 2, since: { originThreadId: 2 } }),
   'git.suggestCommitMessage': write('folder', [...FOLDER, 'expectedBranch', 'selection'], KEYS, { version: 2, since: { selection: 2 } }),
   'git.include': write('folder', [...FOLDER, 'path', 'version', 'include', 'hunks', 'lines', 'all'], KEYS, { required: ['include'] }),
   'git.undoLastCommit': write('folder', [...FOLDER, 'expectedHead'], KEYS, { required: ['expectedHead'] }),

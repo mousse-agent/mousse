@@ -87,6 +87,8 @@ export type ListsThread = Pick<
       | 'runsOn'
       | 'firstSendPending'
       | 'goal'
+      /** The pull requests its row there counts, with their state and checks. */
+      | 'pullRequests'
       /** Why its last message did not start: the chat and the row there say it, and offer Retry, as here. */
       | 'setupFailure'
     >
