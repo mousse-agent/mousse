@@ -20,6 +20,8 @@ export type KeptSetup = {
   /** The Group's name, and those of its existing channels by key, as the Group had them when this was proposed. */
   groupName: string
   names: Record<string, string>
+  /** The plan's bots, by key, that were in that Group already when this was proposed, in the channel the plan names. */
+  there: string[]
   createdAt: number
   state: GroupSetupState
   /** The digest its owner said yes to. */
@@ -40,7 +42,7 @@ const STATES: ReadonlySet<unknown> = new Set(['proposed', 'running', 'stopped', 
 const valid = (value: unknown): value is KeptSetup => {
   const kept = value as KeptSetup | null
   return !!kept && kept.v === 1 && [kept.profile, kept.account, kept.setupId, kept.mousseBotId, kept.groupName].every((text) => typeof text === 'string') &&
-    STATES.has(kept.state) && !!kept.made?.channels && !!kept.made.bots && Array.isArray(kept.done) && !!kept.sent && !!kept.names &&
+    STATES.has(kept.state) && !!kept.made?.channels && !!kept.made.bots && Array.isArray(kept.done) && !!kept.sent && !!kept.names && Array.isArray(kept.there) &&
     Number.isFinite(kept.createdAt) && Number.isSafeInteger(kept.tries)
 }
 

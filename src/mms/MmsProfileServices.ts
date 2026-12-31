@@ -2404,6 +2404,15 @@ export class MmsProfileServices {
         groups: this.groups,
         permissions: (groupId, signal) => permissions.resolve(this.profileId, groupId, signal),
         joined: (groupId, mousseBotId) => this.groupResponders.personalIn(groupId, mousseBotId),
+        reporting: (groupId) => {
+          const named = (botId: string) => this.groupResponders.personalOf(groupId, botId)
+          return this.reportingLines.of(groupId)?.seats.map(({ botId, channelId, kind, reportsTo, powers }) => {
+            const mousseBotId = named(botId), manager = reportsTo === undefined ? undefined : named(reportsTo)
+            // One that does not run here can't be named in a plan, so no plan from here can change these lines.
+            if (!mousseBotId || (reportsTo !== undefined && !manager)) throw new Error('a bot of the reporting lines does not run here')
+            return { mousseBotId, channelId, kind, ...(manager ? { reportsTo: manager } : {}), ...(powers === 'inherit' ? {} : { powers }) }
+          })
+        },
         sections: setupSections({
           access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),
           reporting: createReportingSection({ reportingLines: this.reportingLines }),

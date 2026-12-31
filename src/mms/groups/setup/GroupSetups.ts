@@ -27,6 +27,8 @@ export interface GroupSetupsDeps {
   /** A personal bot of this owner that this computer runs in that Group already. */
   joined: (groupId: string, mousseBotId: string) => { botId: string; channelId: string } | undefined
   sections: readonly GroupSetupSection[]
+  /** Who reports to whom there now, for a plan that changes it. Undefined: nobody. */
+  reporting?: (groupId: string) => { mousseBotId: string; channelId: string; kind: string; reportsTo?: string; powers?: readonly string[] }[] | undefined
   /** A card or its progress changed. */
   changed: (mousseBotId: string) => void
   now?: () => number
@@ -68,15 +70,26 @@ export class GroupSetups {
   // ---------- the bot ----------
 
   /** What a plan may name: the owner's Groups, their channels, and their bots. */
-  async options(): Promise<{ groups: { groupId: string; name: string; channels: { channelId: string; name: string; general?: true }[] }[]; bots: { mousseBotId: string; name: string }[] }> {
+  async options() {
     this.mine()
     const { groups } = await this.deps.groups.call('groups.list', {})
     return {
       groups: groups.filter((g) => !g.discovered && !g.unreachable && (g.role !== 'member' || g.membersCanAddChannels)).map((g) => ({
         groupId: g.groupId, name: g.name,
-        channels: g.channels.map((c) => ({ channelId: c.channelId, name: c.name, ...(c.isGeneral ? { general: true as const } : {}) }))
+        channels: g.channels.map((c) => ({ channelId: c.channelId, name: c.name, ...(c.isGeneral ? { general: true as const } : {}) })),
+        ...this.linesIn(g.groupId)
       })),
       bots: this.deps.bots().map(({ id, name }) => ({ mousseBotId: id, name }))
+    }
+  }
+
+  /** The reporting lines of a Group as a plan names its bots, or that they can't be read now. */
+  private linesIn(groupId: string) {
+    try {
+      const reporting = this.deps.reporting?.(groupId)
+      return reporting ? { reporting } : {}
+    } catch {
+      return { reporting: 'can not be read now' as const }
     }
   }
 
@@ -100,7 +113,7 @@ export class GroupSetups {
     const own = new Set(this.deps.bots().map((bot) => bot.id))
     const stranger = plan.bots.find((bot) => !own.has(bot.mousseBotId))
     if (stranger) throw new SetupPlanError(`No bot of your owner on this computer has the ID ${stranger.mousseBotId}. group_setup_read lists them.`)
-    const found = 'groupId' in plan.group ? await this.existing(plan, plan.group.groupId) : { groupName: plan.group.name, names: {} }
+    const found = 'groupId' in plan.group ? await this.existing(plan, plan.group.groupId) : { groupName: plan.group.name, names: {}, there: [] }
     if (this.mine() !== account) throw refusal('stale_revision')
     const kept: KeptSetup = {
       v: 1, profile: this.deps.profileId, account, setupId: randomBytes(16).toString('hex'), mousseBotId, asked: structuredClone(asked), ...found,
@@ -118,7 +131,7 @@ export class GroupSetups {
   }
 
   /** The Group's own names for what a plan says is there already: a bot's word for them could mislead its owner. */
-  private async existing(plan: GroupSetupPlan, groupId: string): Promise<Pick<KeptSetup, 'groupName' | 'names'>> {
+  private async existing(plan: GroupSetupPlan, groupId: string): Promise<Pick<KeptSetup, 'groupName' | 'names' | 'there'>> {
     const info = await this.deps.groups.call('groups.info', { groupId })
     if (info.role === 'member' && !info.membersCanAddChannels && plan.channels.some((c) => !c.channelId && !c.general))
       throw new SetupPlanError('Your owner may not make channels in that Group.')
@@ -130,7 +143,15 @@ export class GroupSetups {
       else if (info.channels.some((c) => c.name.toLowerCase() === channel.name.toLowerCase()))
         throw new SetupPlanError(`That Group has a channel "${channel.name}" already. Name it by its channelId, or choose another name.`)
     }
-    return { groupName: info.name, names }
+    const there = plan.bots.flatMap((bot) => {
+      const at = this.deps.joined(groupId, bot.mousseBotId)
+      if (!at) return []
+      const channel = plan.channels.find((c) => c.key === bot.channel)!
+      if (at.channelId !== (channel.general ? info.channels.find((c) => c.isGeneral)?.channelId : channel.channelId))
+        throw new SetupPlanError(`The bot "${bot.key}" is in that Group already, in another channel. Name that channel for it.`)
+      return [bot.key]
+    })
+    return { groupName: info.name, names, there }
   }
 
   // ---------- its owner's window ----------
@@ -150,11 +171,11 @@ export class GroupSetups {
     if (now !== digest) throw refusal(SETUP_CHANGED)
     // Renamed since the card was drawn: its owner agreed to another name.
     if ('groupId' in plan.group && !kept.approved) {
-      const { groupName, names } = await this.existing(plan, plan.group.groupId).catch((error: unknown) => {
+      const { groupName, names, there } = await this.existing(plan, plan.group.groupId).catch((error: unknown) => {
         throw error instanceof SetupPlanError ? refusal(SETUP_CHANGED) : error
       })
-      if (groupName !== kept.groupName || Object.entries(names).some(([key, name]) => kept.names[key] !== name)) {
-        this.keep({ ...kept, groupName, names })
+      if (groupName !== kept.groupName || there.join() !== kept.there.join() || Object.entries(names).some(([key, name]) => kept.names[key] !== name)) {
+        this.keep({ ...kept, groupName, names, there })
         throw refusal(SETUP_CHANGED)
       }
     }
@@ -300,7 +321,7 @@ export class GroupSetups {
       }
     }
     const shown = { ...plan, channels: plan.channels.map((c) => ({ ...c, name: names.channel(c.key) })) }
-    const lines = planLines(shown, kept.groupName, names, this.deps.sections)
+    const lines = planLines(shown, kept.groupName, names, this.deps.sections, kept.there)
     const steps: Step[] = [
       ...('name' in plan.group ? [{ id: 'group', text: `Make the Group ${kept.groupName}`, run: (run: Run) => this.makeGroup(run) }] : []),
       ...plan.channels.map((channel): Step => ({
@@ -518,4 +539,3 @@ export class GroupSetups {
 function unknown(key: string): never {
   throw new SetupPlanError(`The plan has nothing called "${key}".`)
 }
-

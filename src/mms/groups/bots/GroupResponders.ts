@@ -280,6 +280,12 @@ export class GroupResponders {
     await this.adopt(bot).begun
   }
 
+  /** Which personal bot runs here as that bot of that Group. */
+  personalOf(groupId: string, botId: string): string | undefined {
+    const kept = this.runs.get(botId)?.kept
+    return kept?.groupId === groupId ? kept.personal?.mousseBotId : undefined
+  }
+
   /** Where a personal bot of the signed-in owner is in that Group, when this computer runs it there. */
   personalIn(groupId: string, mousseBotId: string): { botId: string; channelId: string } | undefined {
     for (const { kept } of this.runs.values())
