@@ -18,7 +18,8 @@ import type { ReportingBounds } from '../../../shared/groupReporting'
 import { reportingNote } from '../reporting/reportingNote'
 import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
-import type { ChannelReads, ReadWords } from '../access/ChannelReads'
+import type { ChannelReads, ReadAsCreator, ReadWords } from '../access/ChannelReads'
+import type { CreatorProof, GroupCreators } from '../creator/GroupCreators'
 import { ResponderStore } from './responderStore'
 import { isScheduledSummary } from '../rollups/summaryFormat'
 import { mentionsPage, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
@@ -60,6 +61,8 @@ export interface GroupRespondersDeps {
   asks?: () => Promise<boolean>
   /** What its owner lets a bot read besides its own channel. */
   reads?: Pick<ChannelReads, 'pin' | 'words'>
+  /** Which bot made a Group for its owner. Asked only for what its owner asks it in their own words. */
+  creators?: Pick<GroupCreators, 'check'>
   /** Whether the client posts only at the revision an answer was checked at. Without that nothing of other channels is read. */
   guarded?: () => Promise<boolean>
   /** As many bots as one message can ask in that Group now. Undefined: any number. */
@@ -1210,6 +1213,25 @@ export class GroupResponders {
         const passedOn = this.passedOn(run, row)
         const asks = !passedOn && (await this.asks())
         if (!still()) continue
+        // The say of the bot that made the Group is there for its owner's own words alone.
+        let creator: CreatorProof | undefined
+        let untold = false
+        if (personal && !from && !passedOn && memberId === hostId && askerId === hostId && this.askedBy(this.toolsBot(run)!, row, access.info) === 'owner') {
+          try {
+            creator = await this.deps.creators?.check(groupId, botId)
+          } catch {
+            // Never a yes. An answer that was made with it waits until it can be told.
+            untold = true
+          }
+          if (!still()) continue
+        }
+        const live = () => still() && (!creator || creator.still())
+        const asCreator = (grant: string) => (creator ? operation('elsewhere', grant, 'creator', String(creator.version)) : undefined)
+        const checkedAs = (grant: string) => {
+          const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant))
+          if (untold && old && !as && old.proof?.grant !== grant) throw refusal('cannot_check')
+          return as
+        }
         // A bot that reporting lines were set for asks others only along them. A change of them is another grant.
         const bounds = this.deps.reporting?.(groupId)
         const inLine = bounds?.mayAsk(botId)
@@ -1249,9 +1271,9 @@ export class GroupResponders {
           if (!route()) throw new NoModel()
           // An answer made while the bot had other tools here is not posted.
           const tools = this.deps.tools?.version(this.toolsBot(run)!)
-          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '', tools: tools ?? '', reporting: ruled.join(' ') }
+          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '', creator: String(creator?.version ?? ''), tools: tools ?? '', reporting: ruled.join(' ') }
           const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...(tools ? ['tools', tools] : []), ...ruled)
-          guarded = carries(grant)
+          guarded = checkedAs(grant)
           if (old && old.proof?.grant !== grant && !guarded) return this.passed(this.changedSince(run, facts))
           if (run.doubt?.messageId === messageId) {
             // A yes that came with an edit made after the question is none for it.
@@ -1263,7 +1285,8 @@ export class GroupResponders {
           run.facts = facts
           run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => still() && route(), proof: proofOf(grant), carrying: carryingOf(grant), guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
+            still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant),
+            ...(creator ? { creator: { memberId: hostId, channelId, still: creator.still } } : {}), guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
             alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
         }
@@ -1520,14 +1543,14 @@ export class GroupResponders {
   }
 
   /** What it may read in other channels, as its owner reads them. As with `earlier`, a failed read never costs the answer. */
-  private async elsewhere(run: Run, { messageId }: Mention, permit: { still(): boolean; info: GroupInfo }): Promise<ReadWords | undefined> {
+  private async elsewhere(run: Run, { messageId }: Mention, permit: { still(): boolean; info: GroupInfo; creator?: ReadAsCreator }): Promise<ReadWords | undefined> {
     const { reads } = this.deps
     const { groupId, botId } = run.kept
-    if (!reads?.pin(groupId, botId)) return undefined
+    if (!reads || (!permit.creator && !reads.pin(groupId, botId))) return undefined
     if (run.unread === messageId) return ELSEWHERE_UNREAD
     try {
       if (!(await this.deps.guarded?.())) return ELSEWHERE_UNREAD
-      return await reads.words(groupId, botId, permit.info.revision, permit.still)
+      return await reads.words(groupId, botId, permit.info.revision, permit.still, permit.creator)
     } catch (error) {
       if (codeOf(error) === 'withdrawn' || !permit.still()) throw refusal('withdrawn')
       run.unread = messageId
