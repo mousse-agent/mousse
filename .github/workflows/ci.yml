@@ -297,25 +297,66 @@ jobs:
       - uses: ./.github/actions/mac-checks
 
   windows:
-    name: Windows focused checks
+    # In parts, so the slowest one decides the time: a test file runs in one of them. Balance them by the times in
+    # their logs when one gets slow.
+    name: Windows focused checks (${{ matrix.part }})
     if: ${{ !inputs.platform || inputs.platform == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      # Let every part finish so one run reports all failing tests.
+      fail-fast: false
+      matrix:
+        include:
+          - part: connections
+            clipboard: true
+            tests: >-
+              tests/claudeSubscriptionProvider.test.ts
+              tests/net/transports/ssh.test.ts
+              tests/net/ssh/bootstrap.test.ts
+              tests/net/ssh/bootstrapRecovery.test.ts
+              tests/net/ssh/knownHosts.test.ts
+              tests/net/ssh/shellQuote.test.ts
+              tests/threadDbNonblocking.test.ts
+              tests/threadDbStore.test.ts
+              tests/threadDbWorker.test.ts
+              tests/threadSqliteStorage.test.ts
+          - part: helpers
+            helpers: true
+            tests: >-
+              tests/bots/sandbox/commandRunner.test.ts
+              tests/net/editor/endpointWindows.test.ts
+              tests/net/editor/windowsShell.test.ts
+              tests/threadWorkspace.test.ts
+              tests/threadWorktreeToggle.test.ts
+          - part: files
+            typecheck: true
+            tests: >-
+              tests/bots/botWatchers.test.ts
+              tests/cliWindowsConsoleTty.test.ts
+              tests/gitSpawnWorker.test.ts
+              tests/net/bridge/remote/botFolderListing.test.ts
+              tests/platformWindowsPackageQualification.test.ts
+              tests/restoreCommands.test.ts
+              tests/worktreeCompletion.test.ts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/install
-      - run: npm run typecheck
+      - if: matrix.typecheck
+        run: npm run typecheck
       # Test fixtures create their own repositories and compare checked-out bytes;
       # the runner's default core.autocrlf=true would rewrite LF to CRLF.
       - run: git config --global core.autocrlf false
       # The SSH endpoint's helper (native/sshd-helper), which its Windows tests run.
       - name: Install the Rust toolchain for the SSH helper
+        if: matrix.helpers
         run: |
           rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
           rustup default 1.96.0
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: matrix.helpers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -323,10 +364,41 @@ jobs:
             native/sshd-helper/target
           key: sshd-helper-${{ runner.os }}-rust-1.96.0-${{ hashFiles('native/sshd-helper/Cargo.lock', 'native/sshd-helper/Cargo.toml', 'native/sshd-helper/src/**') }}
           restore-keys: sshd-helper-${{ runner.os }}-rust-1.96.0-
-      - run: node scripts/build-sshd-helper.mjs --require
+      - if: matrix.helpers
+        run: node scripts/build-sshd-helper.mjs --require
       # Bots' command runner's helper (native/bot-runner), which its Windows tests run.
-      - run: node scripts/build-bot-runner.mjs --require
-      # Read aloud's voice engine (native/voice-engine): its build, and its own tests.
+      - if: matrix.helpers
+        run: node scripts/build-bot-runner.mjs --require
+      # The real clipboard tests, one at a time (tests/test-lanes.json).
+      - if: matrix.clipboard
+        run: npx vitest run --project clipboard
+      - name: Run Windows-relevant tests
+        env:
+          # The runner's default TEMP is an 8.3 short path (C:\Users\RUNNER~1\...), which
+          # owned-root containment checks do not yet canonicalize (#27). Use the
+          # long-path runner temp until short-path normalization lands.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npx vitest run ${{ matrix.tests }}
+
+  windows-voice-engine:
+    # Read aloud's voice engine (native/voice-engine): its build, and its own tests.
+    name: Voice engine on Windows
+    if: ${{ !inputs.platform || inputs.platform == 'windows' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
+          rustup default 1.96.0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: native/voice-engine/target
@@ -335,35 +407,3 @@ jobs:
       - run: node scripts/build-voice-engine.mjs --require
       - run: cargo test --release --locked
         working-directory: native/voice-engine
-      # The real clipboard tests, one at a time (tests/test-lanes.json).
-      - run: npx vitest run --project clipboard
-      - name: Run Windows-relevant tests
-        env:
-          # The runner's default TEMP is an 8.3 short path (C:\Users\RUNNER~1\...), which
-          # owned-root containment checks do not yet canonicalize (#27). Use the
-          # long-path runner temp until short-path normalization lands.
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-        run: >-
-          npx vitest run
-          tests/bots/sandbox/commandRunner.test.ts
-          tests/bots/botWatchers.test.ts
-          tests/cliWindowsConsoleTty.test.ts
-          tests/gitSpawnWorker.test.ts
-          tests/claudeSubscriptionProvider.test.ts
-          tests/net/editor/endpointWindows.test.ts
-          tests/net/editor/windowsShell.test.ts
-          tests/net/transports/ssh.test.ts
-          tests/net/bridge/remote/botFolderListing.test.ts
-          tests/net/ssh/bootstrap.test.ts
-          tests/net/ssh/knownHosts.test.ts
-          tests/net/ssh/shellQuote.test.ts
-          tests/platformWindowsPackageQualification.test.ts
-          tests/restoreCommands.test.ts
-          tests/threadDbNonblocking.test.ts
-          tests/threadDbStore.test.ts
-          tests/threadDbWorker.test.ts
-          tests/threadSqliteStorage.test.ts
-          tests/threadWorkspace.test.ts
-          tests/threadWorktreeToggle.test.ts
-          tests/worktreeCompletion.test.ts
