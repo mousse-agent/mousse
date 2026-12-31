@@ -2221,7 +2221,8 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       codec: createSecretCodec,
       home: (groupId, botId) => this.groupResponders.home(groupId, botId),
-      manages: (ask) => this.reportingLines.permit(ask)
+      manages: (ask) => this.reportingLines.permit(ask),
+      creator: (groupId, botId) => this.groupCreators.check(groupId, botId)
     })
     this.channelSchedules = new ChannelSchedules({
       groups: this.groups,
