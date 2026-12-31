@@ -3,9 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ReportingLines, type ReportingChange } from '../../../src/mms/groups/reporting/ReportingLines'
+import { registerReporting } from '../../../src/mms/groups/reporting/registerReporting'
 import { createReportingSection } from '../../../src/mms/groups/reporting/reportingSection'
 import type { SetupStepRun } from '../../../src/mms/groups/setup/section'
-import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { validSeats, type ReportingAsk, type ReportingSeat } from '../../../src/shared/groupReporting'
 import { osVault } from './sealedFolder'
 
@@ -194,6 +197,59 @@ describe('a change', () => {
     expect(lines.version(GROUP)).toBe(1)
     lines.left(GROUP)
     expect(start().version(GROUP)).toBe(0)
+  })
+})
+
+describe('the owner’s window', () => {
+  it('takes the lines away offline, for good, and only those it showed', async () => {
+    const lines = start()
+    await lines.save(change(), yes)
+    const permit = await lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
+    group.before = () => { throw no('offline') }
+    expect(lines.shown(GROUP)).toMatchObject({ account: 'acc1', lines: { version: 1, seats: seats() } })
+    expect(() => lines.remove({ groupId: GROUP, account: 'acc2', version: 1 })).toThrow(expect.objectContaining({ code: 'stale_revision' }))
+    expect(() => lines.remove({ groupId: GROUP, account: 'acc1', version: 7 })).toThrow(expect.objectContaining({ code: 'stale_revision' }))
+    expect(permit.still()).toBe(true)
+    lines.remove({ groupId: GROUP, account: 'acc1', version: 1 })
+    expect(permit.still()).toBe(false)
+    // The answer was lost, and the approved step comes again.
+    lines.remove({ groupId: GROUP, account: 'acc1', version: 1 })
+    await expect(lines.save(change(), yes)).rejects.toMatchObject({ code: 'stale_revision' })
+    expect(start().shown(GROUP)).toEqual({ account: 'acc1' })
+    expect(changed).toEqual([GROUP, GROUP])
+  })
+
+  it('takes away lines that can’t be opened only when it was shown that', async () => {
+    await start().save(change(), yes)
+    protectedNow.protected = false
+    const lines = start()
+    expect(lines.shown(GROUP)).toEqual({ account: 'acc1', unreadable: true })
+    expect(() => lines.remove({ groupId: GROUP, account: 'acc1', version: 1 })).toThrow(expect.objectContaining({ code: 'storage_unavailable' }))
+    protectedNow.protected = true
+    // Opened again meanwhile: these are lines the owner has not seen.
+    expect(() => start().remove({ groupId: GROUP, account: 'acc1' })).toThrow(expect.objectContaining({ code: 'stale_revision' }))
+    protectedNow.protected = false
+    lines.remove({ groupId: GROUP, account: 'acc1' })
+    protectedNow.protected = true
+    expect(start().shown(GROUP)).toEqual({ account: 'acc1' })
+  })
+
+  it('is the only one that can ask', async () => {
+    const domains = new DomainHandlerRegistry()
+    const lines = start()
+    await lines.save(change(), yes)
+    registerReporting(domains, async () => lines)
+    const context = (connection: Record<string, unknown> = {}, more = {}) => ({
+      connection: { clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'p1', epoch: 1 }, ...connection }, ...more
+    }) as unknown as HandlerContext
+    const remove = { groupId: GROUP, account: 'acc1', version: 1 }
+    for (const other of [context({ clientType: 'cli' }), context({ bridgeCaller: { node: 'other' } }), context({}, { routedAgent: true })])
+      for (const [method, params] of [['read', { groupId: GROUP }], ['remove', remove]] as const)
+        await expect(domains.dispatch(other, 'groups.reporting.' + method, params)).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(context(), 'groups.reporting.remove', { ...remove, seats: [] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(lines.version(GROUP)).toBe(1)
+    await expect(domains.dispatch(context(), 'groups.reporting.remove', remove)).resolves.toEqual({})
+    await expect(domains.dispatch(context(), 'groups.reporting.read', { groupId: GROUP })).resolves.toEqual({ account: 'acc1' })
   })
 })
 

@@ -27,6 +27,7 @@ import { GROUP_FILE_METHODS } from '../../shared/groupFiles'
 import { RESPONDER_METHODS } from '../../shared/groupResponders'
 import { ROLLUP_METHODS } from '../../shared/groupRollups'
 import { CHANNEL_SCHEDULE_METHODS } from '../../shared/groupSchedules'
+import { GROUP_REPORTING_METHODS } from '../../shared/groupReporting'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { GROUPS_COMPUTER_LOCAL_METHODS } from '../../shared/groupsComputerPersonal'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
@@ -347,6 +348,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...RESPONDER_METHODS,
   ...ROLLUP_METHODS,
   ...CHANNEL_SCHEDULE_METHODS,
+  ...GROUP_REPORTING_METHODS,
   'groups.capabilities',
   // Bots in Group info; MMS still checks what the child advertised (Rule 7).
   ...GROUP_BOT_METHODS,
