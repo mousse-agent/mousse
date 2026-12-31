@@ -23,7 +23,7 @@ export interface ChannelSchedulesDeps {
     call(method: 'groups.rights.read', input: Record<string, unknown>): Promise<Record<string, unknown>>
   }>
   /** Writes what a schedule without a bot posts. */
-  rollups?: Pick<ScheduledRollups, 'offers' | 'name' | 'words' | 'ready' | 'cut' | 'sent' | 'forget' | 'stop'>
+  rollups?: Pick<ScheduledRollups, 'offers' | 'name' | 'words' | 'sent' | 'forget' | 'stop'>
   /**
    * Whether somebody who is not in a channel may read it all the same, by a right the owner gave. Without it, or while it
    * can't tell, only a channel's own people may.
