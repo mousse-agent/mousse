@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's answer no longer disappears when you write again while it replies. Every answer stays where you read it.
 - Updates from a bot's other work now wait until it has answered you, instead of landing before the answer.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
+- Type your own answer right under a bot's question. One reply to its message now answers all its questions.
 - Under a bot's reply you now see just the time it worked, like "47s". Click it to see the steps, as before.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.

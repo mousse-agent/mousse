@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 /**
  * A bot's question in its chat (#1123), in the chat the owner uses: the question's bubble with its answers as quick
- * replies under it and "Other…", a tap that answers it and leaves a quiet line, "Other…" that replies to it from the
- * composer, and buttons that stay available after a failed answer. A reply that asks several questions answers each
- * under its number. A card of a thread's questions
+ * replies under it and a field for the owner's own words, a tap that answers it and leaves a quiet line, and buttons that
+ * stay available after a failed answer. A reply that asks several questions answers each under its number. A card of a thread's questions
  * (docs/plans/owner-answer-relay.md) sends nothing until each question has an answer, then all of them together, each
  * to its own question.
  *
@@ -15,7 +14,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
-import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
+import type { BotChatMessage, BotChatQuestion } from '../../src/shared/bots/personal/chat'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -45,6 +44,24 @@ const bubble = (over: Partial<BotChatMessage> = {}, status: 'open' | 'moved_on' 
 const transcript = () => host.querySelector<HTMLElement>('.chat-transcript')!
 const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label || element.querySelector('.bot-question-label')?.textContent === label)
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await act(async () => {}) }
+/** Words in a field, as typing leaves them. */
+const type = async (field: HTMLTextAreaElement, value: string) => { await act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+}) }
+/** A key in a field; whether the page took it, so that the browser does nothing of its own with it. */
+const key = async (field: HTMLTextAreaElement, name: string, over: KeyboardEventInit = {}) => {
+  const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...over })
+  await act(async () => { field.dispatchEvent(event) })
+  return event.defaultPrevented
+}
+/** One message that asks three questions. */
+const three = (status: 'open' | 'answered' = 'open', over: Partial<BotChatQuestion> = {}): BotChatMessage => {
+  const words = 'I found two.\n\n1. Which flat?\n2. Which day?\n3. What budget?'
+  const ask = (id: string, asked: string, ...labels: string[]): BotChatQuestion => ({ questionId: id, words: asked, choices: labels.map((label) => ({ label })), other: true, status, ...over })
+  const questions = [ask('q_1', 'Which flat?', 'Flat A', 'Flat B'), ask('q_2', 'Which day?', 'Saturday', 'Sunday'), ask('q_3', 'What budget?', '£1,900', '£2,100')]
+  return message(2, { id: 'rb', text: `${words}\n\n1. Flat A · Flat B`, plainFrom: words.length, question: questions[0]!, questions })
+}
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
 
 async function open(rows: BotChatMessage[]) {
@@ -103,17 +120,13 @@ describe('a question in the bot chat', () => {
     expect(send().disabled).toBe(true)
     // Question 2 in the owner's own words: blank words are no answer.
     const second = card.querySelector<HTMLElement>('[aria-label="Question 2"]')!
-    await click(button('Other…', second))
     const field = second.querySelector<HTMLTextAreaElement>('textarea')!
-    const type = async (value: string) => {
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
-        field.dispatchEvent(new Event('input', { bubbles: true }))
-      })
-    }
-    await type('   ')
+    await type(field, '   ')
     expect(send().disabled).toBe(true)
-    await type(words)
+    await type(field, words)
+    // The words have the row, and the card's one Send sends them.
+    expect(button('No', second)).toBeUndefined()
+    expect(second.querySelector('.bot-answer-send')).toBeNull()
     expect(send().disabled).toBe(false)
     await click(send())
     await settle()
@@ -136,20 +149,90 @@ describe('a question in the bot chat', () => {
     await click(button('Sunday', host.querySelector<HTMLElement>('[aria-label="Question 2"]')!))
     await settle()
     expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
-    expect(fake.client.answerQuestion).toHaveBeenCalledWith('flats', 'q_2', 'Sunday', expect.any(String))
+    expect(fake.client.answerQuestion).toHaveBeenCalledWith('flats', 'q_2', { choice: 'Sunday' }, expect.any(String))
   })
 
-  // "Other…" under the second question: the owner's words answer that question, not the first (review R6).
-  it('"Other…" under the second of two questions sends the reply as an answer to that question', async () => {
-    const words = 'I found two.\n\n1. Which flat?\n2. Which day?'
-    const flat = { questionId: 'q_1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const }
-    const day = { questionId: 'q_2', choices: [{ label: 'Saturday' }, { label: 'Sunday' }], other: true, status: 'open' as const }
-    await open([message(2, { id: 'rb', text: `${words}\n\n1. Flat A · Flat B\n\n2. Saturday · Sunday`, plainFrom: words.length, question: flat, questions: [flat, day] })])
-    await click(button('Other…', host.querySelector<HTMLElement>('[aria-label="Question 2"]')!))
-    await act(async () => { useBotsStore.getState().setDraft('flats', 'Sunday afternoon') })
-    await act(async () => { await useBotsStore.getState().send('flats') })
+  it('the field under a question takes its whole row while it has words, gives it back when emptied, and answers that question alone', async () => {
+    await open([three()])
+    const composer = host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea.composer-input')!
+    const row = (number: number) => host.querySelector<HTMLElement>(`[role="group"][aria-label="Question ${number}"]`)!
+    const field = (number: number) => row(number).querySelector<HTMLTextAreaElement>('textarea')!
+    const labels = (number: number) => [...row(number).querySelectorAll('.bot-question-label')].map((label) => label.textContent)
+    // Each question's number once, with its words; the field is named by the question it answers.
+    expect(row(2).textContent).toBe('2. Which day?SaturdaySunday')
+    expect(field(2).getAttribute('aria-label')).toBe('Your answer: Which day?')
+    expect(field(2).placeholder).toBe('Other…')
+    await type(field(2), 'Sunday after')
+    expect(labels(2)).toEqual([])
+    expect(labels(1)).toEqual(['Flat A', 'Flat B'])
+    await key(field(2), 'Escape')
+    expect(field(2).value).toBe('')
+    expect(labels(2)).toEqual(['Saturday', 'Sunday'])
+    // Blank words are no answer, and Shift+Enter starts a new line.
+    await type(field(2), '  ')
+    expect(await key(field(2), 'Enter')).toBe(true)
+    expect(button('Send', row(2))!.disabled).toBe(true)
+    await type(field(2), 'Sunday afternoon')
+    expect(await key(field(2), 'Enter', { shiftKey: true })).toBe(false)
+    expect(fake.client.answerQuestion).not.toHaveBeenCalled()
+    await act(async () => field(2).focus())
+    await key(field(2), 'Enter')
     await settle()
-    expect(fake.client.send).toHaveBeenCalledWith('flats', 'Sunday afternoon', expect.any(String), [], 'rb', { questionId: 'q_2' })
+    expect(fake.client.answerQuestion).toHaveBeenCalledExactlyOnceWith('flats', 'q_2', { text: 'Sunday afternoon' }, expect.any(String))
+    // The others stay open, the next one has the focus, and the message box was never part of it.
+    expect(row(2)).toBeNull()
+    expect(labels(1)).toEqual(['Flat A', 'Flat B'])
+    await act(async () => { await new Promise((resolve) => window.requestAnimationFrame(resolve)) })
+    expect(document.activeElement).toBe(field(1))
+    await type(field(3), 'About £2,000')
+    await click(button('Send', row(3)))
+    await settle()
+    expect(fake.client.answerQuestion).toHaveBeenLastCalledWith('flats', 'q_3', { text: 'About £2,000' }, expect.any(String))
+    expect(composer.value).toBe('')
+    expect(fake.client.send).not.toHaveBeenCalled()
+  })
+
+  // The rows' fields stand before the message box in the page: Reply must still land in the box, whose words go to the
+  // message and so to every question it asked.
+  it('Reply on the message goes to the message box, not into a question\'s field', async () => {
+    await open([three()])
+    await click(transcript().querySelector('[data-message-id="rb"] [aria-label="Reply"]') ?? button('Reply', transcript()))
+    await act(async () => { await new Promise((resolve) => window.requestAnimationFrame(resolve)) })
+    const box = host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea.composer-input')!
+    expect(document.activeElement).toBe(box)
+    await type(box, 'Flat A on Sunday, up to £2,000')
+    await key(box, 'Enter')
+    await settle()
+    expect(fake.client.send).toHaveBeenCalledExactlyOnceWith('flats', 'Flat A on Sunday, up to £2,000', expect.any(String), [], 'rb')
+    expect(fake.client.answerQuestion).not.toHaveBeenCalled()
+  })
+
+  it('words that did not go through stay in the field', async () => {
+    await open([bubble()])
+    const field = () => host.querySelector<HTMLTextAreaElement>('.bot-answer textarea')!
+    vi.mocked(fake.client.answerQuestion).mockRejectedValueOnce(new Error('No answer'))
+    await type(field(), 'The one near the park')
+    await key(field(), 'Enter')
+    await settle()
+    expect(field().value).toBe('The one near the park')
+    expect(field().readOnly).toBe(false)
+    await key(field(), 'Escape')
+    expect(button('Flat A')).toBeDefined()
+  })
+
+  it('skipped questions leave one line: "Skipped" when all were, else their numbers', async () => {
+    const lines = () => [...transcript().querySelectorAll('.bot-question-settled')].map((line) => line.textContent)
+    await open([three()])
+    await click(button('Flat B', host.querySelector<HTMLElement>('[aria-label="Question 1"]')!))
+    await settle()
+    await click(button('Skip'))
+    await settle()
+    expect(fake.client.skipQuestion).toHaveBeenCalledTimes(2)
+    expect(lines()).toEqual(['2 and 3 · Skipped'])
+    fake.chats.flats = [three('answered', { skipped: true })]
+    await act(async () => useBotsStore.getState().loadChat('flats'))
+    await settle()
+    expect(lines()).toEqual(['Skipped'])
   })
 
   it('two jobs that both ask: one in the slot at a time, the oldest first, the next once it is skipped; no buttons in the history', async () => {
@@ -175,7 +258,7 @@ describe('a question in the bot chat', () => {
     expect(transcript().textContent).toContain('Skipped')
     await click(button('Yes', slot()))
     await settle()
-    expect(fake.client.answerQuestion).toHaveBeenCalledExactlyOnceWith('flats', 'q_movers', 'Yes', expect.any(String))
+    expect(fake.client.answerQuestion).toHaveBeenCalledExactlyOnceWith('flats', 'q_movers', { choice: 'Yes' }, expect.any(String))
     expect(slot().hidden).toBe(true)
   })
 
@@ -194,7 +277,7 @@ describe('a question in the bot chat', () => {
     await open([message(2, { id: 'w1', text: 'Which flat?', activationId: 'work-1', question: flat })])
     expect(answering()?.getAttribute('aria-label')).toBe('Answering: Which flat?')
     await sendTyped('The one near the park')
-    expect(fake.client.send).toHaveBeenLastCalledWith('flats', 'The one near the park', expect.any(String), [], 'w1', { questionId: 'q_flat' })
+    expect(fake.client.send).toHaveBeenLastCalledWith('flats', 'The one near the park', expect.any(String), [], 'w1')
     fake.chats.flats = [message(2, { id: 'w1', text: 'Which flat?', activationId: 'work-1', question: flat }), message(3, { id: 'w3', text: 'Which flat, again?', activationId: 'work-3', question: { ...flat, questionId: 'q_again' } })]
     await act(async () => useBotsStore.getState().loadChat('flats'))
     await settle()

@@ -226,7 +226,7 @@ export interface BotChatMessage {
   browserAsk?: BotBrowserAskCard
   /** The owner's message, said while a question of the bot's was open: the bot reads it once that question is gone. */
   waitsForAnswer?: true
-  /** The owner's message answered a question (by a tap or in their own words): which one. */
+  /** The owner's message answered a question (by a tap or in their own words): which one, the first when one reply answered several. */
   answers?: { questionId: string; tapped: boolean }
   /**
    * Small cards the bot attached (`show_card`, or a question's card), drawn under its words from the app's own
@@ -317,11 +317,6 @@ export interface BotChatQuote {
   author: 'owner' | 'bot'
   text: string
   gone?: boolean
-  /**
-   * The composer's reply to one of the questions a message asked together (`BotChatMessage.questions`, its "Other…"): which
-   * one it answers. A window's own; never on a message's `replyTo`.
-   */
-  questionId?: string
 }
 
 /** One bot as the Bots section and Recent list it. */

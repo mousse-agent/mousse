@@ -86,7 +86,7 @@ export interface PersonalBotsClient {
   /** Archives the bot now; its chat and memory are erased at `purgeAt`. */
   remove(botId: string): Promise<{ purgeAt: string }>
   messages(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotsPersonalV2Result<'bots.chat.list'>>
-  send(botId: string, text: string, clientRequestId: string, attachments?: BotChatAttachment[], replyTo?: string, options?: { spoken?: true; questionId?: string }): Promise<BotChatMessage>
+  send(botId: string, text: string, clientRequestId: string, attachments?: BotChatAttachment[], replyTo?: string, options?: { spoken?: true }): Promise<BotChatMessage>
   /** Stops the turn the chat shows (`activationId`), or the owner's reply without it. */
   stop(botId: string, activationId?: string): Promise<void>
   /** Stops one piece of work; the chat goes on. */
@@ -115,8 +115,8 @@ export interface PersonalBotsClient {
   answerAction(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now'): Promise<BotsPersonalV2Result<'bots.actions.answer'>>
   /** The owner's Continue or Stop on what the bot holds past the limit between bots, by its batch (`BotSummary.chainHold`). */
   answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<BotsPersonalV2Result<'bots.chainHold.answer'>>
-  /** A tap on one of a question's answers (`choice`), or the answers to a card of a thread's questions, sent together. */
-  answerQuestion(botId: string, questionId: string, choice: string | BotCardAnswer[], clientRequestId: string): Promise<BotsPersonalV2Result<'bots.questions.answer'>>
+  /** An answer to one question: a tap on one of its answers, the owner's own words, or the answers to a card of a thread's questions, sent together. */
+  answerQuestion(botId: string, questionId: string, answer: BotCardAnswer | BotCardAnswer[], clientRequestId: string): Promise<BotsPersonalV2Result<'bots.questions.answer'>>
   skipQuestion(botId: string, questionId: string): Promise<BotsPersonalV2Result<'bots.questions.skip'>>
   setPermission(botId: string, permissionId: string, enabled: boolean): Promise<BotDetail>
   revokePermission(botId: string, permissionId: string): Promise<BotDetail>
@@ -252,7 +252,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     remove: (botId) => call('bots.delete', { botId }),
     messages: (botId, page = {}) => call('bots.chat.list', { botId, ...page }),
     send: async (botId, text, clientRequestId, attachments, replyTo, options) =>
-      (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(options?.spoken ? { spoken: true } : {}), ...(replyTo && options?.questionId ? { questionId: options.questionId } : {}) })).message,
+      (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(options?.spoken ? { spoken: true } : {}) })).message,
     stop: async (botId, activationId) => { await call('bots.chat.stop', { botId, ...(activationId ? { activationId } : {}) }) },
     stopWork: async (botId, workId) => { await call('bots.work.stop', { botId, workId }) },
     resumeBrowserAsk: async (botId, workId, askId) => { await call('bots.browser.resumeAsk', { botId, workId, askId }) },
@@ -267,7 +267,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     snoozeReminder: (botId, messageId, choice) => call('bots.reminders.snooze', { botId, messageId, choice }),
     answerAction: (botId, actionId, digest, answer) => call('bots.actions.answer', { botId, actionId, digest, answer }),
     answerChainHold: (botId, holdId, answer) => call('bots.chainHold.answer', { botId, holdId, answer }),
-    answerQuestion: (botId, questionId, choice, clientRequestId) => call('bots.questions.answer', { botId, questionId, ...(Array.isArray(choice) ? { answers: choice } : { choice }), clientRequestId }),
+    answerQuestion: (botId, questionId, answer, clientRequestId) => call('bots.questions.answer', { botId, questionId, ...(Array.isArray(answer) ? { answers: answer } : answer), clientRequestId }),
     skipQuestion: (botId, questionId) => call('bots.questions.skip', { botId, questionId }),
     setPermission: (botId, permissionId, enabled) => call('bots.permissions.set', { botId, permissionId, enabled }),
     revokePermission: (botId, permissionId) => call('bots.permissions.revoke', { botId, permissionId }),

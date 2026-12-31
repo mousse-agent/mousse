@@ -413,8 +413,6 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.run !== undefined) ok(p.offers === BOT_OFFERS_REPORTED && isRunToken(p.run))
       // A voice chat's message (version 5).
       if (p.spoken !== undefined) ok(p.spoken === true)
-      // Which of the questions the message replied to asked together it answers (version 6).
-      if (p.questionId !== undefined) ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId) && p.replyTo !== undefined)
       break
     }
     // What became of an offer, from the computer it is for (its router, never a window).
@@ -524,8 +522,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
-      // A tap names one answer; a card's answers come together, one per question (version 2).
-      ok(p.answers !== undefined ? p.choice === undefined && cardAnswersShaped(p.answers, REMOTE_BOT_MESSAGE_BYTES) : text(p.choice, MAX_CHOICE_LABEL_CHARS))
+      // One of: a tap, which names one answer; a card's answers, together, one per question (version 2); the owner's words (3).
+      ok([p.choice, p.text, p.answers].filter((given) => given !== undefined).length === 1)
+      ok(p.answers !== undefined ? cardAnswersShaped(p.answers, REMOTE_BOT_MESSAGE_BYTES) : p.text !== undefined ? text(p.text, REMOTE_BOT_MESSAGE_BYTES) : text(p.choice, MAX_CHOICE_LABEL_CHARS))
       break
     case 'bots.create':
       ok(lookOf(p.look))
@@ -1502,7 +1501,6 @@ export function remoteBotMethods(options: {
           ...(files.length ? { attachments: files } : {}),
           clientRequestId: p.clientRequestId as string,
           ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}),
-          ...(typeof p.questionId === 'string' ? { questionId: p.questionId } : {}),
           ...(p.spoken === true ? { spoken: true as const } : {}),
           // The device it came from: a message still queued when the device loses the bot is not delivered. One whose
           // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`), carrying back the
@@ -1658,7 +1656,7 @@ export function remoteBotMethods(options: {
         if (kind === 'let_alone' && !enrolledPhone(context)) throw onComputerOnly()
       })
     ),
-    // A tap on a question's answer is the owner's chat message, as `bots.chat.send` is, and dropped with the device. One already answered (on
+    // An answer to a question is the owner's chat message, as `bots.chat.send` is, and dropped with the device. One already answered (on
     // another device) or no longer open is refused before anything is written.
     method(
       'bots.questions.answer',
@@ -1666,7 +1664,7 @@ export function remoteBotMethods(options: {
         const { message, question } = await port.answerQuestion({
           botId: botId(p),
           questionId: p.questionId as string,
-          ...(p.answers !== undefined ? { answers: p.answers as BotCardAnswer[] } : { choice: p.choice as string }),
+          ...(p.answers !== undefined ? { answers: p.answers as BotCardAnswer[] } : p.text !== undefined ? { text: p.text as string } : { choice: p.choice as string }),
           clientRequestId: p.clientRequestId as string,
           from: { node: context.caller.node }
         })

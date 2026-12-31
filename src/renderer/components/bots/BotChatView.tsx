@@ -80,7 +80,7 @@ import { ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { BotNeedsYouSlot, NeedsYouAction, NeedsYouAsk, NeedsYouBrowser, NeedsYouItem, NeedsYouProvider, NeedsYouQuestions, useNeedsYouView } from './BotNeedsYouSlot'
-import { NeedsYouStore, plainAnswerOf, settledQuestionLine } from './needsYouSlot'
+import { NeedsYouStore, plainAnswerOf, settledQuestionLines } from './needsYouSlot'
 import { botGroupTime, placeMessages } from './messageGroups'
 import { carriedTaggable, tagDeliveryMark } from './botChatShape'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
@@ -729,16 +729,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
     {applets && <BotMessageApplets botId={bot.id} applets={applets} onOpen={onApplet} message={message} onReply={onReply} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     {!away && message.reminder && <BotReminderReplies reminder={message.reminder}
       onSnooze={(choice) => store().snoozeReminder(bot.id, message.id, choice)} />}
-    {questions?.map((question, index) => {
-      const line = settledQuestionLine(question)
-      if (!line) return null
-      return questions.length > 1
-        ? <div key={question.questionId} className="bot-card-question" role="group" aria-label={`Question ${index + 1}`}>
-            <span className="bot-card-number" aria-hidden>{index + 1}</span>
-            <div className="bot-card-answers"><p className="bot-question-settled" role="note">{line}</p></div>
-          </div>
-        : <p key={question.questionId} className="bot-question-settled" role="note">{line}</p>
-    })}
+    {questions && settledQuestionLines(questions).map((line) => <p key={line} className="bot-question-settled" role="note">{line}</p>)}
     {message.browserAsk && message.browserAsk.status !== 'open' && <p className="bot-question-settled" role="note">{message.browserAsk.status === 'resumed' ? 'Resumed' : message.browserAsk.status === 'stopped' ? 'Stopped' : 'Tab closed'}</p>}
   </article>
 }, sameBotMessage)
@@ -1330,7 +1321,7 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
         onSend={() => {
           if (!pasted.beforeSend()) return
           // The words answer the waiting question: sent as a reply on it, which goes to its job (`bots.chat.send`).
-          if (answering && !parseBotCommand(store().drafts[bot.id] ?? '')) store().setReplyingTo(bot.id, { ...quoteOf(answering.message), questionId: answering.question.questionId })
+          if (answering && !parseBotCommand(store().drafts[bot.id] ?? '')) store().setReplyingTo(bot.id, quoteOf(answering.message))
           void submitBotChat(bot.id)
         }}
         onStop={() => void store().stop(bot.id, bot.chat?.activationId)}
@@ -1679,11 +1670,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     else void store().resume(bot.id)
   }, [bot.id, home, store])
   const retry = useCallback(() => { if (retryOn) void store().retry(bot.id, retryOn) }, [bot.id, retryOn, store])
-  // Reply on a message: its quote goes above the composer, which takes the focus. "Other…" under one of the questions a
-  // message asked together names that question, which the words answer.
-  const reply = useCallback((message: BotChatMessage, questionId?: string) => {
-    store().setReplyingTo(bot.id, { ...quoteOf(message), ...(questionId ? { questionId } : {}) })
-    window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')?.focus())
+  // Reply on a message: its quote goes above the composer, which takes the focus.
+  const reply = useCallback((message: BotChatMessage) => {
+    store().setReplyingTo(bot.id, quoteOf(message))
+    window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area .composer-input')?.focus())
   }, [bot.id, store])
   // Up in an empty composer brings back the owner's last message, as in a thread.
   const lastPrompt = useCallback(() => [...pending, ...messages].reverse().find((message) => message.author === 'owner' && message.text)?.text, [pending, messages])
@@ -1699,7 +1689,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     const url = webPictureUrl({ kind: 'bot', id: bot.id }, messageId, src)
     return url ? { id: botWebPictureId(messageId, src), url, original: () => botWebOriginalUrl(bot.id, messageId, src) } : undefined
   })
-  const composerField = useCallback(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea'), [])
+  const composerField = useCallback(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area .composer-input'), [])
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const last = shown.at(-1)
   const typingStarts = !(last?.kind === 'message' && last.message.author === 'bot')
@@ -1950,7 +1940,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {!unreachable && <>
           {waiting.map((message) => <Fragment key={message.id}>
             <NeedsYouQuestions bot={bot} message={message} {...(plainAnswers.get(message.id) ? { answer: plainAnswers.get(message.id)! } : {})}
-              onShow={() => showWaiting(message)} onOther={(questionId) => reply(message, questionId)} />
+              onShow={() => showWaiting(message)} />
             <NeedsYouAsk bot={bot} message={message} onShow={() => showWaiting(message)} />
             <NeedsYouAction bot={bot} message={message} onShow={() => showWaiting(message)} />
             <NeedsYouBrowser bot={bot} message={message} onShow={() => showWaiting(message)} />
