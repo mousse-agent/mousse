@@ -2260,7 +2260,7 @@ export class MmsProfileServices {
       decide: (groupId, botId, question, signal) => this.groupResponders.decide(groupId, botId, question, signal),
       changed: (groupId) => this.events.emit({
         channel: 'protocol:event',
-        data: { type: 'ui.notify', data: { kind: 'groups.bots', groupId, profileId: this.profileId } }
+        data: { type: 'ui.notify', data: { kind: 'groups.bots', handoffs: true, groupId, profileId: this.profileId } }
       }),
       codec: createSecretCodec
     })
