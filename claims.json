@@ -17,18 +17,6 @@
       "expiresAt": "2026-12-31T23:34:15.479Z"
     },
     {
-      "task": "browser-tabs-unload",
-      "session": "pc-0db3bc-e27f22",
-      "machine": "pc-0db3bc",
-      "branch": "browser-tabs-unload",
-      "paths": [
-        "src/main/browser",
-        "src/mms/browser"
-      ],
-      "claimedAt": "2026-12-31T07:08:13.688Z",
-      "expiresAt": "2026-12-31T13:23:51.409Z"
-    },
-    {
       "task": "first-voice-only",
       "session": "pc-edd4ed-b10fcc",
       "machine": "pc-edd4ed",
