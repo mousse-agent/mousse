@@ -16,72 +16,11 @@ import { ScheduledRollups } from '../../../src/mms/groups/rollups/ScheduledRollu
 import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
 import { ChannelSchedules, type ChannelSchedulesDeps } from '../../../src/mms/groups/schedules/ChannelSchedules'
 import { validRollupScheduleInput } from '../../../src/mms/groups/validation'
-import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { ScheduledJobService } from '../../../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../../../src/mms/scheduled/ScheduledJobStore'
 import type { RollupScheduleChange } from '../../../src/shared/groupRollups'
 import { osVault } from './sealedFolder'
-
-const hex = (n: number) => n.toString(16).padStart(32, '0')
-const [GROUP, CEO, DESIGN, SITE, ME, ANN, BO, BOT, OP] = [1, 2, 3, 4, 10, 11, 12, 20, 30].map(hex) as string[] as [string, string, string, string, string, string, string, string, string]
-const DAY = 24 * 60 * 60_000
-const no = (code: string) => new DomainRpcError(code, code)
-type Said = { messageId: string; memberId: string; text: string }
-
-class FakeGroup {
-  revision = 5
-  channels: Record<string, { name: string; memberIds: string[]; botIds: string[]; log: Said[] }> = {
-    [CEO]: { name: 'ceo', memberIds: [ME, ANN], botIds: [], log: [] },
-    [DESIGN]: { name: 'design', memberIds: [ME, ANN], botIds: [], log: [] },
-    [SITE]: { name: 'site', memberIds: [ME, ANN, BO], botIds: [], log: [] }
-  }
-  before: (method: string, input: Record<string, any>) => unknown = () => undefined
-  /** After the Group did it: a throw here loses the answer. */
-  after: (method: string) => unknown = () => undefined
-
-  say(channelId: string, text: string, memberId = ANN) {
-    const { log } = this.channels[channelId]!
-    log.push({ messageId: hex(1000 * parseInt(channelId, 16) + log.length), memberId, text })
-  }
-  /** What the schedules posted in the upper channel. */
-  get posts() {
-    return this.channels[CEO]!.log.filter((one) => one.memberId === ME).map((one) => one.text)
-  }
-  async capabilities() {
-    return ['groups.send.recoverable' as const]
-  }
-  async call(method: string, input: Record<string, any>, _signal?: AbortSignal, _chat?: boolean, guard?: { still(): boolean }): Promise<any> {
-    await this.before(method, input)
-    if (guard && !guard.still()) throw no('withdrawn')
-    const answer = this.answer(method, input)
-    await this.after(method)
-    return answer
-  }
-  private answer(method: string, input: Record<string, any>) {
-    const revision = String(this.revision)
-    if (method === 'groups.list') return { groups: [] }
-    if (method === 'groups.info')
-      return {
-        groupId: GROUP, revision, myMemberId: ME, role: 'owner', bots: [{ botId: BOT, name: 'Helper', ownerMemberId: BO, online: true }],
-        members: [{ memberId: ME, name: 'Mina' }, { memberId: ANN, name: 'Ann' }, { memberId: BO, name: 'Bo' }]
-      }
-    const channel = this.channels[input.channelId]
-    if (!channel?.memberIds.includes(ME)) throw no('access_denied')
-    const { log, ...shown } = channel
-    if (method === 'groups.channels.info') return { groupId: GROUP, channelId: input.channelId, revision, isGeneral: false, adminsOnly: false, ...structuredClone(shown) }
-    if (method === 'groups.history') {
-      const end = Math.min(log.length, Number(BigInt(input.before) - 1n))
-      const start = Math.max(0, end - 12)
-      return { groupId: GROUP, channelId: input.channelId, head: String(log.length), messages: log.slice(start, end).map((one, i) => ({ ...one, sequence: String(start + i + 1) })) }
-    }
-    if (method !== 'groups.send') throw no('unsupported')
-    const { clientMessageId: messageId, text } = input
-    const kept = log.find((one) => one.messageId === messageId)
-    if (kept && kept.text !== text) throw no('id_conflict')
-    if (!kept) log.push({ messageId, memberId: ME, text })
-    return { clientMessageId: messageId }
-  }
-}
+import { ANN, BO, BOT, CEO, DAY, DESIGN, FakeGroup, GROUP, hex, ME, no, OP, SITE } from './upwardGroup'
 
 let home: string, group: FakeGroup, now: number, mayRead: ChannelSchedulesDeps['mayRead']
 let read: [string | undefined, string][][], write: () => string
