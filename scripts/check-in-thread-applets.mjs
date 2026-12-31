@@ -28,6 +28,7 @@ try {
     outfile: join(directory, 'renderer.js'),
     bundle: true,
     platform: 'browser',
+    loader: { '.svg': 'dataurl', '.webp': 'dataurl' },
     format: 'iife',
     jsx: 'automatic'
   })
@@ -77,7 +78,7 @@ try {
         assert(isAppletWebviewSource(await host('document.querySelector("webview").getAttribute("src")')),'The webview draws the minted address');
         assert.equal(await host('document.querySelector("webview").hasAttribute("partition")'),false,'The card asks for no session');
         const first=guests()[0];
-        await wait(()=>first.mainFrame.frames[0].executeJavaScript('document.querySelector("output").textContent==="0"'),'initial applet counter');
+        await wait(()=>first.mainFrame.frames[0]?.executeJavaScript('document.querySelector("output")?.textContent==="0"'),'initial applet counter');
         await wait(async()=>(await preview()).height>200,'the card takes the height its page reports');
 
         // A click in the page is saved through IPC. (Input sent to the window does not reach a webview's page; real
