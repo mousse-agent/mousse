@@ -171,8 +171,10 @@ async function main() {
     const drawing = (id: string) => `<svg id="${id}" width="20" height="20"><clipPath id="clip-${id}"><rect width="20" height="20"/></clipPath><rect width="20" height="20" clip-path="url(#clip-${id})"/></svg>`
     const staged = await mount('staged', Array.from({ length: 12 }, (_, index) => drawing(`d${index}`)).join(''), '',
       "addEventListener('DOMContentLoaded',()=>{window.atStart=[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').length;document.getElementById('d11').style.visibility='hidden';const copy=document.getElementById('d10').cloneNode(true);copy.id='copy';document.body.append(copy)})")
-    await delay(1500)
-    evidence.staged = await inApplet(staged, "({atStart,hidden:[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').map(node=>node.id),drawings:document.querySelectorAll('svg').length})")
+    // By frames, not by time: an off-screen window on a busy computer draws few.
+    const drawings = () => inApplet(staged, "({atStart,hidden:[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').map(node=>node.id),drawings:document.querySelectorAll('svg').length})") as Promise<{ hidden: string[] }>
+    for (const start = Date.now(); Date.now() - start < 10000 && (await drawings()).hidden.length > 1;) await delay(100)
+    evidence.staged = await drawings()
     manager.unmount('staged')
     await host.remove('staged')
 
