@@ -68,7 +68,8 @@ const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'can
  * - Every write is kept before it is sent, with its operation ID. After a lost answer or a restart the same one is sent
  *   again, so nothing is made twice.
  * - A step that nobody refused goes on by itself when there is word that the Groups may work again, or at once when the
- *   Group only changed meanwhile, `TRIES` times in all. After that, and after a refusal, it stops, says at what, and only its owner goes on. What was made stays.
+ *   Group only changed meanwhile, `TRIES` times in all. After that, and after a refusal, it stops, says at what, and only
+ *   its owner goes on. What was made stays.
  */
 export class GroupSetups {
   private readonly store: SetupStore
@@ -286,7 +287,7 @@ export class GroupSetups {
       return false
     }).then((again) => {
       if (this.runs.get(setupId) === run) this.runs.delete(setupId)
-      if (again && !this.runs.has(setupId)) this.start(at.kept)
+      if (again && still() && !this.runs.has(setupId)) this.start(at.kept)
       this.deps.changed(kept.mousseBotId)
     })
   }
