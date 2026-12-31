@@ -1,30 +1,29 @@
-/** What choosing a slot needs to know about a running applet. */
+/** What choosing which applets to release needs to know about a running one. */
 export interface AppletSlotHolder {
-  mount: { threadId: string; revisionId: string; host?: 'transcript' | 'panel' }
-  /** When the page started. */
-  epoch: number
-  /** When its card left the screen; unset while it is on screen. */
+  /** When its card went away from the screen; unset while it is on or near it. */
   parkedAt?: number
+  /** When the person last pressed something in it; since then it may hold what they did there. */
+  pressedAt?: number
 }
 
+/** Applets away from the screen that stay ready: the last to leave it, for a while, and the last that were used. */
+const KEPT_LAST = 3
+const KEPT_LAST_MS = 60_000
+const KEPT_USED = 3
+
 /**
- * Which running applet gives its slot to a new one when all three are taken, or null when none may (the new card waits
- * for a slot to come free). A card out of sight goes first, the one out of sight longest. The side panel shows what the
- * person just opened, so it may also take a slot from a transcript card on screen: first from the same applet's card,
- * then from the card that started first.
+ * Which running applets to release. One on or near the screen never is, however many there are: the window's height
+ * bounds them. Of the others the last to leave stay for a while, so scrolling back and forth starts none again. A used
+ * one stays longer, as what its page doesn't save is lost with it.
  */
-export function appletToRelease<T extends AppletSlotHolder>(
-  running: T[],
-  wanted: { threadId: string; revisionId: string; host?: 'transcript' | 'panel' }
-): T | null {
-  const parked = running.filter((item) => item.parkedAt !== undefined).sort((a, b) => a.parkedAt! - b.parkedAt!)
-  if (parked[0]) return parked[0]
-  if (wanted.host !== 'panel') return null
-  const same = (item: T) =>
-    item.mount.threadId === wanted.threadId && item.mount.revisionId === wanted.revisionId ? 0 : 1
-  return (
-    running
-      .filter((item) => item.mount.host !== 'panel')
-      .sort((a, b) => same(a) - same(b) || a.epoch - b.epoch)[0] ?? null
-  )
+export function appletsToRelease<T extends AppletSlotHolder>(running: T[], now: number): T[] {
+  const spare = running
+    .filter((item) => item.parkedAt !== undefined)
+    .sort((a, b) => b.parkedAt! - a.parkedAt!)
+    .filter((item, index) => index >= KEPT_LAST || now - item.parkedAt! > KEPT_LAST_MS)
+  const used = spare
+    .filter((item) => item.pressedAt !== undefined)
+    .sort((a, b) => b.pressedAt! - a.pressedAt!)
+    .slice(0, KEPT_USED)
+  return spare.filter((item) => !used.includes(item))
 }

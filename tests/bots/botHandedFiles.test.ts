@@ -55,7 +55,7 @@ import { LOST_FILE_LINE } from '../../src/mms/bots/activation/BotEngine'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItem } from '../../src/mms/bots/memory/items'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, showUpdatesAtOnce, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let outside: string
@@ -248,6 +248,7 @@ describe('a file handed for a saved request', () => {
   const state = () => botItem(memory, botId, item)!.state
 
   beforeEach(async () => {
+    showUpdatesAtOnce()
     memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
     // Recovery reads the memory in the database it opened, as in the app.
     Object.defineProperty(f.host, 'ownerAskMemory', { configurable: true, get: () => {
@@ -558,7 +559,7 @@ describe('a file handed for a saved request', () => {
       await attachFile(turn, path)
       rmSync(path)
       await finish(f, turn.payload, 'completed', { text: 'Here is the street map.' })
-      expect(replies(chat)[0]!.text).toContain(NOTICE)
+      expect(replies(chat).map((message) => message.text.includes(NOTICE))).toEqual([false, true])
       expect(at(other.item)!.state).toBe('done')
     })
 
@@ -625,12 +626,12 @@ describe('a file handed for a saved request', () => {
       rmSync(path)
       await f.bots.service.chatSend({ botId, text: 'Also the opening hours.', clientRequestId: randomUUID() })
       await finish(f, chat.payload, 'completed', { text: 'Here it is.' })
-      expect([replies(chat).length, at(other.item)!.state]).toEqual([0, 'done'])
+      expect([names(chat), at(other.item)!.state]).toEqual([[[]], 'done'])
       const turn = await resume(chat)
       own('shops.csv')
       await finish(f, turn.payload, 'completed', { text: 'Here it is, with the hours.' })
-      expect(replies(chat).map((message) => message.text)).toEqual(['Here it is, with the hours.'])
-      expect(names(chat)).toEqual([['shops.csv']])
+      expect(replies(chat).map((message) => message.text)).toEqual(['Here it is.', 'Here it is, with the hours.'])
+      expect(names(chat)).toEqual([[], ['shops.csv']])
       expect(at(other.item)!.state).toBe('done')
     })
 

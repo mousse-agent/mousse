@@ -10,9 +10,6 @@ import { useLayoutEffect, type RefObject } from 'react'
  * keeps its time on a line of its own, under them (those fill their line), and so does a reply whose Steps share the
  * time's line. Words drawn as several parts (quotes between them) take the space in their last part.
  * A folded message's "Show more" line has room for it.
- *
- * Where a reply's tools must sit inside its corner (`clampBotTools`: no room beside the bubble), the space is as wide as
- * they are, so they never cover its words.
  */
 
 /** Between the words and the time. */
@@ -56,8 +53,8 @@ function lastDrawn(root: Element | null): Element | null {
 
 const rooms = new WeakMap<HTMLElement, Element>()
 
-/** Where the time goes, worked out again from the bubble as drawn. `tools`: a reply's tools beside it, if any. */
-export function placeBubbleTime(bubble: HTMLElement, tools?: HTMLElement | null): void {
+/** Where the time goes, worked out again from the bubble as drawn. */
+export function placeBubbleTime(bubble: HTMLElement): void {
   const foot = bubble.querySelector<HTMLElement>(':scope > .bot-bubble-foot, :scope > .bot-bubble-time')
   const time = foot?.matches('.bot-bubble-time') ? foot : foot?.querySelector<HTMLElement>(':scope > .bot-bubble-time') ?? null
   const before = foot?.previousElementSibling
@@ -81,9 +78,7 @@ export function placeBubbleTime(bubble: HTMLElement, tools?: HTMLElement | null)
     bubble.style.removeProperty('--bot-time-room')
     return
   }
-  let room = Math.ceil(time.getBoundingClientRect().width) + GAP
-  const inside = toolsInside(bubble, tools)
-  if (inside) room = Math.max(room, inside + 4)
+  const room = Math.ceil(time.getBoundingClientRect().width) + GAP
   if (target) {
     rooms.set(bubble, target)
     if (!target.hasAttribute('data-time-room')) target.setAttribute('data-time-room', '')
@@ -92,26 +87,15 @@ export function placeBubbleTime(bubble: HTMLElement, tools?: HTMLElement | null)
   if (!bubble.hasAttribute('data-time-inline')) bubble.setAttribute('data-time-inline', '')
 }
 
-/** The tools' width when they must sit inside the bubble's corner (no room for them beside it, `clampBotTools`), else 0. */
-function toolsInside(bubble: HTMLElement, tools?: HTMLElement | null): number {
-  const lane = bubble.closest('.chat-transcript')
-  if (!tools || !lane || !lane.clientWidth) return 0
-  const boxes = Array.from(tools.children, (child) => child.getBoundingClientRect()).filter((box) => box.width > 0)
-  if (!boxes.length) return 0
-  const width = Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left))
-  const edge = lane.getBoundingClientRect().left + lane.clientWidth - 8
-  return bubble.getBoundingClientRect().right + 6 + width > edge ? Math.ceil(width) : 0
-}
-
 /**
  * Keeps a bubble's time in place as it is drawn and as it or the chat changes size (a fold, a picture loading, a
  * narrower window). Placed in the next frame after a resize: placing it inside the observer's callback changes the
  * layout the observer reports.
  */
-export function useBubbleTime(bubble: RefObject<HTMLElement | null>, tools?: RefObject<HTMLElement | null>): void {
+export function useBubbleTime(bubble: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const element = bubble.current
-    if (element) placeBubbleTime(element, tools?.current)
+    if (element) placeBubbleTime(element)
   })
   useLayoutEffect(() => {
     const element = bubble.current
@@ -119,7 +103,7 @@ export function useBubbleTime(bubble: RefObject<HTMLElement | null>, tools?: Ref
     let frame = 0
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => placeBubbleTime(element, tools?.current))
+      frame = requestAnimationFrame(() => placeBubbleTime(element))
     })
     observer.observe(element)
     const article = element.closest('article')
@@ -128,5 +112,5 @@ export function useBubbleTime(bubble: RefObject<HTMLElement | null>, tools?: Ref
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [bubble, tools])
+  }, [bubble])
 }

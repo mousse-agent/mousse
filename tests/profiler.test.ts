@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -369,10 +369,22 @@ describe('the heap summary', () => {
       worker.once('error', reject)
     })
     const summary = await analyseHeapSnapshotFile(file, 10)
+    // The file is several of the pieces it is read in; the same as when it is parsed whole.
+    expect(statSync(file).size).toBeGreaterThan(2 << 20)
+    expect(summary).toEqual(summarizeHeapSnapshot(JSON.parse(readFileSync(file, 'utf8')), 10))
     expect(summary.nodes).toBeGreaterThan(1000)
     expect(summary.byType.map((entry) => entry.type)).toContain('string')
     expect(summary.biggestStrings.length).toBeGreaterThan(0)
     expect(JSON.stringify(summary)).not.toContain('Fix the login page')
+
+    // A buffer over 4 GB keeps its size, and a long text with quotes and brackets moves no name after it.
+    const large = syntheticSnapshot()
+    large.nodes[4 * large.snapshot.meta.node_fields.length + 3] = 5 * 2 ** 30
+    large.strings[4] = `"quoted" [naïve] \\ ${'x'.repeat(100)}`
+    writeFileSync(file, JSON.stringify(large))
+    const read = await analyseHeapSnapshotFile(file, 10)
+    expect(read).toEqual(summarizeHeapSnapshot(large, 10))
+    expect(read.topRetainers.find((entry) => entry.name === 'Map')).toMatchObject({ selfMb: 5120 })
 
     const written: string[] = []
     const result = await takeHeapSummary(dir, 10, { write: (target) => { writeFileSync(target, JSON.stringify(syntheticSnapshot())); written.push(target); return target }, analyse: (target, top) => analyseHeapSnapshotFile(target, top) })

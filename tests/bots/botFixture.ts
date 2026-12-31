@@ -1,3 +1,4 @@
+import { vi } from 'vitest'
 import { STARTING_SANDBOX } from './sandboxSupport'
 import { tellMeOf, type ScheduledJob } from '../../src/shared/types'
 /**
@@ -25,7 +26,7 @@ import { isBotTurnPayload, type BotTurnPayload, type RunOutcome } from '../../sr
 import type { BotChip, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import type { BotModelPick } from '../../src/shared/bots/personal/definition'
 import type { ProviderSelection } from '../../src/shared/harness/types'
-import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import type { BotTurnWords, PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { BotInternet } from '../../src/mms/bots/activation/connectivity'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
@@ -232,8 +233,8 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     },
     memory: {
       list: () => ({ entries: [], gauge: 'core 0/2,000' }),
-      hiding: (botId) => secretHider(fixture.store.all('SELECT secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL', botId)
-        .map((row) => ({ value: String(row.secret), mark: '•••••' }))),
+      hiding: (botId, options) => secretHider(fixture.store.all('SELECT secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL', botId)
+        .map((row) => ({ value: String(row.secret), mark: '•••••' })), options),
       forget: () => ({ redacted: [] }),
       edit: (_botId, id) => { throw Object.assign(new Error(`There is no memory entry ${id}.`), { code: 'not_found' }) },
       export: async () => ({ files: [] }),
@@ -391,7 +392,8 @@ export async function start(f: BotFixture, activationId: string, n = 1): Promise
 
 /** A tool call begins in `threadId`, after the assistant rows `said` (id and words), as the thread's own event says it. */
 export function stepAfter(f: BotFixture, threadId: string, ...said: Array<readonly [string, string]>): void {
-  f.bots.stepStarted(threadId, () => [...said.map(([id, content]) => ({ id, role: 'assistant' as const, content, timestamp: '' })), { id: 'step', role: 'system' as const, kind: 'tool_call' as const, content: '', timestamp: '' }], undefined)
+  const timestamp = new Date(f.clock.now).toISOString()
+  f.bots.stepStarted(threadId, () => [...said.map(([id, content]) => ({ id, role: 'assistant' as const, content, timestamp })), { id: 'step', role: 'system' as const, kind: 'tool_call' as const, content: '', timestamp }], undefined)
 }
 
 /**
@@ -399,9 +401,9 @@ export function stepAfter(f: BotFixture, threadId: string, ...said: Array<readon
  * subagent's final message is its run's result, kept in the run's terminal write as the orchestrator keeps it, and the
  * reconciler's pass hands what its delegation published to the bots (`deliverBotResults`).
  */
-export async function finish(f: BotFixture, payload: BotTurnPayload, status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; messageId?: string; outcome?: RunOutcome; unanswered?: boolean } = {}): Promise<void> {
+export async function finish(f: BotFixture, payload: BotTurnPayload, status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; messageId?: string; outcome?: RunOutcome; unanswered?: boolean; written?: readonly BotTurnWords[] } = {}): Promise<void> {
   f.runs.markTerminal(payload.runId, status, options.outcome, payload.delegationId !== undefined && options.text !== undefined ? { resultText: options.text } : undefined)
-  f.bots.settle(payload, { ...(options.text !== undefined ? { text: options.text } : {}), ...(options.messageId ? { messageId: options.messageId } : {}), ...(options.unanswered ? { unanswered: true } : {}) })
+  f.bots.settle(payload, { ...(options.text !== undefined ? { text: options.text } : {}), ...(options.messageId ? { messageId: options.messageId } : {}), ...(options.unanswered ? { unanswered: true } : {}), ...(options.written ? { written: options.written } : {}) })
   f.runs.deliverBotResults()
   await flush()
 }
@@ -442,6 +444,14 @@ export async function createBot(f: BotFixture, options: { name?: string; descrip
   if (options.reply !== undefined) await runDispatch(f, first.id, 1, { text: options.reply })
   if (options.commands === false) removeCommands(f, bot.id)
   return { botId: bot.id, firstActivation: first.id }
+}
+
+/**
+ * For tests that keep the owner's chat turn open to call its tools: the updates its answer holds back show at once.
+ * That they wait for it is `botRepliesStay.test.ts`'s.
+ */
+export function showUpdatesAtOnce(): void {
+  vi.spyOn(BotEngine.prototype as unknown as { answeringOwner(botId: string): boolean }, 'answeringOwner').mockReturnValue(false)
 }
 
 /** The bot's Run commands taken away, as About's Remove would: for tests that ask for them. */

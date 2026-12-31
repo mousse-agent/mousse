@@ -3,7 +3,7 @@ import { useStore } from 'zustand'
 import { joinGroupHistory, type GroupHistory } from '../../../shared/groupHistory'
 import type { ApprovalCard, GroupAudience, GroupReplier, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
-import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
+import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useMessagesIn, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
@@ -16,6 +16,7 @@ import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './Group
 import { readerWords } from './readerWords'
 import { GroupApprovalCard } from './GroupApprovalCard'
 import { formatReplyQuote, GroupChatComposer, GroupTranscript, lastOwnWords, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
+import { GroupMessageText } from './GroupMessageText'
 import { GroupRequestLine } from './GroupRequestLine'
 import { parseWireBotLook } from './groupBotLooks'
 import { canSendText, draftReply, draftText, draftTo, selectedIds, channelBots, type GroupReply } from './groupMentions'
@@ -167,7 +168,7 @@ export function useKeptDrafts(chat: ProfileChat, view: GroupView) {
   const { channelId } = view.channel
   const offers = useOffered(groupId)
   const on = offers('groups.private.drafts.list') && offers('groups.private.drafts.save')
-  const { value } = useGroupRead('groups.private.drafts.list', on ? { groupId, channelId } : undefined)
+  const { value } = useGroupRead('groups.private.drafts.list', on ? { groupId, channelId } : undefined, useMessagesIn(groupId))
   const ready = useStore(chat.store, (s) => s.owner !== undefined && !s.holding)
   useEffect(() => {
     if (on) keepDrafts(chat, groupId, true)
@@ -252,7 +253,7 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
   // What can't be confirmed as this person's to open now is not shown: neither that it is there, nor how much is in it.
   const away = useServerAway()
   const listed = away || failed || behind ? undefined : conversations
-  const { value: asked } = useGroupRead('groups.requests.list', offers('groups.requests.list') ? { groupId, channelId, conversationId } : undefined)
+  const { value: asked } = useGroupRead('groups.requests.list', offers('groups.requests.list') ? { groupId, channelId, conversationId } : undefined, useMessagesIn(groupId))
   const { cards } = useApprovals()
   // A private draft under a message is found where it was begun. Nothing is looked for where none can be.
   const drafts = useSyncExternalStore(chat?.store.subscribe ?? never, () => chat?.store.getState().drafts)
@@ -473,7 +474,9 @@ function About({ view, message }: { view: GroupView; message?: GroupDisplayMessa
   return (
     <blockquote className="group-private-about" dir="auto">
       <strong>{name ?? 'Former member'}</strong>
-      <span>{message.text}</span>
+      <div className="group-message-text">
+        <GroupMessageText text={message.text} by="bot" />
+      </div>
     </blockquote>
   )
 }

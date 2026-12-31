@@ -16,6 +16,7 @@ import {
   registerApiProvider,
   registerBuiltInApiProviders
 } from '@earendil-works/pi-ai/compat'
+import { installVercelGateway } from '../../../providers/vercelGateway'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { builtinDefinition, builtinOptionsOf, isSlimBuiltin } from './slimBuiltins'
 import { createBashToolDefinition, createLocalBashOperations, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
@@ -23,7 +24,7 @@ import { guardProvider, guardStreams, isGuarded, type GuardObserver, type Reques
 import { BUDGET_EXHAUSTED, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED } from './messages'
 import { refusalText } from '../../../run/mcp/appTools/refusal'
 import { brokerOAuth, type PiCredentialPost } from './oauth'
-import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
+import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../../piReservation'
 import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
 import { askingSmaller, pinnedStreams } from '../../../providers/local/http'
 import {
@@ -64,7 +65,7 @@ import {
  * - **Requests (PR 4 §5a).** Every model request the guard admits, compactions, summaries and Pi's
  *   own retries included, is charged first through `/pi/request`; a refusal or an unreachable
  *   endpoint ends it with a fixed text Pi does not retry, before any network I/O. The charge
- *   carries the request's input bound and final wire cap (`reservation.ts`); when the live turn
+ *   carries the request's input bound and final wire cap (`harness/piReservation.ts`); when the live turn
  *   has token or USD limits (PR 4 §5b) Mousse answers with a grant that sizes it (`guard.ts`), and
  *   `/pi/settle` ends it.
  */
@@ -354,6 +355,7 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
   // Mousse is the only OAuth refresher: every OAuth provider's `refresh` asks Mousse (`oauth.ts`).
   const credential: PiCredentialPost = (request, signal) => call('credential', request, signal)
   const builtins = new Map(builtinProviders().map((provider) => [provider.id, brokerOAuth(provider, credential)]))
+  installVercelGateway(builtins.get('vercel-ai-gateway'))
   /** The instance's provider, guarded. A local server's request sent again passes the guard and the gate again. */
   const guardedInstance = (): Provider => {
     const provider = guardProvider(instanceProvider(catalog, builtins), observer, gate)

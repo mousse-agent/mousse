@@ -20,24 +20,26 @@ export function appletFrameHeight(reported: unknown): number | null {
  */
 export interface AppletBotRef { botId: string; messageId: string }
 export interface AppletIdentity { threadId: string; appletId: string; revisionId: string; bot?: AppletBotRef }
-export interface AppletMountRequest extends AppletIdentity { sourceHash: string; appearance?: AppletAppearance; host?: 'transcript' | 'panel' }
+export interface AppletMountRequest extends AppletIdentity { sourceHash: string; appearance?: AppletAppearance }
 /** What a mount answers. `readOnly`: an applet of another computer's bot shown from the copy here while that computer is away. */
-export type AppletMounted = { runtimeId: string; src: string; readOnly?: true } | { busy: true }
+export interface AppletMounted { runtimeId: string; src: string; readOnly?: true }
 /**
  * What the window hears about one of its applets. `wheel`: a wheel turn the applet could not use (the browser chained
  * it on to the conversation); `deltaY` in CSS pixels. `escape`: the person pressed Escape in the applet, which gives the
  * keyboard back to the thread.
  */
 export interface AppletUiEvent { runtimeId: string; type: 'ready' | 'resize' | 'error' | 'conversation-input' | 'state-changed' | 'wheel' | 'escape' | 'released'; height?: number; message?: string; text?: string; deltaY?: number }
+/**
+ * Where a running applet's card is: `shown` on screen; `near` close to it, or on it in a window nobody sees (minimized,
+ * hidden), so it rests but always keeps running; `away` farther off, where only the last few stay ready.
+ */
+export const APPLET_SIGHTS = ['shown', 'near', 'away'] as const
+export type AppletSight = (typeof APPLET_SIGHTS)[number]
 export interface AppletApi {
   get(input: AppletIdentity): Promise<Pick<AppletBundle, 'appletId' | 'revisionId' | 'sourceHash' | 'title' | 'description' | 'source'>>
-  /**
-   * Prepares the applet's page; `src` is the one address the window's `<webview>` for it may load. `busy`: every slot
-   * holds an applet on screen; try again once one is unmounted or leaves the screen.
-   */
+  /** Prepares the applet's page; `src` is the one address the window's `<webview>` for it may load. */
   mount(input: AppletMountRequest): Promise<AppletMounted>
-  /** The applet's card left the screen (it may be released for a newer applet) or came back. */
-  visible(input: {runtimeId: string; visible: boolean}): Promise<void>
+  sight(input: {runtimeId: string; sight: AppletSight}): Promise<void>
   appearance(input:{runtimeId:string;appearance:AppletAppearance}):Promise<void>
   unmount(input: {runtimeId:string}): Promise<void>
   export(input: AppletIdentity & {format:'html'|'source'|'png';runtimeId?:string;appearance?:AppletAppearance}): Promise<{cancelled:boolean}>

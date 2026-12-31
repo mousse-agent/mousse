@@ -12,7 +12,7 @@ let botId: string
 
 beforeEach(async () => {
   f = botFixture()
-  ;({ botId } = await createBot(f))
+  ;({ botId } = await createBot(f, { reply: 'Hi.' }))
 })
 afterEach(() => { vi.restoreAllMocks(); f.close() })
 

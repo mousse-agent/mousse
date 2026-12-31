@@ -28,6 +28,9 @@ export type FloatingPlacement =
   | 'right-end'
   | 'left-start'
   | 'left-end'
+  /** Beside the anchor, on its right and level with its top, growing upward where there is no room under it; with no room
+   *  beside it, under it (or above it). */
+  | 'beside'
 
 export interface FloatingPositionOptions {
   open: boolean
@@ -40,6 +43,10 @@ export interface FloatingPositionOptions {
   deps?: unknown[]
   /** Give the layer the anchor's width, so a menu never spills past the control that opened it. */
   matchAnchorWidth?: boolean
+  /** An element around the anchor (the closest match) the layer stays inside, as it does the window, also as it grows. */
+  within?: string
+  /** The anchor was scrolled out of `within`. */
+  onAnchorGone?: () => void
 }
 
 /**
@@ -54,7 +61,9 @@ export function useFloatingPosition({
   gap = 8,
   padding = 8,
   deps = [],
-  matchAnchorWidth = false
+  matchAnchorWidth = false,
+  within,
+  onAnchorGone
 }: FloatingPositionOptions): CSSProperties {
   const [style, setStyle] = useState<CSSProperties>({
     position: 'fixed',
@@ -76,6 +85,7 @@ export function useFloatingPosition({
       return
     }
 
+    let upward: boolean | undefined
     const update = () => {
       const anchor = anchorRef.current
       const content = contentRef.current
@@ -86,6 +96,15 @@ export function useFloatingPosition({
       const width = matchAnchorWidth ? anchorRect.width : undefined
       if (width !== undefined) content.style.width = `${width}px`
       const contentRect = content.getBoundingClientRect()
+      const room = { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight }
+      const around = within && anchor.closest(within)?.getBoundingClientRect()
+      if (around) {
+        if (anchorRect.bottom < around.top || anchorRect.top > around.bottom) return onAnchorGone?.()
+        room.top = Math.max(room.top, around.top)
+        room.left = Math.max(room.left, around.left)
+        room.right = Math.min(room.right, around.right)
+        room.bottom = Math.min(room.bottom, around.bottom)
+      }
       const preferAbove = placement.startsWith('above')
       const preferBelow = placement.startsWith('below')
       const preferRight = placement.startsWith('right')
@@ -96,7 +115,14 @@ export function useFloatingPosition({
       let top: number
       let left: number
 
-      if (horizontal) {
+      if (placement === 'beside') {
+        const fits = anchorRect.right + gap + contentRect.width <= room.right - padding
+        left = fits ? anchorRect.right + gap : anchorRect.left
+        top = fits ? anchorRect.top : anchorRect.bottom + gap
+        // Beside it, it keeps the way it first grew: as it grows more, it moves only as far as it has to.
+        if (upward === undefined || !fits) upward = top + contentRect.height > room.bottom - padding
+        if (upward) top = (fits ? anchorRect.bottom : anchorRect.top - gap) - contentRect.height
+      } else if (horizontal) {
         left = preferRight
           ? anchorRect.right + gap
           : anchorRect.left - contentRect.width - gap
@@ -105,9 +131,9 @@ export function useFloatingPosition({
           : anchorRect.top
 
         // Flip horizontally if the preferred side doesn't fit.
-        if (preferRight && left + contentRect.width > window.innerWidth - padding) {
+        if (preferRight && left + contentRect.width > room.right - padding) {
           left = anchorRect.left - contentRect.width - gap
-        } else if (preferLeft && left < padding) {
+        } else if (preferLeft && left < room.left + padding) {
           left = anchorRect.right + gap
         }
       } else {
@@ -119,16 +145,16 @@ export function useFloatingPosition({
           : anchorRect.left
 
         // Flip vertically if the preferred side doesn't fit.
-        if (preferAbove && top < padding) {
+        if (preferAbove && top < room.top + padding) {
           top = anchorRect.bottom + gap
-        } else if (preferBelow && top + contentRect.height > window.innerHeight - padding) {
+        } else if (preferBelow && top + contentRect.height > room.bottom - padding) {
           top = anchorRect.top - contentRect.height - gap
         }
       }
 
       // Clamp into viewport.
-      top = Math.max(padding, Math.min(top, window.innerHeight - contentRect.height - padding))
-      left = Math.max(padding, Math.min(left, window.innerWidth - contentRect.width - padding))
+      top = Math.max(room.top + padding, Math.min(top, room.bottom - contentRect.height - padding))
+      left = Math.max(room.left + padding, Math.min(left, room.right - contentRect.width - padding))
 
       setStyle({
         position: 'fixed',
@@ -146,12 +172,15 @@ export function useFloatingPosition({
     const frame = window.requestAnimationFrame(update)
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
+    const observer = within && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null
+    if (contentRef.current) observer?.observe(contentRef.current)
     return () => {
       window.cancelAnimationFrame(frame)
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
+      observer?.disconnect()
     }
-  }, [open, placement, gap, padding, anchorRef, contentRef, matchAnchorWidth, ...deps])
+  }, [open, placement, gap, padding, anchorRef, contentRef, matchAnchorWidth, within, onAnchorGone, ...deps])
 
   return style
 }

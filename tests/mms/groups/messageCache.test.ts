@@ -43,6 +43,7 @@ import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthServ
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import type { SecretCodec } from '../../../src/mms/providers/secretCodec'
 import { registerGroupWatch } from '../../../src/mms/groups/registerMethods'
+import { validCached } from '../../../src/mms/groups/validation'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
@@ -111,7 +112,7 @@ function reply(s: Server, op: string, input: Record<string, string>): unknown {
     }
   if (op === 'groups.leave') return { result: { revision: '2' } }
   if (op === 'groups.watch') return { result: { groupId: input.groupId, channels: (input.channelIds as unknown as string[]).map((channelId) => ({ channelId, head: '0' })) } }
-  const all = (s.messages.get(`${input.groupId}/${input.channelId}`) ?? []).map((text, i) => ({ messageId: hex(s.ids + i), sequence: String(i + 1), memberId: JO, text }))
+  const all = (s.messages.get(`${input.groupId}/${input.channelId}`) ?? []).map((text, i) => ({ messageId: hex(s.ids + i), sequence: String(i + 1), memberId: JO, text, created: i + 1, committed: i + 1001 }))
   const head = all.length
   const kept = all.slice(s.floor)
   const floor = s.floor ? { floor: String(s.floor) } : {}
@@ -208,6 +209,7 @@ describe('kept Group messages', () => {
       members: [{ memberId: JO, name: 'Jo' }]
     })
     expect(again.texts()).toEqual(['m1', 'm2', 'm3'])
+    expect(again.groups.cached({ groupId: G, channelId: GENERAL }).page?.messages.map((m) => m.committed)).toEqual([1001, 1002, 1003])
     expect(s.asked).toEqual(['groups.list', 'groups.list'])
     // Someone who wrote nothing here is not written to disk.
     expect(readableNow().map((file) => file.text).join()).not.toContain('Silent')
@@ -1063,6 +1065,13 @@ describe('kept Group messages', () => {
     app.cache.sweep()
     expect(app.texts()).toBeNull()
     expect(codec.asked).toBe(0)
+  })
+
+  it('of a build that kept no times are not used: they are read again, with their times', () => {
+    const message = { messageId: hex(1), sequence: '1', memberId: JO, text: 'm1' }
+    const kept = { groupId: G, channelId: GENERAL, myMemberId: ME, meta: false, days: 0, keptUntil: 1, seen: [{ from: '0', at: 1, last: 1 }], head: '1', members: [], bots: [] }
+    expect(validCached({ ...kept, v: 2, messages: [{ ...message, created: 1, committed: 2 }] })).toBe(true)
+    expect(validCached({ ...kept, v: 1, messages: [message] })).toBe(false)
   })
 
   it('left unencrypted by an earlier build are deleted at once, never read', async () => {

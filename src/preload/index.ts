@@ -22,6 +22,7 @@ import type { RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
+import type { SpeechConnections } from '../shared/speechProviders'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
 import type { LocalSttModelId, LocalSttModelStatus, ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../shared/dictation'
 import type { WindowResizeEdge } from '../shared/windowResize'
@@ -453,7 +454,7 @@ const api = {
   applets: {
     get: input => invoke('applets:get', input),
     mount: input => invoke('applets:mount', input),
-    visible: input => invoke('applets:visible', input),
+    sight: input => invoke('applets:sight', input),
     appearance: input => invoke('applets:appearance', input),
     unmount: input => invoke('applets:unmount', input),
     export: input => invoke('applets:export', input),
@@ -1705,8 +1706,12 @@ const api = {
       invoke('webTools:clearApiKey', service)
   },
   providers: {
+    /** The providers this computer can use for speech, never their keys. */
+    speechConnections: (): Promise<SpeechConnections> => invoke('providers:speechConnections'),
     setSpeechKey: (providerId: string, apiKey: string | null, replace: boolean): Promise<void> =>
       invoke('providers:setSpeechKey', providerId, apiKey, replace),
+    /** Reads a provider's list of speech models again now. How it went comes with the voice models (`VoiceModel.list`). */
+    refreshSpeechModels: (providerId: string): Promise<void> => invoke('providers:refreshSpeechModels', providerId),
     getUsage: () => invoke('providers:getUsage'),
     /** Every provider the usage page shows, with its last reading, before any is read. */
     usageSlots: (): Promise<UsageSlotsResponse> => invoke('providers:usageSlots'),

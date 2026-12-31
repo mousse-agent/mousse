@@ -58,13 +58,13 @@ function openTestOrchestrator(profileHome: string, ...collaborators: Collaborato
 const fixtureDatabases = new WeakMap<ThreadDataStore, { path: string; close: Array<() => Promise<void>> }>()
 
 /** A test orchestrator with the given durable thread store and provider adapters. */
-export function createOrchestrator(home: string, store: ThreadDataStore, adapters: ProviderAdapter[] = [], engine?: RunEngine, questions?: UserQuestionService): OrchestratorService {
+export function createOrchestrator(home: string, store: ThreadDataStore, adapters: ProviderAdapter[] = [], engine?: RunEngine, questions?: UserQuestionService, stats?: import('../../src/mms/stats/LineEditStatsStore').LineEditStatsStore): OrchestratorService {
   process.env.MOUSSE_HOME = home
   const settings = () => ({ ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, ...PI } })
   const collaborators: Collaborators = [
     new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
     { get: settings, getSettings: settings } as never, { getConnectedProviders: () => [] } as never,
-    undefined, undefined, undefined, undefined, undefined, undefined, { questions }
+    undefined, undefined, undefined, undefined, stats, undefined, { questions }
   ]
   let startWorker: (() => void) | undefined
   let orch: OrchestratorService

@@ -102,7 +102,7 @@ it('a file handed over beside the name question goes out when the owner writes a
   steer.attached()
   writeFileSync(join(f.bots.filesFolder(quill.botId), 'plan.md'), 'Day 1')
   await f.bots.service.chatSend({ botId: quill.botId, text: 'When do we meet?', clientRequestId: 'meet' })
-  steer.accepted(steer.take()!.token, { messageId: 't-1', text: 'Your plan: [plan.md](plan.md)\n[[ask-name]] What should I call you?' })
+  steer.accepted(steer.take()!.token, [{ messageId: 't-1', text: 'Your plan: [plan.md](plan.md)\n[[ask-name]] What should I call you?', since: new Date(f.clock.now).toISOString() }])
   await finish(f, turn.payload, 'completed', { text: 'At three.', messageId: 't-2' })
   const said = chatOf(f, quill.botId).filter((row) => row.activationId === turn.activation.id && row.author === 'bot')
   expect(said.map((row) => [row.text, row.attachments?.map((file) => file.name)])).toEqual([['Your plan: plan.md', ['plan.md']], ['At three.', undefined], [OWNER_NAME_FALLBACK_QUESTION, undefined]])

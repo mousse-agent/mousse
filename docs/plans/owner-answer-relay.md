@@ -102,7 +102,7 @@ one question keeps the shape above, unchanged. What changes:
   clear line, so the check stays right if the card's limit grows. With two or more, the bot's question keeps every
   question in the thread's order (`relay.parts`): its words, its options, and its buttons when they fit, by the same
   rule as one question. The bubble names the thread. Under it, each question in the thread's own words, with its
-  buttons (or its options listed as plain text, as above), and "Other…" for words. Then one Send, which stays off
+  buttons (or its options listed as plain text, as above), and an "Other…" field for words. Then one Send, which stays off
   until every question has an answer.
 - **Binding.** Send is one owner message (`bots.questions.answer` with `answers`, one per question in the card's
   order). It is written in the same `bots.chat.send` transaction that answers the question with every part

@@ -25,7 +25,8 @@ export interface BotTurnDispatcher {
   /** The dispatch's run ended (the executor saw it terminal); `text` is the final message, if any. */
   /** `messageId`: the thread's message holding `text` (`OrchestratorResponse.messageId`). */
   /** `unanswered`: a steer cut the turn and the model wrote nothing after it (`TurnResult.steerUnanswered`). */
-  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean }): void
+  /** `written`: everything the turn wrote, its final message included, however it ended. */
+  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean; written?: readonly BotTurnWords[] }): void
   /** The bot's name when `threadId` is one of its threads: ordinary sends there are refused. */
   ownerOf(threadId: string): string | undefined
   /** The chat thread (home) of the bot `threadId` is one of, if it is a bot's: its chat replies' events are filtered. */
@@ -134,6 +135,17 @@ export interface PreparedBotTurn {
  */
 export const BOT_COMPACTION_HOLD_MS = 3 * 60_000
 
+/** A finished text of a bot's turn: a row of its thread, which its owner could read as it was written. */
+export interface BotTurnWords {
+  /** The thread's message. */
+  messageId: string
+  text: string
+  /** When its first words came. */
+  since: string
+  /** The turn ended in the middle of it. */
+  cut?: true
+}
+
 /**
  * The engine's side of a bot turn's steer (`PreparedBotTurn.steer`). Nothing in it widens the turn's grant: it adds
  * text to the conversation and nothing else. Taken text is delivered at least once, usually once: `accepted` marks it
@@ -147,11 +159,8 @@ export interface BotTurnSteer {
   peek(): string | undefined
   /** Takes what waits: its text, the token it is accepted or handed back by, and whether a voice chat's message is in it. */
   take(): { text: string; token: string; spoken?: SpokenOn } | undefined
-  /**
-   * The model read what `token` names: delivered, once. `reply`: the reply it had written by then (the thread's row
-   * `messageId`), which the owner sees as it stands.
-   */
-  accepted(token: string, reply?: { messageId: string; text: string }): void
+  /** The model read what `token` names: delivered, once. `written`: what the turn had written by then. */
+  accepted(token: string, written?: readonly BotTurnWords[]): void
   /** The runtime could not give it to the turn: it waits again. */
   handedBack(token: string): void
   /** The runtime compacted the turn's context: the memory pack and the job's brief go in again at the next safe point. */

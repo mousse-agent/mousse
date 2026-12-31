@@ -55,7 +55,7 @@ const ANY_TURN = Symbol('any turn')
 export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendOptions, 'after'> & { requestId: string }) => Promise<void>,
   { read, subscribe, conversation }: ReplySource): VoiceTarget {
   const replyListeners = new Set<(reply: VoiceReply) => void>()
-  const finalListeners = new Set<(rowId: string) => void>()
+  const finalListeners = new Set<(rowId: string, final: true | 'end') => void>()
   const endListeners = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
   const statusListeners = new Set<() => void>()
   /** What was said and not read yet, in order. The answer is the one written after the last of them. */
@@ -117,7 +117,8 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
     const completed = new Set<string>()
     if (initial.settledTurnId) completed.add(initial.settledTurnId)
     const visible = new Map<string, string>()
-    const finals = new Set<string>()
+    /** The words each row was final with. */
+    const finals = new Map<string, string>()
     /** The answer a turn's rows belong to now, once words were read in the middle of it. */
     const answers = new Map<string, string>()
     let answerCount = 0
@@ -200,9 +201,9 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
       }
       const emit = (row: VoiceReply): void => {
         emitText(row)
-        if (!row.final || finals.has(row.rowId)) return
-        finals.add(row.rowId)
-        for (const listener of finalListeners) listener(row.rowId)
+        if (!row.final || finals.get(row.rowId) === row.text) return
+        finals.set(row.rowId, row.text)
+        for (const listener of finalListeners) listener(row.rowId, row.final)
       }
       const emitText = (row: VoiceReply): void => {
         if (visible.get(row.rowId) === row.text) return
@@ -217,7 +218,7 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
             if (turnId === row.turnId) break
           }
         }
-        for (const listener of replyListeners) listener(answerId === row.turnId ? row : { ...row, turnId: answerId, sourceTurnId: row.turnId })
+        for (const listener of replyListeners) listener(answerId === row.turnId ? row : { ...row, turnId: answerId })
       }
       active = next.activeTurnId
       setStatus(next)

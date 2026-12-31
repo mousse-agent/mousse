@@ -27,9 +27,11 @@ interface ModelStates {
   computers: Record<string, ComputerAnswer>
   /** Downloads on other computers asked for from this window, by `placeKey` and model: newer than the answer. */
   asked: Record<string, LocalModelState>
+  /** How many times each computer was asked to say its models again, by its node id. */
+  again: Record<string, number>
 }
 
-export const useModelStates = create<ModelStates>(() => ({ here: {}, computers: {}, asked: {} }))
+export const useModelStates = create<ModelStates>(() => ({ here: {}, computers: {}, asked: {}, again: {} }))
 
 export const placeKey = (kind: PhoneSpeechKind, node: string): string => `${kind}|${node}`
 export const askedKey = (kind: PhoneSpeechKind, node: string, modelId: string): string => `${kind}|${node}|${modelId}`
@@ -65,6 +67,19 @@ export function useLocalModels(kind: PhoneSpeechKind): void {
   }, [kind])
 }
 
+/** Reads the models of `node` again where they are shown: its providers changed. */
+export function readComputerAgain(node: string): void {
+  useModelStates.setState(({ again }) => ({ again: { ...again, [node]: (again[node] ?? 0) + 1 } }))
+}
+
+/** What `node` uses and has right now, also when that changed there since it was last read; undefined when it does not answer. */
+export async function readComputerNow(kind: PhoneSpeechKind, node: string): Promise<PhoneSpeechOptions | undefined> {
+  const offer = await fetchRemoteSpeechOptions(node, kind).catch(() => undefined)
+  // An answer about the model this computer asks for has that model's voices: it is left as it is.
+  if (offer && !useModelStates.getState().computers[placeKey(kind, node)]?.model) setComputer(kind, node, { offer, failed: undefined })
+  return offer
+}
+
 /** Waits before each new try to list the models of a computer that is online but did not answer. */
 const RETRY_DELAYS_MS = [3_000, 6_000, 12_000, 30_000]
 /** How often a download that computer started by itself is looked at again. */
@@ -79,7 +94,8 @@ export interface AskedComputer {
 
 /** Asks each of `computers` that is online for its models of `kind`, again until it answers, while shown. */
 export function useComputerModels(kind: PhoneSpeechKind, computers: readonly AskedComputer[]): void {
-  const key = JSON.stringify(computers.filter((computer) => computer.online).map(({ node, model }) => ({ node, model })))
+  const again = useModelStates((state) => state.again)
+  const key = JSON.stringify(computers.filter((computer) => computer.online).map(({ node, model }) => ({ node, model, again: again[node] })))
   useEffect(() => {
     const controller = new AbortController()
     const timers = new Set<number>()
@@ -120,7 +136,7 @@ export function theirsNow(kind: PhoneSpeechKind, node: string, change: Partial<P
   const { offer, model } = useModelStates.getState().computers[placeKey(kind, node)] ?? {}
   if (!offer) return
   // The voices in an answer about the model this computer asks for are that model's: what `node` uses itself says nothing about them.
-  setComputer(kind, node, { offer: { ...offer, ...change, ...(model ? { voice: offer.voice, modelVoices: offer.modelVoices } : {}) } })
+  setComputer(kind, node, { offer: { ...offer, ...change, ...(model ? { voice: offer.voice, modelVoices: offer.modelVoices, modelVoiceLabels: offer.modelVoiceLabels } : {}) } })
 }
 
 const running = new Map<string, AbortController>()

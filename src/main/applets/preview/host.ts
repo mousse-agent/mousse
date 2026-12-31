@@ -127,7 +127,7 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
   const listeners = new Map<string, (event: AppletRuntimeEvent) => void>()
   // The frame being rendered hears of its page as soon as it attaches, before the page can log anything.
   let onGuest: ((guest: WebContents) => void) | undefined
-  const manager = new AppletRuntimeManager(window, (event) => listeners.get(event.runtimeId)?.(event), { watchUnshown: true })
+  const manager = new AppletRuntimeManager(window, (event) => listeners.get(event.runtimeId)?.(event), { watchUnshown: true, direct: true })
   window.webContents.on('will-attach-webview', (event, preferences, params) => {
     if (!isAppletWebviewSource(params.src) || !manager.attach(preferences, params)) event.preventDefault()
   })

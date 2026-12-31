@@ -91,7 +91,7 @@ import { botThreadReach } from './run/mcp/appTools/thread'
 import { openPersonalBots } from './bots/activation/open'
 import { botApiHost, createBotInternet, type BotInternet } from './bots/activation/connectivity'
 import { createBotActivitySink } from './bots/activity/BotActivitySink'
-import { isStepMessage } from './bots/activity/statusLine'
+import { isStepMessage, turnWords } from './bots/activity/statusLine'
 import { publishedApplets } from './bots/chat/replyApplets'
 import { botFilesFolder } from './bots/grants/compile'
 import { BotImageMaker } from './bots/images/BotImageMaker'
@@ -879,6 +879,7 @@ export class MmsProfileServices {
     this.fileService = new FileService()
     this.gitService = new GitService()
     this.lineEditStats = new LineEditStatsStore(homeDir)
+    this.providerAuth.chatTokens = (providerId) => this.lineEditStats.providerDays(providerId)
 
     const repoRoot = opts?.repoRoot ?? process.env.MOUSSE_REPO_ROOT ?? process.cwd()
     this.worktrees = new WorktreeManager(repoRoot, shared.installationHome)
@@ -1079,6 +1080,9 @@ export class MmsProfileServices {
       profileHome: homeDir,
       // Read when the owner answers a card, long after both are there.
       groupStillAlone: (asked) => this.groupResponders.stillAlone(asked),
+      threadWords: (threadId, runId) => turnWords(this.threads.loadThreadData(threadId).messages.map((row) =>
+        row.turnId === runId && row.streaming ? { ...row, streaming: false, incomplete: true } : row
+      ), runId),
       webPictures: () => this.webPictures,
       applets: () => this.applets,
       backgroundJobs,

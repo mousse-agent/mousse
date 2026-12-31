@@ -35,6 +35,7 @@ export interface StreamingReadOptions {
   botId?: string
   highlightKey?: string
   onPlaying?: () => void
+  onIdle?: () => void
   onError?: (message: string) => void
   onHeard?: SpeakOptions['onHeard']
   /** It is heard once this one is over, instead of cutting it off. */
@@ -151,6 +152,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         transition(mine.pause.paused ? 'pause' : 'ready', mine)
         lifecycle?.onPlaying?.()
       },
+      ...(lifecycle?.onIdle ? { onIdle: () => { if (session === mine) lifecycle.onIdle!() } } : {}),
       onLevels: (levels) => {
         if (session === mine) set({ levels })
       },

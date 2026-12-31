@@ -4,7 +4,11 @@
  * previous heuristic (scrollTop went down, so the user left) misfired on every
  * programmatic write and layout shift.
  */
-export type FollowMode = "following-end" | "free";
+export type FollowMode =
+  | "following-end"
+  /** Following, and still for as long as the reader takes words from it (`watchReading`). */
+  | "held"
+  | "free";
 
 export type Intent = "scroll-away" | "scroll-toward" | null;
 
@@ -76,6 +80,7 @@ export type FollowEvent =
   | { type: "new-turn" }
   | { type: "jump-to-latest" }
   | { type: "navigate" }
+  | { type: "reading"; reading: boolean }
   | { type: "thread-open"; initial: "bottom" | "top" };
 
 /**
@@ -95,7 +100,7 @@ export function nextComposerCompact(
   compact: boolean,
   input: { mode: FollowMode; distanceFromEnd: number },
 ): boolean {
-  if (input.mode === "following-end") return false;
+  if (input.mode !== "free") return false;
   if (input.distanceFromEnd > COMPOSER_FOLD_DISTANCE) return true;
   return compact;
 }
@@ -106,12 +111,16 @@ export function reduceFollow(mode: FollowMode, event: FollowEvent): FollowMode {
       return event.intent === "scroll-away" ? "free" : mode;
     case "scroll":
       if (event.programmatic) return mode;
-      return event.atBottom ? "following-end" : "free";
+      if (!event.atBottom) return "free";
+      return mode === "held" ? mode : "following-end";
     case "new-turn":
     case "jump-to-latest":
       return "following-end";
     case "navigate":
       return "free";
+    case "reading":
+      if (mode === "free") return mode;
+      return event.reading ? "held" : "following-end";
     case "thread-open":
       return event.initial === "bottom" ? "following-end" : "free";
   }

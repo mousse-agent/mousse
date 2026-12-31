@@ -376,7 +376,7 @@ export type ClaudeSubscriptionChatInput = {
    */
   delivery?: TurnDeliveryPort
   /** A batch is read: the reply's rows split there. */
-  onSteerRead?: () => void
+  onSteerRead?: (cut?: boolean) => void
   /**
    * The turn has no reply of the model's to show when it wrote none (`TurnResult.noReply`): it ended at the aborted
    * result of a Send now's interrupt (`LiveRun.sendNowAbort`), or it was opened for a finished background task and
@@ -4006,6 +4006,7 @@ export class ClaudeSubscriptionProviderService {
     let holdTimer: ReturnType<typeof setInterval> | undefined
     let unregister: (() => void) | undefined
     let interruptRequested = false
+    let writingReply = false
     /**
      * Steers pushed into the live turn, by message id. Pushed is not read: a steer is accepted only once the model
      * answers it (`LiveRun.onRead`), never because a message started or Claude Code took it for its next request (a
@@ -4095,8 +4096,13 @@ export class ClaudeSubscriptionProviderService {
       const token = batch.token
       const images = [...batch.images]
       const steered = (): void => {
-        input.onSteerRead?.()
+        // An interrupt already in flight when text began may still have cut it.
+        input.onSteerRead?.(writingReply)
         delivery.consumed(token)
+        if (writingReply) {
+          writingReply = false
+          delivery.writingReply?.(false)
+        }
       }
       // On a bot's turn a call its gate let start that Mousse has not seen announced yet keeps it back too.
       const canProceed = (): boolean => !turn.locked?.busy && batch.canProceed()
@@ -4785,7 +4791,20 @@ export class ClaudeSubscriptionProviderService {
               if (!frames.sessionId && message.session_id === options.resume && turnOutput.bufferedModelOutput)
                 frames.sessionId = message.session_id
               // Buffered older-CLI frames are released together with the result that identifies their turn.
-              for (const frame of routed) observe(frame, false)
+              for (const frame of routed) {
+                // Only a one-shot chat interrupts to steer. Hold it from the first visible word until
+                // the message ends, or a tool takes over (its own gate now decides when to steer).
+                const event = locked?.authority.lane === 'chat' && frame.type === 'stream_event' && !frame.parent_tool_use_id ? frame.event : undefined
+                if (!writingReply && event?.type === 'content_block_delta' && event.delta.type === 'text_delta' && event.delta.text.trim()) {
+                  writingReply = true
+                  input.delivery?.writingReply?.(true)
+                }
+                observe(frame, false)
+                if (writingReply && (event?.type === 'message_stop' || (event?.type === 'content_block_start' && event.content_block.type === 'tool_use'))) {
+                  writingReply = false
+                  input.delivery?.writingReply?.(false)
+                }
+              }
               if (sessionLost) throw sessionLost
               if (message.type === 'result' && routed.includes(message)) {
                 if (
@@ -4825,7 +4844,10 @@ export class ClaudeSubscriptionProviderService {
           const completed = query
           query = undefined
           // The query is over: what waits for the turn's end restarts it.
-          if (!interruptRequested && !controller.signal.aborted) await input.delivery?.atBoundary()
+          if (!interruptRequested && !controller.signal.aborted) {
+            writingReply = false
+            await input.delivery?.atBoundary()
+          }
           if (!detached) closeOneShot(completed)
           if (!steers.length) {
             if (steerUnanswered) input.onSteerUnanswered?.()

@@ -166,7 +166,7 @@ export interface PiRequestRequest {
   spend?: PiSpendRequest
 }
 
-/** One request's reservation ask (`harness/pi/reservation.ts` computes every number). */
+/** One request's reservation ask (`harness/piReservation.ts` computes every number). */
 export interface PiSpendRequest {
   /** Upper bound of the input tokens. */
   inputBound: number | null

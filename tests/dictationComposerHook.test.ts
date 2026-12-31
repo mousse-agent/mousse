@@ -296,10 +296,12 @@ describe('the first microphone click, with no model chosen yet', () => {
   it.each([
     ['openai', { source: 'provider', providerId: 'openai', modelId: 'whisper-1' }],
     ['openrouter', { source: 'local', modelId: RECOMMENDED_STT_MODEL_ID }],
+    ['speech-elevenlabs', { source: 'local', modelId: RECOMMENDED_STT_MODEL_ID }],
     ['local-server', { source: 'local', modelId: RECOMMENDED_STT_MODEL_ID }]
   ])('sends a voice to %s only as before, or once the person picked it', async (providerId, expected) => {
     offer({ downloaded: true })
-    const listed = { providerId, providerLabel: providerId, modelId: 'whisper-1', label: 'whisper-1', can: { listen: true } }
+    const modelId = providerId === 'speech-elevenlabs' ? 'scribe_v3' : 'whisper-1'
+    const listed = { providerId, providerLabel: providerId, modelId, label: modelId, can: { listen: true } }
     window.mousse.settings.getOptions = (async () => ({ voiceModels: [listed] })) as never
     expect(await firstDictationModel(() => undefined)).toMatchObject(expected)
   })

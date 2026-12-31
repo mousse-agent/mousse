@@ -13,6 +13,7 @@ import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
 import type { SecformExpiry, SecretShareView } from '../../secform'
 import type { SecretKeep, SecretRequestView } from '../../secretRequests'
+import type { SentQuoteSource } from '../../quoteSources'
 
 /**
  * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
@@ -315,7 +316,7 @@ export interface BotsPersonalV2Api {
      */
     result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; stale?: true; open?: BotChatMessage[] }
   }
-  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; questionId?: string }; result: { message: BotChatMessage } }
+  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; quotes?: SentQuoteSource[] }; result: { message: BotChatMessage } }
   'bots.chat.stop': { params: { botId: string; activationId?: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }
@@ -361,10 +362,11 @@ export interface BotsPersonalV2Api {
    */
   'bots.chainHold.answer': { params: { botId: string; holdId: string; answer: 'continue' | 'stop' }; result: { sent: number; stopped: number; failed: number } }
   /**
-   * The owner's tap on one of a question's answers (`choice`), or their answers to a card of a thread's questions
-   * (`answers`, one per question in its order, sent together: docs/plans/owner-answer-relay.md).
+   * The owner's answer to one question, given on it: a tap on one of its answers (`choice`), their own words (`text`), or
+   * their answers to a card of a thread's questions (`answers`, one per question in its order, sent together:
+   * docs/plans/owner-answer-relay.md).
    */
-  'bots.questions.answer': { params: { botId: string; questionId: string; choice?: string; answers?: BotCardAnswer[]; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
+  'bots.questions.answer': { params: { botId: string; questionId: string; choice?: string; text?: string; answers?: BotCardAnswer[]; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
   /**
    * The owner's Skip on a question in the chat's needs-you slot: it closes with no answer (or the bot's named default),
    * and what asked carries on. `question`: its bubble as it is now ("Skipped").
@@ -471,9 +473,10 @@ export interface BotsPersonalV2EventData {
   'bots.message': { botId: string; message: BotChatMessage }
   /**
    * The live chip of a working activation; null clears it. `status`: what the bot said it is doing now, its latest line
-   * before a step ("Checking prices at Indian stores now"); absent when it said none. Absent from older services.
+   * before a step ("Checking prices at Indian stores now"); absent when it said none. `answers`: the owner's message its
+   * chat turn has read last, told as the turn begins and as it takes in another, before any word written after it.
    */
-  'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string }
+  'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string; answers?: string }
 }
 
 /**
@@ -544,10 +547,10 @@ export interface BotsElsewhereApi {
 }
 
 /**
- * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): the reply's
- * text so far (`text`, assistant rows only), or a new message or step in its thread (`added`) that ends the reply
- * shown, and when that message was made (`timestamp`, that computer's clock; absent from an older one). Display only,
- * never stored; the posted message replaces it.
+ * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): one text of the
+ * turn so far (`text`, assistant rows only) or a step of it, by its thread's row (`messageId`), and when that row began
+ * (`timestamp`, that computer's clock). `answers`: the owner's message the turn had read by then. Display only, never
+ * stored: the message posted from it takes its place (`BotChatMessage.streamedAs`).
  */
 export interface BotReplyEvent {
   botId: string
@@ -559,4 +562,5 @@ export interface BotReplyEvent {
   text?: string
   added: boolean
   timestamp?: string
+  answers?: string
 }

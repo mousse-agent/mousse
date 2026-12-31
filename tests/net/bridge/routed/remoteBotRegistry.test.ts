@@ -86,8 +86,8 @@ function botsThere() {
       events.emit('changed', { botId: id })
     },
     /** The bot (or the owner there) posts a message, or changes one it posted. */
-    post: (id: string, seq: number, text = `message ${seq}`, author: 'bot' | 'owner' = 'bot') => {
-      const message = { id: `bm_${seq}`, seq, at: new Date(1_700_000_000_000 + seq).toISOString(), author, kind: 'reply', text, chips: [] }
+    post: (id: string, seq: number, text = `message ${seq}`, author: 'bot' | 'owner' = 'bot', streamedAs?: string) => {
+      const message = { ...(streamedAs ? { streamedAs } : {}), id: `bm_${seq}`, seq, at: new Date(1_700_000_000_000 + seq).toISOString(), author, kind: 'reply', text, chips: [] }
       // What it wrote is posted: its turn writes no more.
       if (author === 'bot') running.delete(`home-${id}`)
       messages.set(id, [...(messages.get(id) ?? []).filter((each) => each.id !== message.id), message].sort((a, b) => a.seq - b.seq))
@@ -484,7 +484,7 @@ describe('a bot’s chat', () => {
     const from = story().length
     h.drop()
     h.there.write(KEEPER, 'msg_1', 'The servers are')
-    h.there.post(KEEPER, 3, 'The servers are up.')
+    h.there.post(KEEPER, 3, 'The servers are up.', 'bot', 'msg_1')
     h.there.write(KEEPER, 'msg_2', 'Now the', true)
     await h.connect()
     await vi.waitFor(() => expect(story()).toContain('Now the'), soon)
@@ -527,7 +527,7 @@ describe('a bot’s chat', () => {
     await vi.waitFor(() => expect(story()).toEqual(['reread', 'reread', 'The servers']), soon)
     attached.focus('window-3', h.node, KEEPER)
     expect(story()).toEqual(['reread', 'reread', 'The servers', 'The servers'])
-    h.there.post(KEEPER, 3, 'The servers are up.')
+    h.there.post(KEEPER, 3, 'The servers are up.', 'bot', 'msg_1')
     await vi.waitFor(() => expect(story()).toContain('=The servers are up.'), soon)
     const before = heard.length
     attached.focus('window-4', h.node, KEEPER)

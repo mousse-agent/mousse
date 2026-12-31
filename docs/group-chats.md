@@ -100,7 +100,15 @@ loopback address still cannot issue a link.
 - The message being read stays in place when others arrive or are removed. New
   messages scroll into view only at the end of the channel, or after sending one
   from this window.
-- Send plain text with Enter or the send button. Shift+Enter adds a line break.
+- A message shows as formatted text (Markdown): bold, italic, struck out, code, lists,
+  quotes, links and tables. Marks nobody means as such stay as typed, such as
+  `my_file_v2.pdf`, `5*3*2`, `24. December` and `>5`. Copy gives the words as they were
+  written. Notifications and quotes show the words on one line, without marks.
+- The words come from other people and their bots, so showing them loads nothing from the
+  internet: a picture is a link, and links have no site icon. HTML shows as typed.
+  Diagrams, formulas and boxes such as `[!WARNING]` are not drawn. Only links to websites
+  can be pressed, and one whose words are not its address shows the site after them.
+- Send with Enter or the send button. Shift+Enter adds a line break.
   Messages must fit in 16 KiB of UTF-8 and contain at least one character
   outside Unicode White_Space. Valid text is sent without trimming or normalization.
   Admin-only channels hide the composer for members.
@@ -219,8 +227,11 @@ actions you can use. For settings specific to one channel, open **Channel info**
    also lists bots for other channels. Open the bot’s own channel to edit it.
 
 Everyone in the channel can read the answer, which can be several messages. The selected model runs on the bot owner’s
-account. It receives the bot’s instructions and the single message that addressed it with its files, without tools,
-personal memory, other files, private conversations or channel history. Only a personal bot that its own owner asks has tools
+account. It receives the bot’s instructions, the message that addressed it with its files, and the channel's latest
+messages before that one (`earlierMessages.ts`: up to 40, or 32 KiB), without tools, personal memory, other files or
+private conversations. These go to that model's provider too. They are read as the bot's owner, who must be in the
+channel, never from another channel, and mark nothing as read. The bot is told when older ones were left out or when they
+could not be read. Only a personal bot that its own owner asks has tools
 ([below](#tools-of-a-personal-bot)). The picker lists channel bots. Who can ask it is part of the Group, and the
 Group's server checks it before an answer is posted. A bot can appear in #general even when set up for a
 different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
@@ -228,7 +239,7 @@ reaches into another channel.
 
 A bot can ask another bot in its channel. It is told which bots are there, each with a tag (`<@bot ID>`), and writing
 that tag in its answer asks that bot (`botAsks.ts`); people see `@` and the name. A name alone asks nobody. The other
-bot gets only that answer, and answers only if both the person whose message began it and the owner of the bot that
+bot gets only that answer, no earlier messages, and answers only if both the person whose message began it and the owner of the bot that
 asks may ask it, checked again before it posts. The Group's server starts each bot at most once for one person's
 message, so bots can pass a question on (A to B to C) but never in a circle. This needs a Groups client that offers
 `groups.bots.asks` and a server that has it too; without them a bot's mention asks nobody, as before. One message can
@@ -265,6 +276,8 @@ without tools as from any Group bot.
   Group again, and once more right before the call leaves: if someone joined, or the bot or the owner's right to ask it
   is gone, nothing is sent and the card says so. If the Group can't be checked, the card stays. What the tool answers is
   told in the owner's chat, never in the Group. An answer that is cut off takes its card back.
+- **Earlier messages:** while the owner is alone in the Group, the turn gets only the owner's and its own, as it may hold
+  private tools that nobody else's words may steer.
 - **Files of the question:** the turn gets them as any Group bot does: pictures its model takes, text files as quoted
   text, and the names of the rest. They are read from the Group a piece at a time, each only while the bot may still
   answer, and are never kept with the turn. Its tools can't open them, or any other file of the Group. If the question

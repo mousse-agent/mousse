@@ -359,7 +359,8 @@
 
 /* Long lines wrap unless the block's Wrap toggle is off; then they scroll. Command previews and
    tool output keep one line per line. */
-.an-markdown:not(.an-code-no-header, .an-tool-quiet-output) [data-streamdown="code-block"]:not([data-wrap="off"]) :is(pre, code) {
+.an-markdown:not(.an-code-no-header, .an-tool-quiet-output, .an-code-scroll) [data-streamdown="code-block"]:not([data-wrap="off"]) :is(pre, code),
+.an-code-scroll [data-streamdown="code-block"][data-wrap="on"] :is(pre, code) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -545,6 +546,16 @@
 
 .an-markdown .an-md-li {
   padding-left: 2px;
+}
+
+/* An item in paragraphs: each stands on its own, and the line breaks between them, which are not the writer's, draw
+   nothing. */
+.an-markdown .an-md-li:has(> .an-md-p) {
+  white-space: normal;
+}
+
+.an-markdown .an-md-li > .an-md-p {
+  margin-block-end: 0;
 }
 
 .an-markdown .an-md-li + .an-md-li {

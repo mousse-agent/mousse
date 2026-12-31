@@ -128,7 +128,8 @@ export class AttachedBots {
       // The bot's words as they are written: its plain thread links name threads of its computer (`BOT_EVENT_REFS`).
       ...(typeof reply.text === 'string' ? { text: reply.text } : {}),
       added: reply.added,
-      ...(typeof reply.timestamp === 'string' ? { timestamp: reply.timestamp } : {})
+      ...(typeof reply.timestamp === 'string' ? { timestamp: reply.timestamp } : {}),
+      ...(typeof reply.answers === 'string' ? { answers: reply.answers } : {})
     })
   }
 

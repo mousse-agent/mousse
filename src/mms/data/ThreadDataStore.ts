@@ -59,6 +59,7 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { forkThreadFiles } from '../threadFiles/keepCopy'
 import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
+import { withoutQuoteSourcesNote } from '../../shared/quoteSources'
 import { INDEX_FILE } from './threadDb/threadIndex'
 import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
 import { withoutWords } from './threadDb/collections'
@@ -3288,7 +3289,7 @@ export class ThreadDataStore extends EventEmitter {
     const projectName = thread.projectId ? plan.projectNameById.get(thread.projectId) : undefined
     const updatedAt = thread.updatedAt ?? thread.createdAt ?? ''
     for (const message of messages) {
-      const content = showChatOnly(message.content ?? '')
+      const content = showChatOnly(withoutQuoteSourcesNote(message.content ?? ''))
       const lower = content.toLowerCase()
       const exactIndex = lower.indexOf(plan.normalized)
       let index = exactIndex

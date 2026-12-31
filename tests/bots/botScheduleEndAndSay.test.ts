@@ -4,7 +4,7 @@ import { botFixture, chatOf, createBot, T0, type BotFixture } from './botFixture
 let f: BotFixture
 let botId: string
 const MIN = 60_000
-beforeEach(async () => { f = botFixture({ realWipe: true }); ({ botId } = await createBot(f)) })
+beforeEach(async () => { f = botFixture({ realWipe: true }); ({ botId } = await createBot(f, { reply: 'Hi.' })) })
 afterEach(() => { vi.restoreAllMocks(); f.close() })
 
 it.each([false, true])('an unfinished scheduler claim retried after the stale cutoff keeps its time (forget history: %s)', async wipe => {

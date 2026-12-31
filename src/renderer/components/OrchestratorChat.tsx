@@ -119,7 +119,7 @@ import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, SetupRefusedError, threadOnModel } from '../lib/createComposerThread'
-import { saveThreadModel, showNoThread, startAnotherChat, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
+import { archiveThread, saveThreadModel, showNoThread, startAnotherChat, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionMode, workspaceOnDevice } from '../lib/remoteComputers'
@@ -177,6 +177,8 @@ import { newThreadPlace, placeWithoutProject, workspaceInProject, workspaceStayi
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { useProjectSource } from '../lib/sourceControl'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
+import { withoutQuoteSourcesNote } from '../../shared/quoteSources'
+import { withQuoteSources } from '../lib/composerQuotes'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
 import { threadRefusal } from '../lib/threadReference'
 import { isLocalOnlyThread, isSubagentThread } from '../../shared/threadLineage'
@@ -2050,6 +2052,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     rename: async (threadId, title) => { await window.mousse.threads.rename(threadId, title) },
     // The sidebar cancels the event when it opened the thread's rename box.
     openRename: (threadId) => !window.dispatchEvent(new CustomEvent('mousse:rename-thread', { detail: { threadId }, cancelable: true })),
+    archive: async (threadId) => {
+      if (sidePanel) return false
+      await archiveThread(threadId)
+      return true
+    },
     goal: (threadId, action, text) => window.mousse.platformRequest.request<{ text?: string }>('threads.goal', { threadId, action, ...(text !== undefined ? { text } : {}) }),
     openSecform: (threadId, spec) => setSecform({ threadId, fields: spec.fields })
   })
@@ -2374,6 +2381,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       replySent = replying
     }
+    if (!command && activeThreadId) text = withQuoteSources(text, draft, activeThreadId, MMS_PROTOCOL_MAX_TEXT_LENGTH, replying)
     // What a steer sends: the message with its reply's quote.
     const sentTrimmed = text.trim()
     // A retry of a send-with-Steer must take the receipt-based path even if the reply now takes direct Steer: here or on
@@ -2516,7 +2524,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return
     }
     if (asked && card && (text || images.length > 0)) {
-      const answered = card.answerWithMessage(text, images)
+      const answered = card.answerWithMessage(withoutQuoteSourcesNote(text), images)
       if (!answered) {
         clearSent()
         return true
@@ -3259,6 +3267,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               input={input}
               onInputChange={takeComposerDraft}
               draftKey={activeThreadId ?? '__blank__'}
+              conversation={activeThreadId ?? undefined}
               {...(threadKeyHint ? { keyHint: threadKeyHint } : {})}
               draftFlushRef={composerDraftFlushRef}
               linkPreviews={activeThread && !newChat ? !privateThread : !workspace.localOnly}

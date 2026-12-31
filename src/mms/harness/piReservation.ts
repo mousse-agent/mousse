@@ -2,8 +2,9 @@ import type { Api, Model, TranscriptContext } from '@earendil-works/pi-ai'
 
 /**
  * Spend reservation arithmetic for Pi (PR 4 §5b, `spendLimits: 'reserved'`). Shared by Mousse's
- * extension, which sizes each request and checks its final payload, and the engine, which grants
- * from the run's ledger. Pure, type-only imports: it is bundled into the extension.
+ * extension, which sizes each request and checks its final payload, the engine, which grants from
+ * the run's ledger, and the Vercel AI Gateway requests of the extension and the app, so it is not in
+ * `pi/`, which the app may not import. Pure, type-only imports: it is bundled into the extension.
  *
  * The wire cap is the output cap a request carries after every pi-ai adjustment, mirrored from the
  * pinned 1.4.0 request builders: the context clamp (`clampMaxTokensToContext`), the thinking budget
