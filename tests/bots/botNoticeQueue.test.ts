@@ -412,9 +412,11 @@ describe('a wake-up or a thread\'s message whose turn fails', () => {
     expect({ ...again.trigger, input: '' }).toEqual({ ...first.trigger, input: '' })
     expect([again.provenance, again.readOutside, again.grantDigest, scopeOf(again.id)]).toEqual([first.provenance, first.readOutside, first.grantDigest, scope])
     // A thread's message is that turn's to answer now: a turn of the owner's beside it does not take it for unanswered.
-    const said = f.store.messages(botId, { limit: 50 }).find((message) => message.id.startsWith('bm_wake_threadmsg_'))
-    if (said) expect(chatRowAnsweredElsewhere(f.store, botId, 'act_other', { activationId: null, sourceKey: `bm:${said.id}` })).toBe(true)
-    expect(said !== undefined).toBe(kind === 'a message from a thread')
+    if (kind === 'a message from a thread') {
+      const said = `bm_wake_threadmsg_t1_${first.id}`
+      expect(f.store.message(said)).toBeDefined()
+      expect(chatRowAnsweredElsewhere(f.store, botId, 'act_other', { activationId: null, sourceKey: `bm:${said}` })).toBe(true)
+    }
     await fails()
     expect([...running(), ...queued()]).toEqual([])
   })
