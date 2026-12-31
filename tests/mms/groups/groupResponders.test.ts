@@ -2643,6 +2643,44 @@ describe('the messages of the channel before the question', () => {
     expect(group.posted.size).toBe(1)
   })
 
+  it('do not cost the question when reading them ends the connection: it is answered once after, without another try', async () => {
+    const responders = open()
+    const { botId } = await responders.save(change())
+    wrote(ANN, 'The poster is blue')
+    group.before = (op) => {
+      if (op !== 'groups.history') return
+      // As the client is stopped when it does not answer in time.
+      group.tell({ groupId: GROUP, reason: 'ended', error: 'timeout' })
+      throw no('timeout')
+    }
+    group.mention(botId, ANN, 'q')
+    await settled()
+    expect(requests).toEqual([])
+    const tries = vi.spyOn(group.service, 'call')
+    responders.wake()
+    await settled()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.text).toContain('could not be read')
+    expect(tries.mock.calls.filter(([op]) => (op as string) === 'groups.history')).toEqual([])
+    expect(group.posted.size).toBe(1)
+  })
+
+  it('stay within their size, and the number of reads has an end where no message is given', async () => {
+    const { botId } = await open().save(change())
+    for (let n = 0; n < 12; n++) wrote(ANN, 'x'.repeat(5000))
+    group.mention(botId, ANN, 'long')
+    await settled()
+    expect(Buffer.byteLength(requests[0]!.text)).toBeLessThan(34 * 1024)
+    expect(requests[0]!.text).toContain('older messages in this channel that you were not given')
+    group.history = []
+    for (let n = 0; n < 100; n++) wrote(ME, '[mousse:transfer:offer:v1] x')
+    const before = group.count('groups.history')
+    group.mention(botId, ANN, 'control')
+    await settled()
+    expect(requests[1]!.text).not.toContain('mousse:transfer')
+    expect(group.count('groups.history') - before).toBe(4)
+  })
+
   it.each<[string, () => void]>([
     ['the person who asked left', () => (group.members.delete(ANN), group.changed())],
     ['the person who asked lost the right', () => (group.granted.delete(ANN), group.changed())]
