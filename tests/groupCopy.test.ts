@@ -69,6 +69,7 @@ it.each(Array.from({ length: 60 }, (_, seed) => seed + 1))('holds what the serve
   }
   let { at, stop } = watch()
   let copy: GroupCopy = emptyCopy({ place: at.place })
+  let named = false
   const arrive = () => {
     const event = line.shift()
     if (!event) return
@@ -94,13 +95,17 @@ it.each(Array.from({ length: 60 }, (_, seed) => seed + 1))('holds what the serve
         const asked = [{}, held && { before: held.from }, held && { after: held.to }, { around: one(kept())?.messageId }][of(4)] ?? {}
         if ('around' in asked && !asked.around) break
         const read = page({ ...asked, ...(parentId && !('around' in asked) ? { parentId } : {}) })
+        if (!parentId && !Object.keys(asked).length) read.repliesTo = world.repliesTo(channel, ME, Infinity)
         // It was read before what comes now. Nothing is marked as read meanwhile: a message this page brings first would
         // count what was unread then, until it changes again.
         for (let i = of(3); i > 0; i--) {
           act(false)
           while (line.length && of(3)) arrive()
         }
-        copy = withPage(copy, read, asked as { before?: string }) ?? copy
+        const added = withPage(copy, read, asked as { before?: string })
+        // The page this person opens the channel with names them. They are not kept over a restart.
+        if (added && !parentId && !Object.keys(asked).length) named = true
+        copy = added ?? copy
         break
       }
       default:
@@ -109,6 +114,7 @@ it.each(Array.from({ length: 60 }, (_, seed) => seed + 1))('holds what the serve
         stop()
         for (let i = of(4); i > 0; i--) act()
         copy = unpackCopy(JSON.parse(JSON.stringify(packCopy(copy))))
+        named = false
         ;({ at, stop } = watch(copy.place === undefined ? {} : { [place.channelId]: copy.place }))
         if (at.floor && BigInt(at.floor) > BigInt(copy.floor ?? '0')) copy = withEvent(copy, { ...place, reason: 'reset', cause: 'floor', place: copy.place!, floor: at.floor })
     }
@@ -122,6 +128,9 @@ it.each(Array.from({ length: 60 }, (_, seed) => seed + 1))('holds what the serve
     expect(groupList(copy, name), `list ${name || 'main'} from ${from} to ${live ? 'now' : to}`).toEqual(inside)
     if (!older) expect(inside[0]).toEqual(all[0])
   }
+  // It knows of every new reply, also to messages it does not have.
+  const waiting = now.filter((m) => m.replies?.unread).map((m) => m.messageId)
+  if (named) expect(copy.repliesTo.filter((id) => now.some((m) => m.messageId === id)).sort()).toEqual(waiting.sort())
   // Every other message it still has is as it is now, too.
   for (const message of copy.messages.values()) expect(message).toEqual(now.find((m) => m.messageId === message.messageId))
 })

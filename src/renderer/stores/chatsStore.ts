@@ -3,6 +3,7 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from './appStore'
 import { useBotsStore } from './botsStore'
 import { useGroupsStore, type Panel } from './groupsStore'
+import { openReplies } from './groupReplies'
 import { openPrivate } from './privateConversations'
 import { closeRailPages } from '../lib/railPages'
 
@@ -27,7 +28,7 @@ interface ChatsState {
   activate(profileId: string): void
   openGroup(groupId: string, channelId?: string, panel?: Panel): Promise<void>
   /** Opens a channel, and beside it the private conversation given. */
-  openGroupPlace(at: { groupId: string; channelId: string; conversationId?: string }): Promise<void>
+  openGroupPlace(at: { groupId: string; channelId: string; conversationId?: string; parentId?: string }): Promise<void>
   openGroupReceipt(groupId: string, channelId: string | undefined, active: () => boolean, joinedMemberId: string): Promise<boolean>
   openBot(botId: string): Promise<void>
 }
@@ -56,11 +57,13 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     stopOpenGroup?.()
     stopOpenGroup = window.mousse?.app?.onOpenGroup?.((at) => { void get().openGroupPlace(at) })
   },
-  async openGroupPlace({ groupId, channelId, conversationId }) {
+  async openGroupPlace({ groupId, channelId, conversationId, parentId }) {
     await get().openGroup(groupId, channelId)
     const { target } = useGroupsStore.getState()
     // Not where the person chose to stay, or went meanwhile.
-    if (conversationId !== undefined && target?.groupId === groupId && target.channelId === channelId) openPrivate({ groupId, channelId, conversationId })
+    if (target?.groupId !== groupId || target.channelId !== channelId) return
+    if (conversationId !== undefined) openPrivate({ groupId, channelId, conversationId })
+    else if (parentId !== undefined) openReplies({ groupId, channelId, messageId: parentId })
   },
   async openGroup(groupId, channelId, panel) {
     const groups = useGroupsStore.getState()

@@ -13,7 +13,7 @@ export function usePanelFocus(close: RefObject<HTMLElement | null>) {
 
 /** Escape closes the panel, and not when it was meant for a dialog opened from it. */
 export function onPanelEscape(event: KeyboardEvent, close: () => void) {
-  if (event.key !== 'Escape' || (event.target as HTMLElement).closest('[role="dialog"]')) return
+  if (event.key !== 'Escape' || event.defaultPrevented || (event.target as HTMLElement).closest('[role="dialog"]')) return
   event.stopPropagation()
   close()
 }

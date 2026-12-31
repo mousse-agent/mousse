@@ -24,6 +24,10 @@
 .group-transcript > .group-row:first-child {
   margin-top: 0;
 }
+.group-transcript > .chat-start-hint {
+  margin: 0;
+  padding: 16px;
+}
 .group-row:hover,
 .group-row:has(> .group-row-tools:focus-within) {
   background: color-mix(in srgb, var(--text-primary) 4%, transparent);

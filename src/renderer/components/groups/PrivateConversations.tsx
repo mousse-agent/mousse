@@ -1,28 +1,26 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useStore } from 'zustand'
 import { joinPrivateHistory, type PrivateHistory } from '../../../shared/privateHistory'
-import type { ApprovalCard, GroupAudience, GroupReplier, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
+import type { ApprovalCard, GroupAudience, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
 import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useMessagesIn, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
-import { pageHidden } from '../../stores/groupHistory'
 import type { ProfileChat } from '../../stores/profileGroups'
-import { BotFace } from '../bots/face/BotFace'
-import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice } from '../ComposerNotice'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './GroupAudience'
 import { readerWords } from './readerWords'
 import { GroupApprovalCard } from './GroupApprovalCard'
 import { formatReplyQuote, GroupChatComposer, GroupTranscript, lastOwnWords, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
+import { GroupFaces } from './GroupFaces'
 import { GroupRequestLine } from './GroupRequestLine'
-import { parseWireBotLook } from './groupBotLooks'
 import { canSendText, draftReply, draftText, draftTo, selectedIds, channelBots, type GroupReply } from './groupMentions'
 import { CANT_CONFIRM, NOT_AVAILABLE, refusedWords } from './groupNotices'
 import { onPanelEscape } from './groupPanel'
 import { PrivatePeople } from './PrivatePeople'
+import { useSeen } from './useSeen'
 
 const never = () => () => {}
 const NOBODY: PrivateWith = { memberIds: [], botIds: [] }
@@ -194,29 +192,6 @@ function OtherDraft({ chat, view, id }: { chat: ProfileChat; view: GroupView; id
   )
 }
 
-const MOST_FACES = 3
-/** Who replied, each once: a few faces, one over the other, and how many more there are. */
-function Repliers({ repliers, group }: { repliers: GroupReplier[]; group: GroupView['group'] }) {
-  const idOf = (r: GroupReplier) => (r.botId === undefined ? r.memberId : 'bot:' + r.botId)
-  const each = [...new Map(repliers.map((r) => [idOf(r), r])).values()]
-  const shown = each.length > MOST_FACES + 1 ? each.slice(0, MOST_FACES) : each
-  return (
-    <span className="group-replies-faces" aria-hidden="true">
-      {shown.map((r) => {
-        const bot = r.botId === undefined ? undefined : group.bots.find((b) => b.botId === r.botId)
-        const look = parseWireBotLook(bot?.look)
-        const name = r.botId === undefined ? (group.members.find((m) => m.memberId === r.memberId)?.name ?? 'Former member') : (bot?.name ?? 'Former bot')
-        return (
-          <span key={idOf(r)} title={name}>
-            {look ? <BotFace look={look} state="idle" size={18} view="head" still /> : <ChatAvatar name={name} />}
-          </span>
-        )
-      })}
-      {each.length > shown.length && <small>+{each.length - shown.length}</small>}
-    </span>
-  )
-}
-
 /**
  * Under a message: the private conversations about it that this person can open now, each as one branch. Others see
  * nothing, not even a gap. How many replies there are and whose is what the service says: never what is loaded here.
@@ -230,7 +205,7 @@ function PrivateReplies({ conversations, open, group }: { conversations: Private
       aria-expanded={open === conversationId}
       onClick={() => openPrivate(open === conversationId ? undefined : { groupId, channelId, conversationId })}
     >
-      <Repliers repliers={repliers!} group={group} />
+      <GroupFaces of={repliers!} group={group} />
       <span className="group-replies-count">{count === 1 ? '1 reply' : `${count.toLocaleString()} replies`}</span>
       {unread > 0 && <small aria-label={`${unread} unread`}>{unread} new</small>}
       <Lock size={13} role="img" aria-label="Private" />
@@ -345,29 +320,6 @@ export function useAskPrivately(chat: ProfileChat | null, view: GroupView): Aski
     [chat, view, groupId, channelId]
   )
   return offered ? ask : undefined
-}
-
-/** Set on the page while a full dialog is over it (`coverMotion`). */
-const DIALOG = 'data-motion-foreground-active'
-/**
- * Whether `place` can be seen. It stays mounted while the window is hidden, and behind another page or a dialog: the page
- * around it is then `hidden`, `inert` or not displayed (`KeepMounted`, App).
- */
-function useSeen(place: HTMLElement | null): boolean {
-  const watch = useCallback((changed: () => void) => {
-    const covered = new MutationObserver(changed)
-    for (let node = place; node; node = node.parentElement) covered.observe(node, { attributes: true, attributeFilter: ['hidden', 'inert', 'style', DIALOG] })
-    document.addEventListener('visibilitychange', changed)
-    return () => {
-      covered.disconnect()
-      document.removeEventListener('visibilitychange', changed)
-    }
-  }, [place])
-  return useSyncExternalStore(watch, () => {
-    if (!place || pageHidden() || place.closest(`[hidden], [inert], [${DIALOG}]`)) return false
-    for (let node: HTMLElement | null = place; node; node = node.parentElement) if (node.style.display === 'none') return false
-    return true
-  })
 }
 
 /** The private conversations of this channel that this person is in, beside it. */

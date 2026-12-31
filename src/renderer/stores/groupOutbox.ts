@@ -4,7 +4,7 @@ import type { PrivateMessage } from '../../shared/groupPermissions'
 import { GROUP_SEND_MENTIONS, GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupReceipt, type GroupSend, type GroupUnsentList } from '../../shared/groups'
 
 /** Any message of a transcript. When it was written, and when the server took it; a private one does not say. */
-type Message = PrivateMessage & { created?: number; committed?: number }
+type Message = PrivateMessage & { created?: number; committed?: number; parentId?: string; alsoInChannel?: true }
 
 /**
  * A message written in this window, from the moment it is sent until the channel's own history shows it.
@@ -70,7 +70,7 @@ export function createGroupOutbox(
     sent(channel: string): void
     denied(channel: string): void
     /** A message was given up. The channel may not be on screen. */
-    failed(channel: string, maybe: boolean): void
+    failed(channel: string, maybe: boolean, input: GroupSend): void
     /** A saved message was given up, or its owner sends it again: it counts once this worked. */
     mark?(id: string, state: 'queued' | 'failed', maybe: boolean): Promise<unknown>
     /** That could not be kept: a message given up (`failed`) may be sent after a restart, or one is not sent again. */
@@ -287,7 +287,7 @@ export function createGroupOutbox(
           tries = 0
           const unclear = !!find(channel, id)?.maybe
           if (saved) giveUp(channel, id, unclear)
-          port.failed(channel, unclear)
+          port.failed(channel, unclear, input)
           if (code === 'access_denied') {
             // What is kept waits for access: it goes out once the channel could be read again (`admit`).
             if (saved) refusing.add(channel)
@@ -477,10 +477,10 @@ export function createGroupOutbox(
     read(channel: string, head: string) {
       heads.set(channel, head)
     },
-    /** The history on screen covers everything up to `head`: confirmed messages in it are the server's rows now. */
-    settle(channel: string, head: string) {
+    /** The history on screen covers everything up to `head`: confirmed messages `of` it are the server's rows now. */
+    settle(channel: string, head: string, of: (input: GroupSend) => boolean = () => true) {
       const messages = list(channel)
-      const open = messages.filter((m) => m.state !== 'sent' || BigInt(m.sequence!) > BigInt(head))
+      const open = messages.filter((m) => m.state !== 'sent' || BigInt(m.sequence!) > BigInt(head) || !of(m.input))
       if (open.length !== messages.length) put(channel, open)
     },
     /** A Group, or a channel, refused this device: nothing goes there before it admits it again. */
@@ -500,7 +500,7 @@ export function createGroupOutbox(
           for (const { input, state, saved, maybe } of messages) {
             if (state !== 'queued' || saved) continue
             change(channel, input.clientMessageId, { state: 'failed' })
-            port.failed(channel, !!maybe)
+            port.failed(channel, !!maybe, input)
           }
       wake()
     },
@@ -582,14 +582,15 @@ export function groupTimeline<M extends Message>(
     return index < 0 ? rows.length : index
   }
   for (const m of outgoing) {
-    const { clientMessageId: key, text, mentions, files, createdAt: created = m.since } = m.input
+    const { clientMessageId: key, text, mentions, files, parentId, alsoInChannel, createdAt: created = m.since } = m.input
+    const written = { memberId: myMemberId, text, created, ...(parentId ? { parentId } : {}), ...(alsoInChannel ? { alsoInChannel } : {}) }
     if (m.state === 'sent') {
       if (shown.has(m.messageId!)) continue
-      const message = { messageId: m.messageId!, sequence: m.sequence!, memberId: myMemberId, text, created }
+      const message = { ...written, messageId: m.messageId!, sequence: m.sequence! }
       rows.splice(at(m.sequence!), 0, { key, message, mentions, files })
       continue
     }
-    const row = { key, message: { messageId: key, sequence: '', memberId: myMemberId, text, created }, mentions, files, outgoing: m }
+    const row = { key, message: { ...written, messageId: key, sequence: '' }, mentions, files, outgoing: m }
     if (m.before) rows.splice(at(m.before), 0, row)
     else rows.push(row)
   }

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GroupBotNotes } from '../../src/renderer/components/groups/GroupBotNotes'
 import { useBotsStore } from '../../src/renderer/stores/botsStore'
+import { openReplies, useReplies } from '../../src/renderer/stores/groupReplies'
 import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
 import { createStore } from 'zustand/vanilla'
 import { emptyCopy, withPage } from '../../src/shared/groupCopy'
@@ -36,6 +37,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   useGroupsStore.getState().activate(null)
+  openReplies(undefined)
   useBotsStore.setState({ bots: [] })
   ;(window as { mousse?: unknown }).mousse = before
 })
@@ -141,7 +143,8 @@ function chatWith(...rows: Row[]) {
     history: {
       store: createStore(() => ({ channels: new Map([['k', { copy, members: [], bots: [] }]]) })),
       open: vi.fn(async () => {}), restore: vi.fn(async () => {}), seen: vi.fn(async () => {}), live: () => false, hurry: vi.fn(), forget: vi.fn(),
-      earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false }
+      show: () => () => {}, sees: () => false,
+      earlier: { store: createStore(() => ({ lists: new Map() })), state: () => undefined, more: () => false }
     },
     files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
     reactions: { store: createStore(() => ({ picks: new Map() })), react: vi.fn() },
@@ -194,7 +197,7 @@ it('shows the bot face and name for bot replies and mention chips from message h
   expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-kind')).toBe('mousse')
 })
 
-it('shows bot bubble actions and run metadata only for bot messages with run details, and quotes replies into the composer', async () => {
+it('shows bot bubble actions and run metadata only for bot messages with run details, and opens the replies', async () => {
   const localView = {
     group: {
       groupId,
@@ -265,11 +268,11 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   expect(ownRow!.querySelector('button[aria-label="Read aloud"]')).toBeNull()
   expect(ownRow!.querySelector('.bot-worked')).toBeNull()
 
-  // Reply names the message it answers, and leaves the words in the box alone.
+  // Reply opens the replies to it, and leaves the words in the box alone.
   await act(async () => {
     botWithMetaRow!.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click()
   })
-  expect(chat.reply).toHaveBeenCalledWith(localView, { messageId: wireMessage({ sequence: '2' }).messageId, sender: 'Helper', text: 'Bot reply with metadata' })
+  expect(useReplies.getState().at).toMatchObject({ groupId, channelId: 'c'.repeat(32), messageId: wireMessage({ sequence: '2' }).messageId })
   expect(chat.edit).not.toHaveBeenCalled()
 
   // Uses the shared bot chat composer: Emoji, Dictation, and Send shown; Attach and Voice chat hidden.

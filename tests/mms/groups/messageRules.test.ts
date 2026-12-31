@@ -49,6 +49,8 @@ it('takes only the page that was asked for, whole and in order', () => {
     ['some around another one', 'groups.history', around, page([said(5)]), false],
     ['replies a link leads into', 'groups.history', around, page([reply(6)], { parentId: id(1), parent: said(1) }), true],
     ['nothing', 'groups.open', channel, page([]), true],
+    ['the messages with unread replies', 'groups.open', channel, page([said(5)], { repliesTo: [id(5), id(1)] }), true],
+    ['more of them than there can be', 'groups.open', channel, page([said(5)], { repliesTo: Array.from({ length: 9 }, (_, n) => id(n)) }), false],
     ['a reply that stands in the channel too', 'groups.open', channel, page([reply(5, { alsoInChannel: true })], { parents: [{ messageId: id(1), expired: true }] }), true],
     ['a reply that does not', 'groups.open', channel, page([reply(5)]), false],
     ['replies nobody asked for', 'groups.open', channel, page([reply(5)], { parentId: id(1), parent: said(1) }), false],

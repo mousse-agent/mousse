@@ -1,7 +1,8 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Hash, Lock, MessageLock, Settings, UserPlus, Users, X } from '../../lib/icons'
 import { canCreate, offers, type EditMethod, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { useOffered, usePrivateList } from '../../stores/groupPermissions'
+import { openReplies, useReplies } from '../../stores/groupReplies'
 import { openPrivate, usePrivate } from '../../stores/privateConversations'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { AudienceLine, useChannelAudience, useServerAway } from './GroupAudience'
@@ -17,6 +18,8 @@ import { GroupRollup } from './GroupRollup'
 import { GroupSchedules } from './GroupSchedules'
 import { GroupSettings, GroupSwitch } from './GroupSettings'
 import { PrivatePanel } from './PrivateConversations'
+import { RepliesPanel } from './GroupReplies'
+import { useNarrow } from './useSeen'
 import { useGroupSection } from './groupSection'
 import { onPanelEscape, usePanelFocus } from './groupPanel'
 import '../../styles/groups.css'
@@ -209,6 +212,9 @@ export function GroupWorkspace() {
   )
 }
 
+/** Under this width a channel and the replies beside it would both be too narrow to read. */
+const BOTH_PX = 700
+
 function GroupWorkspaceContent({
   view,
   panel,
@@ -252,9 +258,12 @@ function GroupWorkspaceContent({
   const away = useServerAway()
   const unread = unlisted || behind || away ? 0 : (conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0)
   const at = usePrivate((s) => s.at)
-  // One panel at a time: opening one closes the other.
+  const replies = useReplies((s) => s.at)
+  // One panel at a time: opening one closes the others.
   useEffect(() => {
-    if (panel || botSettings) openPrivate(undefined)
+    if (!panel && !botSettings) return
+    openPrivate(undefined)
+    openReplies(undefined)
   }, [panel, botSettings])
   const opened = useRef(panel)
   useEffect(() => {
@@ -263,13 +272,32 @@ function GroupWorkspaceContent({
   }, [panel])
   useEffect(() => {
     if (!at) return
+    openReplies(undefined)
     closeBotSettings()
     showPanel(null)
   }, [at, showPanel])
+  useEffect(() => {
+    if (!replies) return
+    openPrivate(undefined)
+    closeBotSettings()
+    showPanel(null)
+  }, [replies, showPanel])
+  // Without room for both, the replies lie over the channel, which stays where it was.
+  const [workspace, setWorkspace] = useState<HTMLElement | null>(null)
+  const narrow = useNarrow(workspace, BOTH_PX)
+  const covered = narrow && !!replies
   const message = (id: string) => chat?.history.store.getState().channels.get(chat.key(view))?.copy.messages.get(id)
   const canInviteHere = !!invitations?.allowed(view)
   return (
-    <main className="chat-workspace group-workspace settings-scope" aria-label="Chats workspace">
+    <main
+      ref={setWorkspace}
+      className="chat-workspace group-workspace settings-scope"
+      aria-label="Chats workspace"
+      data-covered={covered || undefined}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented && replies && !(event.target as HTMLElement).closest('[role="dialog"], [role="menu"]')) openReplies(undefined)
+      }}
+    >
       {/* In place of the messages, which are not read as seen while nobody can see them. What is being written is kept. */}
       {settings && <GroupSettings view={view} />}
       {!settings && <section className="chat-conversation group-conversation">
@@ -335,7 +363,7 @@ function GroupWorkspaceContent({
           error && <p role="alert">{error}</p>
         )}
         {chat ? (
-          <GroupConversation key={chat.key(view)} chat={chat} view={view} />
+          <GroupConversation key={chat.key(view)} chat={chat} view={view} covered={covered} />
         ) : (
           <div className="chat-workspace-empty group-identity">
             <span className="group-symbol">
@@ -361,6 +389,7 @@ function GroupWorkspaceContent({
       <GroupBotSettings view={view} />
       {!botSettings && (panel === 'channel' || panel === 'access') && <InfoPanel view={view} />}
       {!settings && !botSettings && !panel && chat && <PrivatePanel chat={chat} view={view} message={message} />}
+      {!settings && !botSettings && !panel && chat && <RepliesPanel chat={chat} view={view} />}
       {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
         <ChannelEditor view={view} creating={false} />

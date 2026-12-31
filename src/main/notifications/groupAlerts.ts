@@ -6,8 +6,9 @@ import type { ChannelInfo, GroupCapabilities, GroupInfo, GroupWatchEvent } from 
 export interface GroupAlert {
   groupId: string
   channelId: string
-  /** The private conversation it opens beside the channel. */
+  /** The private conversation it opens beside the channel, or the replies to this message. */
   conversationId?: string
+  parentId?: string
   title: string
   body: string
 }
@@ -166,6 +167,7 @@ export class GroupAlerts<Window> {
     return {
       groupId,
       channelId,
+      ...(list === MAIN_LIST ? {} : { parentId: list }),
       title: `${line(group.name, MAX_NAME)} · ${line(channel.name, MAX_NAME)}`,
       body: `${line(author ?? '', MAX_NAME) || 'Someone'}: ${line(message.text, MAX_TEXT)}`
     }
