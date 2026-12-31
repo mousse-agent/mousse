@@ -5,6 +5,7 @@ import { registerResponders } from './groups/bots/registerResponders'
 import { registerAccess } from './groups/access/registerAccess'
 import { registerRollups } from './groups/rollups/registerRollups'
 import { registerSchedules } from './groups/schedules/registerSchedules'
+import { registerHandoffs } from './groups/handoffs/registerHandoffs'
 import { registerSetups } from './groups/setup/registerSetups'
 import { registerReporting } from './groups/reporting/registerReporting'
 import { registerGroupTools } from './groups/tools/registerTools'
@@ -341,6 +342,7 @@ export class MousseMainService extends MmsProfileServices {
     })
     registerSetups(this.domains, async (profileId) => (await profile(profileId)).groupSetups, largeGroupReplies)
     registerSchedules(this.domains, async (profileId) => (await profile(profileId)).channelSchedules)
+    registerHandoffs(this.domains, async (profileId) => (await profile(profileId)).channelHandoffs)
     registerReporting(this.domains, async (profileId) => (await profile(profileId)).reportingLines)
     registerAccess(this.domains, async (profileId) => (await profile(profileId)).channelReads)
     registerGroupTools(this.domains, async (profileId) => (await profile(profileId)).channelTools)

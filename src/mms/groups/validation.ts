@@ -669,7 +669,7 @@ const inputs: Record<GroupMethod, Rule> = {
   'groups.info': exact(group, { includeLook: (v) => v === true }),
   'groups.channels.info': exact(channel, { shown: (v) => v === true }),
   'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true, ...askSent }),
-  'groups.send': sendWith({}, (v) => Array.isArray(v) && v.length > 0 && v.every(uploadId), { createdAt: written })
+  'groups.send': sendWith({}, (v) => Array.isArray(v) && v.length > 0 && v.every(uploadId), { createdAt: written, expectedRevision: count })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {

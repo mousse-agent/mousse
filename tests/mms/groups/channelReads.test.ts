@@ -257,7 +257,9 @@ describe('What a bot is given of other channels', () => {
       { channel: 'growth', messages: 1 }, { from: 'Me', text: 'my own note' }
     ])
     reads.revoke({ groupId: GROUP, account: 'local', botId: CEO, channelId: DESIGN })
-    expect((await words(reads))!.others).toBe(false)
+    expect(await words(reads)).toMatchObject({ carries: true, others: false })
+    at.rows.clear()
+    expect(await words(reads)).toMatchObject({ carries: false, others: false })
   })
 
   it('says when older messages were left out', async () => {
@@ -267,6 +269,19 @@ describe('What a bot is given of other channels', () => {
     expect(lines[0]).toEqual({ channel: 'design', messages: 24, older: true })
     expect(lines[1].text).toBe('m2')
     expect(lines.at(-1).text).toBe('m25')
+  })
+
+  it('and they go into another channel only if everyone there may read all of them', async () => {
+    const reads = open()
+    expect(await reads.mayCarry(GROUP, CEO, GROWTH)).toBe(true)
+    await reads.approve(approval({ channelIds: [DESIGN] }), yes)
+    // Bo reads #growth and not #design.
+    expect(await reads.mayCarry(GROUP, CEO, GROWTH)).toBe(false)
+    expect(await reads.mayCarry(GROUP, CEO, DESIGN)).toBe(true)
+    at.channels.get(DESIGN)!.memberIds.push(BO)
+    expect(await reads.mayCarry(GROUP, CEO, GROWTH)).toBe(true)
+    at.before = () => { throw no('offline') }
+    await expect(reads.mayCarry(GROUP, CEO, GROWTH)).rejects.toMatchObject({ code: 'offline' })
   })
 
   it('nothing at all when the Group or the approval changes while it reads', async () => {
