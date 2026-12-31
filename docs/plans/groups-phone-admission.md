@@ -4,18 +4,31 @@
 
 ## Authority and disclosure
 
-The existing desktop permission handlers accept local windows only. Keep that restriction, including for `groups.personal.add`. The new methods use version 1 of each method on the existing authenticated paired connection. Offer them only with verified native admission, owner journal and terminal exclusion support. Otherwise hide the action. This blocks release until both direct and Plus flows work.
+The existing desktop permission handlers accept local windows only. Keep that restriction, including for `groups.personal.add`. The new methods use version 2 of each method on the existing authenticated paired connection. Offer them only with verified native admission, owner journal and terminal exclusion support. Otherwise hide the action. This blocks release until both direct and Plus flows work.
 
 On every request, before returning data and at confirmation and commit, verify the originating device is still the owner's directly paired phone with Full access. Check authenticated device identity, full control, the original starter and absence of agents, bots and intermediate devices. Bind the request to that device, original pairing and uninterrupted Full access period, computer, profile, authenticated owner login, Group, membership period and signing device. Never trust a supplied member ID as evidence. Recheck the active Group and channel and current permission to add the bot. On mismatch give only `not_available`. Discard late replies after a change. Revocation permanently invalidates pending confirmation, even after reauthorization. Reconcile submitted work privately. A new grant cannot inherit the old request.
 
 A second authorized phone sees ordinary catalogue changes after admission. It cannot learn about another phone's pending request. Scope queues, IDs and status to the authenticated caller binding. Use distinct internal journal identities for different callers even if they supply identical IDs. A guessed foreign ID behaves like an absent ID.
 
+## How a request names the Group
+
+By `memberId` alone: the owner's member ID, which the Group's server gives them once for each Group and which is the same on all of their devices. A `groupId` belongs to one device, so the phone's own says nothing to the computer. A `spaceId` would not do either: a private Group has none, and the phone has none for a hosted Group it joined.
+
+- The computer finds its own Group in what it was told when it last listed its Groups. It never lists, opens or joins one for this.
+- A Group it only heard of, or can't read now, is none. A server makes these IDs and could copy one from elsewhere, so two Groups with the same one are none as well. Each of these is `not_available`, as for a Group the computer is not in.
+- It only names the Group. Every check above follows, with the member ID compared to the authenticated one.
+- Answers name the Group by `memberId`. The computer's `groupId` stays there, and the journal goes on by it.
+
+Version 1 named the Group by the phone's `groupId` and never worked between two devices. A phone that knows only version 1 offers nothing with a newer computer, and its request is `not_available`. A phone that knows version 2 offers nothing with an older computer.
+
+The phone offers it by the access level alone: Full access. Read-only and Off are refused all three calls, and the computer names no version of them there.
+
 ## What the owner sees
 
-1. `groups.phone.personal.list` takes Group and member IDs. Return only the owner's existing public bot choices and permission template, snapshot ID, roles version and readable role directory at that version. Include only this phone's unresolved operation and bot references, one per pending bot. No private bot instructions, skill bodies, credentials or unrelated grant lists.
-2. `groups.phone.personal.add` takes the member ID and the original personal add choices, including Group, channel, bot, snapshot ID and operation ID. It queues a request. It cannot admit a bot. Allow each phone one outstanding request per bot in the Group, with no limit on the total; each still expires after its ten-minute deadline. Two phones can independently queue the same available bot. Neither reserves the bot against the other. Serialize final admission by owner, Group and bot. Only one can commit. After admission close competing requests as stale without naming another phone. Reject a second request for the same bot without prompting.
+1. `groups.phone.personal.list` takes the member ID. Return only the owner's existing public bot choices and permission template, snapshot ID, roles version and readable role directory at that version. Include only this phone's unresolved operation and bot references, one per pending bot. No private bot instructions, skill bodies, credentials or unrelated grant lists.
+2. `groups.phone.personal.add` takes the member ID and the original personal add choices, including channel, bot, snapshot ID and operation ID. It queues a request. It cannot admit a bot. Allow each phone one outstanding request per bot in the Group, with no limit on the total; each still expires after its ten-minute deadline. Two phones can independently queue the same available bot. Neither reserves the bot against the other. Serialize final admission by owner, Group and bot. Only one can commit. After admission close competing requests as stale without naming another phone. Reject a second request for the same bot without prompting.
 3. The computer builds a read-only sheet from the verified catalogue and original request. Display and bind every effective choice, including the authenticated phone, bot name and public description, Group and channel, Group owner as reader, everyone or specific people and current role members, selected skills and versions, private-note permissions, each ability and version, autonomous action choices, resource scope and exact tool approvals. Make the selected skill text reviewable locally and bind its contents in the consent snapshot. Reject any choice the sheet cannot represent. Only the owner's local Add action followed by successful system confirmation may invoke local admission. Bind confirmation to that one request. Recheck the original native and desktop snapshots, including role joins. Never refresh consent silently.
-4. `groups.phone.personal.status` takes Group, member and operation IDs. Both add and status return the current state. Show `confirm_on_computer` while waiting, `adding` while processing, `added` with the bot ID only after both D7 confirmations, `refused` with a safe reason only for a proven terminal outcome, or `unknown` when unresolved. No admission on timeout or automatic fallback to another computer.
+4. `groups.phone.personal.status` takes member and operation IDs. Both add and status return the current state. Show `confirm_on_computer` while waiting, `adding` while processing, `added` with the bot ID only after both D7 confirmations, `refused` with a safe reason only for a proven terminal outcome, or `unknown` when unresolved. No admission on timeout or automatic fallback to another computer.
 
 ## Recovery
 

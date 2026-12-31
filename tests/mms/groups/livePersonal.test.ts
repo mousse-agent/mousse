@@ -9,9 +9,11 @@ import { groupPermissionSource } from '../../../src/mms/groups/runtime/source'
 
 const groupId = 'a'.repeat(32), memberId = 'b'.repeat(32), botId = 'c'.repeat(32)
 const nativeSnapshot = 'd'.repeat(64)
-const target = { groupId, memberId }
+const target = { memberId }
 const input = { groupId, channelId: 'e'.repeat(32), mousseBotId: 'pip', about: 'Hello',
   opId: 'first', skills: ['plan'], abilities: [] }
+/** What a phone sends of it: it names the Group by `target`. */
+const { groupId: _own, ...chosen } = input
 
 async function fixture(rights: Record<string, unknown> = {}) {
   const { runner, ...publicRights } = rights
@@ -57,7 +59,7 @@ async function fixture(rights: Record<string, unknown> = {}) {
     const choices = await phone(reviews, peer, 'groups.phone.personal.list', target, directory)
     if (!('snapshotId' in choices)) throw Error('missing list')
     const result = await phone(reviews, peer, 'groups.phone.personal.add',
-      { ...target, ...input, snapshotId: choices.snapshotId }, directory)
+      { ...target, ...chosen, snapshotId: choices.snapshotId }, directory)
     expect(result).toEqual({ state: 'confirm_on_computer' })
     const { requests } = await reviews.handlers['groups.phone.review.list']({})
     const { reviewId, digest } = requests[0]!

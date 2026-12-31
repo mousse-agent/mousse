@@ -34,7 +34,7 @@ async function setup() {
     onPairings: (listener) => (listeners.add(listener), () => listeners.delete(listener)), track: (work) => work
   })
   routes.register()
-  const call = (method: string, params: Record<string, unknown> = { groupId: 'g' }) =>
+  const call = (method: string, params: Record<string, unknown> = { memberId: 'm' }) =>
     f.caller().rpc(routedNetMethod(method), params, { id: newId('rpc'), deadlineMs: 20_000 }) as Promise<RoutedReply>
   const caller = { source: 'engine', node: f.callerNode, user: f.targetIdentity.self()!.user, grant: 'grant-1', endpoint: 'e' } as never
   return { f, phones, peers, groups, routes, call, caller, pairingsChanged: () => listeners.forEach((tell) => tell()) }
@@ -63,16 +63,16 @@ describe("the phone's calls for a bot of its owner", () => {
 
   it('reach the Group service with what this computer knows of the phone, and nothing the request says of it', async () => {
     const t = await setup()
-    expect(await t.call(ADD, { groupId: 'g', phone: 'Somebody else', device: 'other' })).toEqual({ ok: true, result: { method: ADD } })
+    expect(await t.call(ADD, { memberId: 'm', phone: 'Somebody else', device: 'other' })).toEqual({ ok: true, result: { method: ADD } })
     const [peer] = t.peers
     expect(peer).toMatchObject({ agent: false, phone: 'My phone', caller: { node: t.f.callerNode, starter: t.f.callerNode, fullControl: true } })
     expect(peer!.evidence()).toEqual({ device: 'phone-1', pairing: 'pairing-1', computer: 'computer-1', period: t.f.devices.fullAccessPeriod(t.f.callerNode) })
     expect(peer!.lifetime.aborted).toBe(false)
   })
 
-  it('are offered to such a phone only, all at version 1 or none, and never in the table every device gets', async () => {
+  it('are offered to such a phone only, all at version 2 or none, and never in the table every device gets', async () => {
     const t = await setup()
-    const all = Object.fromEntries(PHONE_GROUP_METHODS.map((m) => [m, 1]))
+    const all = Object.fromEntries(PHONE_GROUP_METHODS.map((m) => [m, 2]))
     expect(await t.routes.versions(t.caller)).toEqual(all)
     t.groups.phoneAvailable.mockResolvedValue(false)
     expect(await t.routes.versions(t.caller)).toEqual({})
@@ -103,9 +103,10 @@ describe("the phone's calls for a bot of its owner", () => {
     expect(t.groups.phoneRequest).not.toHaveBeenCalled()
   })
 
-  it('are refused by the gate once the phone may only read', async () => {
+  it.each(['read', 'off'] as const)('are refused by the gate, and not offered, at %s', async (level) => {
     const t = await setup()
-    allow(t.f.devices, t.f.callerNode, 'read')
+    allow(t.f.devices, t.f.callerNode, level)
+    expect(await t.routes.versions(t.caller)).toEqual({})
     for (const method of PHONE_GROUP_METHODS) await expect(t.call(method)).rejects.toMatchObject({ code: 'forbidden' })
     expect(t.groups.phoneRequest).not.toHaveBeenCalled()
   })
@@ -150,8 +151,8 @@ describe("the phone's calls for a bot of its owner", () => {
     const t = await setup()
     const rows = () => (t.f.targetDb.database.prepare('SELECT count(*) AS n FROM net_executions').get() as { n: number }).n
     const before = rows()
-    await t.call(ADD, { groupId: 'g', opId: 'one' })
-    await t.call(ADD, { groupId: 'g', opId: 'one' })
+    await t.call(ADD, { memberId: 'm', opId: 'one' })
+    await t.call(ADD, { memberId: 'm', opId: 'one' })
     expect(t.groups.phoneRequest).toHaveBeenCalledTimes(2)
     expect(rows()).toBe(before)
   })
@@ -186,7 +187,7 @@ describe('two linked daemons', () => {
     expect((await info())[ADD]).toBeUndefined()
     expect(await ask()).toEqual(NOT)
     peersOf(t.ownerComputer).update(t.callerNode, { deviceKind: 'phone' })
-    expect(await info()).toMatchObject({ [LIST]: 1, [ADD]: 1, [STATUS]: 1 })
+    expect(await info()).toMatchObject({ [LIST]: 2, [ADD]: 2, [STATUS]: 2 })
     expect(await ask()).toEqual({ ok: true, result: { state: 'unknown' } })
     const [peer] = peers
     const { device, pairing, period, computer } = peer!.evidence()!
