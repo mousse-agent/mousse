@@ -727,7 +727,10 @@ export function profileGroups(profile: string) {
     const token = generation
     try {
       const reply = (await request('groups.watch', { groupId, channelIds })) as Partial<GroupWatchReply> | null
-      if (token === generation) noteBehind(groupId)
+      if (token === generation) {
+        noteBehind(groupId)
+        chat.outbox.updated(groupId)
+      }
       return reply
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code

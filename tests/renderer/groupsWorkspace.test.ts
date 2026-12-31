@@ -1050,7 +1050,7 @@ it.each([
 ])('says by itself which side needs an update (%s) in the channel and on the row, keeps what is there, and goes on after it', async (code, words, short) => {
   vi.useFakeTimers()
   try {
-    const { request, open, push } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
+    const { request, open, push, send } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
     await mount('profile')
     await click('Expand Atlas')
     await click('Open #design')
@@ -1059,6 +1059,7 @@ it.each([
     const row = () => host.querySelector('section[aria-label="Atlas"] .group-off')?.textContent
     const base = request.getMockImplementation()!
     const opening = open.getMockImplementation()!
+    const sending = send.getMockImplementation()!
     const old = async () => {
       throw Object.assign(new Error(), { code })
     }
@@ -1075,9 +1076,18 @@ it.each([
     await wait(100)
     expect(host.querySelector('.group-history-actions [role="alert"]')?.textContent).toBe(words)
     expect(row()).toBe(short)
+    // What is written meanwhile goes out as soon as the live updates start, however long that took.
+    send.mockImplementation(old)
+    const { chat, view } = useGroupsStore.getState()
+    if (code === 'server_update_required') chat!.outbox.add(chat!.key(view!), { groupId: 'atlas', channelId: 'general', clientMessageId: 'waits', text: 'Written meanwhile', mentions: [] })
+    await wait(20 * 60_000)
+    expect(host.textContent).not.toMatch(/not have been sent|Not sent/)
     request.mockImplementation(base)
     open.mockImplementation(opening)
+    const tried = send.mock.calls.length
+    send.mockImplementation(sending)
     await wait(31_000)
+    expect(send.mock.calls.length - tried).toBe(code === 'server_update_required' ? 1 : 0)
     expect([host.querySelector('.group-history-actions'), row()]).toEqual([null, undefined])
     expect(host.textContent).toContain('Notes for general')
   } finally {

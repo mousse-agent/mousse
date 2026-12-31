@@ -25,7 +25,7 @@ export type Outgoing = {
    * it then goes out only when the person asks again.
    */
   waited?: boolean
-  /** Its Group's server needs an update first: it waits for that as long as it takes, and goes out by itself then. */
+  /** Its Group's server needs an update first: it waits for that as long as it takes (`updated`). */
   behind?: true
   /** The server's own ID, sequence and time, once it confirmed the message. */
   messageId?: string
@@ -56,6 +56,8 @@ export type Written = Pick<Outgoing, 'groupName' | 'channelName'> & { saved?: nu
 /** Tried again quietly for this long before the message says it was not sent. */
 export const GIVE_UP_MS = 30_000
 const RETRY_MS = [1000, 2000, 4000, 8000]
+/** For what waits for an update of its server, which can take days. The live updates of its Group end the pause (`updated`). */
+const BEHIND_LONGEST_MS = 5 * 60_000
 /** How long until MMS is asked once more to keep that a message was given up. */
 const REMARK_MS = 30_000
 const WRITTEN_LIMIT = 500
@@ -116,6 +118,8 @@ export function createGroupOutbox(
   let allowed: ReadonlySet<string> = new Set()
   /** Ends what each channel waits for now: an answer, or the pause before the next attempt. */
   const wakes = new Set<() => void>()
+  /** Ends the pause of each channel that waits before its next attempt. */
+  const pauses = new Map<string, () => void>()
   // After an interruption nothing goes out until the Groups were listed again: access or the account may have changed.
   let held = waits
   // Groups and channels that refuse this device now. Being listed is not enough: their messages wait until some are read.
@@ -188,15 +192,17 @@ export function createGroupOutbox(
   function wake() {
     for (const end of [...wakes]) end()
   }
-  function pause(ms: number) {
+  function pause(channel: string, ms: number) {
     return new Promise<void>((resolve) => {
       const end = () => {
         clearTimeout(timer)
         wakes.delete(end)
+        pauses.delete(channel)
         resolve()
       }
       const timer = setTimeout(end, ms)
       wakes.add(end)
+      pauses.set(channel, end)
     })
   }
   /** One attempt. An interruption ends it as `offline`, without waiting for an answer that may never come. */
@@ -302,7 +308,8 @@ export function createGroupOutbox(
           }
           continue
         }
-        await pause(RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]!)
+        const longest = RETRY_MS.length - 1
+        await pause(channel, find(channel, id)?.behind ? Math.min(RETRY_MS[longest]! * 2 ** tries++, BEHIND_LONGEST_MS) : RETRY_MS[Math.min(tries++, longest)]!)
         // Every message here waited, also one written meanwhile.
         waitedAll(channel)
       }
@@ -497,6 +504,14 @@ export function createGroupOutbox(
     /** What waits there goes out at its next try. Waking it would also end the attempts of other Groups. */
     admit(id: string) {
       refusing.delete(id)
+    },
+    /** The live updates of a Group started, so its server is not too old: what waited for that goes out now, as any other message. */
+    updated(groupId: string) {
+      for (const [channel, messages] of store.getState().channels) {
+        if (!messages.some((m) => m.behind && m.input.groupId === groupId)) continue
+        put(channel, messages.map((m) => (m.behind ? { ...m, behind: undefined, since: Date.now() } : m)))
+        pauses.get(channel)?.()
+      }
     },
     /** The connection, the Group's client or the account changed: nothing more goes out before `listed`. */
     interrupt(nameless = false) {

@@ -114,6 +114,8 @@ it('keeps a message as long as its Group’s server needs an update, and sends i
   outbox.add('c', input(2))
   await pass(10 * GIVE_UP_MS)
   expect(queue()).toMatchObject([{ state: 'queued', maybe: undefined }, { state: 'queued' }])
+  // It can take days: it asks ever more rarely.
+  expect(send.mock.calls.length).toBeLessThan(8)
   // The server is replaced now, which takes longer than any other message waits.
   code = 'unavailable'
   outbox.add('c', input(3))
@@ -121,7 +123,11 @@ it('keeps a message as long as its Group’s server needs an update, and sends i
   expect(states()).toEqual(['queued', 'queued', 'queued'])
   expect(failedIn).not.toHaveBeenCalled()
   deliver = async (sent) => accept(sent)
-  await pass(8000)
+  outbox.updated('another')
+  await pass(0)
+  expect(states()).toEqual(['queued', 'queued', 'queued'])
+  outbox.updated('g')
+  await pass(0)
   expect([...accepted.keys()]).toEqual(['id-1', 'id-2', 'id-3'])
   expect(states()).toEqual(['sent', 'sent', 'sent'])
   // The next one is like any other again.
