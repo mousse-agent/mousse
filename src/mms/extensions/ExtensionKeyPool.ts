@@ -1,0 +1,336 @@
+/**
+ * Profile-owned ordered multi-key credential pool (`kind: 'secretPool'` settings).
+ *
+ * Stored under `ext.<extensionId>.<slot>` in the profile secret store (`ExtensionSecrets`), never in plain extension
+ * settings and never expanded into extension process `env` or `headers`. Mousse supplies one authorized key per
+ * `mousse/search/v1` attempt and bumps `revision` on every key replacement so a late failure from a replaced key
+ * cannot disable its replacement (Rule 3).
+ */
+import { randomUUID } from 'node:crypto'
+import { extensionSecretName } from '../../shared/extensions/manifest'
+import type { ExtensionKeyPoolEntryView, InstalledExtensionRecord } from '../../shared/extensions/types'
+import type { ExtensionSecrets } from './extensionSecrets'
+
+const MAX_KEYS_PER_POOL = 32
+const MAX_LABEL_CHARS = 80
+const MAX_SECRET_CHARS = 16 * 1024
+
+export type ExtensionKeyPoolErrorCode =
+  | 'undeclared_key_pool'
+  | 'invalid_key_label'
+  | 'invalid_key_secret'
+  | 'key_pool_full'
+  | 'key_not_found'
+  | 'invalid_key_order'
+  | 'corrupt_key_pool'
+
+export class ExtensionKeyPoolError extends Error {
+  constructor(
+    readonly code: ExtensionKeyPoolErrorCode,
+    message: string
+  ) {
+    super(message)
+    this.name = 'ExtensionKeyPoolError'
+  }
+}
+
+interface StoredKeyPoolEntry {
+  id: string
+  label: string
+  secret: string
+  revision: number
+  disabled?: boolean
+  addedAt: string
+  updatedAt: string
+}
+
+interface StoredKeyPoolFile {
+  v: 1
+  keys: StoredKeyPoolEntry[]
+}
+
+/** One eligible key snapshot taken for a search attempt (contains secret; never log or return to clients). */
+export interface KeyPoolCandidate {
+  id: string
+  label: string
+  secret: string
+  revision: number
+}
+
+export interface ExtensionKeyPoolOptions {
+  secrets: Pick<ExtensionSecrets, 'read' | 'set' | 'delete'>
+  now?: () => Date
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function validateLabel(raw: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (!trimmed || trimmed.length > MAX_LABEL_CHARS) {
+    throw new ExtensionKeyPoolError('invalid_key_label', `Key label must be between 1 and ${MAX_LABEL_CHARS} characters.`)
+  }
+  return trimmed
+}
+
+function validateSecret(raw: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (!trimmed || trimmed.length > MAX_SECRET_CHARS) {
+    throw new ExtensionKeyPoolError('invalid_key_secret', 'API key must not be empty.')
+  }
+  return trimmed
+}
+
+function toView(entry: StoredKeyPoolEntry): ExtensionKeyPoolEntryView {
+  return {
+    id: entry.id,
+    label: entry.label,
+    revision: entry.revision,
+    disabled: entry.disabled === true,
+    addedAt: entry.addedAt,
+    updatedAt: entry.updatedAt
+  }
+}
+
+function assertDeclaredKeyPool(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string): void {
+  const declared = (record.manifest.contributes?.settings ?? []).some(
+    (setting) => setting.key === slot && setting.kind === 'secretPool'
+  )
+  if (!declared) {
+    throw new ExtensionKeyPoolError('undeclared_key_pool', `${record.extensionId} does not declare a key pool named '${slot}'.`)
+  }
+}
+
+function parsePool(raw: string | undefined): StoredKeyPoolFile {
+  if (raw === undefined) return { v: 1, keys: [] }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new ExtensionKeyPoolError('corrupt_key_pool', 'Stored key pool data is unreadable.')
+  }
+  if (!isRecord(parsed) || parsed.v !== 1 || !Array.isArray(parsed.keys)) {
+    throw new ExtensionKeyPoolError('corrupt_key_pool', 'Stored key pool data has an unsupported shape.')
+  }
+  const keys: StoredKeyPoolEntry[] = []
+  const seen = new Set<string>()
+  for (const item of parsed.keys) {
+    if (!isRecord(item)) throw new ExtensionKeyPoolError('corrupt_key_pool', 'Stored key pool contains an invalid entry.')
+    const { id, label, secret, revision, disabled, addedAt, updatedAt } = item
+    if (
+      typeof id !== 'string' ||
+      !id ||
+      seen.has(id) ||
+      typeof label !== 'string' ||
+      !label ||
+      typeof secret !== 'string' ||
+      !secret ||
+      typeof revision !== 'number' ||
+      !Number.isSafeInteger(revision) ||
+      revision < 1 ||
+      (disabled !== undefined && typeof disabled !== 'boolean') ||
+      typeof addedAt !== 'string' ||
+      typeof updatedAt !== 'string'
+    ) {
+      throw new ExtensionKeyPoolError('corrupt_key_pool', 'Stored key pool contains a malformed entry.')
+    }
+    seen.add(id)
+    keys.push({
+      id,
+      label,
+      secret,
+      revision,
+      ...(disabled ? { disabled: true } : {}),
+      addedAt,
+      updatedAt
+    })
+  }
+  return { v: 1, keys }
+}
+
+export class ExtensionKeyPool {
+  private readonly now: () => Date
+
+  constructor(private readonly options: ExtensionKeyPoolOptions) {
+    this.now = options.now ?? (() => new Date())
+  }
+
+  private readPool(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string): StoredKeyPoolFile {
+    assertDeclaredKeyPool(record, slot)
+    const raw = this.options.secrets.read(extensionSecretName(record.extensionId, slot))
+    return parsePool(raw)
+  }
+
+  private writePool(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string, pool: StoredKeyPoolFile): void {
+    if (pool.keys.length === 0) {
+      this.options.secrets.delete(record, slot)
+      return
+    }
+    this.options.secrets.set(record, slot, JSON.stringify(pool))
+  }
+
+  /** Public metadata for all keys in the pool (never includes raw secrets). */
+  list(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string): ExtensionKeyPoolEntryView[] {
+    return this.readPool(record, slot).keys.map(toView)
+  }
+
+  /** Adds a named key at the end of the pool and returns its public metadata. */
+  addKey(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    slot: string,
+    input: { label: string; secret: string }
+  ): ExtensionKeyPoolEntryView {
+    const label = validateLabel(input.label)
+    const secret = validateSecret(input.secret)
+    const pool = this.readPool(record, slot)
+    if (pool.keys.length >= MAX_KEYS_PER_POOL) {
+      throw new ExtensionKeyPoolError('key_pool_full', `At most ${MAX_KEYS_PER_POOL} keys can be stored in '${slot}'.`)
+    }
+    const iso = this.now().toISOString()
+    const entry: StoredKeyPoolEntry = {
+      id: randomUUID(),
+      label,
+      secret,
+      revision: 1,
+      addedAt: iso,
+      updatedAt: iso
+    }
+    pool.keys.push(entry)
+    this.writePool(record, slot, pool)
+    return toView(entry)
+  }
+
+  /** Replaces a key's secret value (and optionally its label), bumping `revision` so stale failures cannot disable it. */
+  replaceKey(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    slot: string,
+    keyId: string,
+    input: { secret: string; label?: string }
+  ): ExtensionKeyPoolEntryView {
+    const secret = validateSecret(input.secret)
+    const label = input.label !== undefined ? validateLabel(input.label) : undefined
+    const pool = this.readPool(record, slot)
+    const entry = pool.keys.find((item) => item.id === keyId)
+    if (!entry) throw new ExtensionKeyPoolError('key_not_found', 'That key is no longer in the pool.')
+    entry.secret = secret
+    if (label !== undefined) entry.label = label
+    entry.revision += 1
+    entry.updatedAt = this.now().toISOString()
+    this.writePool(record, slot, pool)
+    return toView(entry)
+  }
+
+  /** Updates a key's label or enabled/disabled toggle without changing its secret or revision. */
+  updateKey(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    slot: string,
+    keyId: string,
+    patch: { label?: string; disabled?: boolean }
+  ): ExtensionKeyPoolEntryView {
+    const pool = this.readPool(record, slot)
+    const entry = pool.keys.find((item) => item.id === keyId)
+    if (!entry) throw new ExtensionKeyPoolError('key_not_found', 'That key is no longer in the pool.')
+    if (patch.label !== undefined) entry.label = validateLabel(patch.label)
+    if (patch.disabled !== undefined) {
+      if (patch.disabled) entry.disabled = true
+      else delete entry.disabled
+    }
+    entry.updatedAt = this.now().toISOString()
+    this.writePool(record, slot, pool)
+    return toView(entry)
+  }
+
+  /** Reorders keys; `orderedIds` must name every key in the pool exactly once. */
+  reorderKeys(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    slot: string,
+    orderedIds: readonly string[]
+  ): ExtensionKeyPoolEntryView[] {
+    const pool = this.readPool(record, slot)
+    if (orderedIds.length !== pool.keys.length) {
+      throw new ExtensionKeyPoolError('invalid_key_order', 'Key order must include every key in the pool.')
+    }
+    const byId = new Map(pool.keys.map((entry) => [entry.id, entry]))
+    const seen = new Set<string>()
+    const next: StoredKeyPoolEntry[] = []
+    for (const id of orderedIds) {
+      if (seen.has(id)) throw new ExtensionKeyPoolError('invalid_key_order', 'Key order contains duplicate key ids.')
+      const entry = byId.get(id)
+      if (!entry) throw new ExtensionKeyPoolError('invalid_key_order', 'Key order contains an unknown key id.')
+      seen.add(id)
+      next.push(entry)
+    }
+    pool.keys = next
+    this.writePool(record, slot, pool)
+    return next.map(toView)
+  }
+
+  /** Removes a key from the pool. Returns true when a key was removed. */
+  removeKey(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string, keyId: string): boolean {
+    const pool = this.readPool(record, slot)
+    const next = pool.keys.filter((entry) => entry.id !== keyId)
+    if (next.length === pool.keys.length) return false
+    pool.keys = next
+    this.writePool(record, slot, pool)
+    return true
+  }
+
+  /**
+   * Takes one ordered snapshot of all enabled keys for a query (Rule 4). Returns an empty list if the pool is empty or
+   * unreadable (fail-closed without leaking secrets).
+   */
+  snapshotEligibleKeys(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string): KeyPoolCandidate[] {
+    let pool: StoredKeyPoolFile
+    try {
+      pool = this.readPool(record, slot)
+    } catch {
+      return []
+    }
+    return pool.keys
+      .filter((entry) => entry.disabled !== true)
+      .map((entry) => ({
+        id: entry.id,
+        label: entry.label,
+        secret: entry.secret,
+        revision: entry.revision
+      }))
+  }
+
+  /** Synchronous live lookup right before dispatch (rechecks key presence, enabled state, and current revision). */
+  getLiveKey(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    slot: string,
+    keyId: string
+  ): KeyPoolCandidate | undefined {
+    let pool: StoredKeyPoolFile
+    try {
+      pool = this.readPool(record, slot)
+    } catch {
+      return undefined
+    }
+    const entry = pool.keys.find((item) => item.id === keyId && item.disabled !== true)
+    if (!entry) return undefined
+    return {
+      id: entry.id,
+      label: entry.label,
+      secret: entry.secret,
+      revision: entry.revision
+    }
+  }
+
+  /** Returns the current revision of `keyId` (even if disabled), or undefined if the key was removed. */
+  getKeyRevision(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    slot: string,
+    keyId: string
+  ): number | undefined {
+    let pool: StoredKeyPoolFile
+    try {
+      pool = this.readPool(record, slot)
+    } catch {
+      return undefined
+    }
+    return pool.keys.find((item) => item.id === keyId)?.revision
+  }
+}

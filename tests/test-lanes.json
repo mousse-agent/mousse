@@ -15,6 +15,7 @@
     "tests/extensions/endToEndExtensionFlow.test.ts",
     "tests/extensions/privateSearch.test.ts",
     "tests/extensions/runtimeLifecycle.test.ts",
+    "tests/extensions/searchFailover.test.ts",
     "tests/gitDaemonMethods.test.ts",
     "tests/gitFoundationIntegration.test.ts",
     "tests/gitFoundationOperationRecovery.test.ts",

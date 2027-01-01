@@ -48,6 +48,8 @@ export type ExtensionSearchOutcome =
       status: 'ok'
       results: ExtensionSearchResultItem[]
       engine?: string
+      /** Optional verified billing/team scope id reported by the provider (never guessed). */
+      scopeId?: string
     }
   | {
       status: 'error'
@@ -140,7 +142,8 @@ export function validateExtensionSearchOutcome(
       })
     }
     const engine = boundedLine(obj.engine, MAX_ENGINE_CHARS, scrubSecrets)
-    return { status: 'ok', results, ...(engine ? { engine } : {}) }
+    const scopeId = boundedLine(obj.scopeId, MAX_SCOPE_ID_CHARS, scrubSecrets)
+    return { status: 'ok', results, ...(engine ? { engine } : {}), ...(scopeId ? { scopeId } : {}) }
   }
 
   if (obj.status === 'error') {

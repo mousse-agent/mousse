@@ -50,6 +50,8 @@ export type ExtensionSearchDenialReason =
   | 'bot_not_connected'
   | 'provider_unavailable'
   | 'generation_changed'
+  | 'key_revoked'
+  | 'key_unavailable'
 
 export type ExtensionSearchAuthorization =
   | { allowed: true; mcpCaller: ExtensionMcpCaller }
@@ -68,6 +70,8 @@ export interface ExtensionSearchCallInput {
   type?: 'auto' | 'fast' | 'deep'
   livecrawl?: 'fallback' | 'preferred'
   credential?: { keyId: string; secret: string }
+  /** Synchronous recheck of key access and availability immediately before dispatch (Rules 2 & 4). */
+  assertKeyReady?: () => 'ok' | 'revoked' | 'unavailable'
   /** Optional override for this attempt's timeout cap in ms (default 25 s, still bounded by caller.deadlineAt). */
   timeoutMs?: number
 }
@@ -300,6 +304,15 @@ export class ExtensionSearchService {
       if (initialAuth.mcpCaller.ownerKind === 'bot') {
         if (!this.options.bridge.isEnabledForNow(provider.extensionId, { botId: initialAuth.mcpCaller.ownerId })) {
           throw new SearchAccessDeniedError('bot_not_connected')
+        }
+      }
+      if (input.assertKeyReady) {
+        const keyState = input.assertKeyReady()
+        if (keyState === 'revoked') {
+          throw new SearchAccessDeniedError('key_revoked', 'Search stopped because key access changed.')
+        }
+        if (keyState === 'unavailable') {
+          throw new SearchAccessDeniedError('key_unavailable', 'Search key became unavailable before sending.')
         }
       }
     }
