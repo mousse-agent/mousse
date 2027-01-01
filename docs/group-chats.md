@@ -448,7 +448,7 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
 - The yes covers exactly what the card showed: the plan, each line, the account. When a bot, a Group or a tool changed since,
   the card has to be read again.
 - Mousse makes the changes as the owner, through the calls their own window uses. A bot that changes a Group that was there
-  gets no right over it.
+  gets no right over it by that.
 - **The bot that makes a new Group** can propose changes to it from inside (`src/mms/groups/creator`). Two more things are each on
   its card only when they work as the card is written, and each is kept apart with the yes: that it reads every channel its owner
   can, and that it gives work to their bots in other channels. What works later needs another yes. It has all this only in a turn its
@@ -488,9 +488,11 @@ client that can.
   while it is still there, so nobody who joins as it is posted gets it. Otherwise it is dropped, also after a restart. While the
   Groups client can't do that (`groups.bots.reply.guarded`), the bot is given nothing of other channels. When only the server
   can't, the answer is not posted, and the bot is asked once more without them.
-- The bot that made the Group for its owner needs no card for each channel, if the card it was made with said that it reads them
-  all. One that was made while that didn't work has no such yes, also later: reads are then proposed as for any bot. When its owner asks it something in their own
-  words (also by a schedule of theirs), it gets the newest messages of every channel the owner can read then, within the same limits,
+- The bot that made the Group for its owner needs no card for each channel, if its owner once agreed that it reads them all. The
+  card of a new Group can't ask for that, as no server could say yet whether it works. Once the Group is there and both its
+  server and the client can, that bot can propose it for itself (`access.everyChannel`), and its owner answers with **Allow
+  once**. Nothing else gives it: no update, restart or earlier yes, and no card once its say was ended. That card never covers
+  giving work. When its owner asks it something in their own words (also by a schedule of theirs), it gets the newest messages of every channel the owner can read then, within the same limits,
   and decides itself what to tell in its channel. A question of anyone else, of another bot, or whose origin is not known gives it
   only what was approved, as for any bot. Ending its say in Group settings drops what it was writing, also after a restart.
 - An answer that was given other people's or bots' messages runs without the owner's connected tools and skills, also when the
