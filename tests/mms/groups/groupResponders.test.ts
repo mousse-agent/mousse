@@ -1296,7 +1296,7 @@ describe('a question in the words of another bot of the owner', () => {
     group.mention(botId, ME, 'work')
     await settled()
     expect(asked).toEqual([])
-    expect(forBots).toEqual([])
+    expect(lent).toBe(0)
     expect(requests.map(({ text }) => text)).toEqual(['work'])
   })
 
@@ -1364,7 +1364,7 @@ describe('a question in the words of another bot of the owner', () => {
       group.mention(botId, ME, 'results')
       await settled()
       expect(asked).toMatchObject([{ begun: { by: 'continued' }, ownTools: ['group_setup_read'] }])
-      expect([asked[0]!.granted, asked[0]!.byBot, forBots]).toEqual([undefined, undefined, []])
+      expect([asked[0]!.granted, asked[0]!.byBot, lent]).toEqual([undefined, undefined, 0])
       const { begun, stands } = asked[0]!
       expect([begun!.still(), stands!()]).toEqual([true, true])
       running = false
