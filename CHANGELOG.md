@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When you open or close something in an applet at the end of a chat, what you clicked stays under your pointer, and the applet grows along with it. Before, the whole chat jumped.
 - In the sidebar, projects with the most threads now come first and ones without threads last. The order changes at most once a day and only while you are away. A project you drag stays where you put it, and pinned ones stay on top.
 - A project without threads no longer opens to an empty list in the sidebar. It has a grey name and a dotted bubble, and a press on it starts a thread there.
 - When you ask agents to discuss something, each now answers alone first and then reads the others' full answers instead of a summary. Ask for separate answers and they stay separate.
