@@ -166,6 +166,8 @@ jobs:
           MOUSSE_CHECK_TEST_SSHD: ${{ github.workspace }}/native/net-helper/target/checks/test-sshd
           MOUSSE_CHECK_SSH_ROUTES: ${{ github.workspace }}/native/net-helper/source/tools/app-check/ssh-routes.mjs
           PART: ${{ matrix.part }}
+          # pathSwitch ends its call once the connection was replaced; in a nightly the call really lasts minutes.
+          MOUSSE_NET_ENGINE_CHECK_CALL_MS: ${{ inputs.full-suite && '150000' || '' }}
           # As in the full suite below.
           RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
         run: |

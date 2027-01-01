@@ -1394,7 +1394,8 @@ export function remoteBotMethods(options: {
     ),
     // A file of the bot's files folder, a page at a time: only inside that folder, never SVG (`readBotFilePage`).
     // Version 2: `width` reads the picture drawn that wide (a few pages, not the whole file), `describe` has its first page
-    // say what it is; a device sends either only to a computer that says it takes them. Version 3: up to 50 MiB.
+    // say what it is; a device sends either only to a computer that says it takes them. The first page of any other
+    // file says how it starts (`start`, `fileStart.ts`), for its card. Version 3: up to 50 MiB.
     // Version 4: a picture a message of the bot shows by its full path anywhere here (`shownFileRef`), only when that
     // message's own words show it, and only a picture (`readShownPicture`). The message is checked again once the page
     // is read, so a chat cleared meanwhile hands nothing over.
@@ -1407,7 +1408,7 @@ export function remoteBotMethods(options: {
         ...(typeof p.width === 'number' ? { width: p.width } : {}),
         ...(p.describe === true ? { describe: true } : {})
       }
-      if (!isShownFileRef(path)) return readBotFilePage(port.filesFolderOf(botId(p)), path, offset, { ...ask, limit: REMOTE_BOT_LARGE_FILE_BYTES })
+      if (!isShownFileRef(path)) return readBotFilePage(port.filesFolderOf(botId(p)), path, offset, { ...ask, start: true, limit: REMOTE_BOT_LARGE_FILE_BYTES })
       const shown = parseShownFileRef(path)
       if (!shown) throw new NetError('stream_unknown', 'This file is no longer on the computer.')
       port.checkShownPicture(botId(p), shown.messageId, shown.path)
