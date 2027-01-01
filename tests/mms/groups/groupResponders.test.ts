@@ -1219,14 +1219,14 @@ describe('a question in the words of another bot of the owner', () => {
   const BETA = hex(405)
   let held: boolean
   let version: string
-  let forBots: boolean[]
+  let lent: number
   const lend = () => {
     held = true
     version = 'v1'
-    forBots = []
+    lent = 0
     channelTools = {
       version: () => version,
-      forTurn: async (_bot, _access, byBot) => (forBots.push(byBot), { holds: () => held, fits: () => true, ready: () => true })
+      forTurn: async () => (lent++, { holds: () => held, fits: () => true, ready: () => true })
     }
   }
   const delegated = (from = BETA, to = hex(404), channelId = HELP) =>
@@ -1252,7 +1252,7 @@ describe('a question in the words of another bot of the owner', () => {
     expect(asked).toMatchObject([{ byBot: { botId: BETA, name: 'Beta' }, place: '#help · asked by Beta' }])
     expect(asked[0]!.begun).toBeUndefined()
     expect(during).toEqual([true])
-    expect(forBots).toEqual([true])
+    expect(lent).toBe(1)
     expect(group.texts()).toEqual(['done'])
   })
 
@@ -1277,7 +1277,7 @@ describe('a question in the words of another bot of the owner', () => {
     group.mention(botId, ME, 'work')
     await settled()
     expect(asked).toMatchObject([{ byBot: { botId: BETA, name: 'Beta' } }])
-    expect(forBots).toEqual([true])
+    expect(lent).toBe(1)
   })
 
   it.each([

@@ -47,11 +47,11 @@ it('is the bot that made the Group, also after a restart, and no other bot or Gr
 
 it('keeps whether its owner’s yes covered reading, and one from before that was kept did not', async () => {
   creators.give({ ...step, reads: true }, yes)
-  expect(await start().check(GROUP, CEO)).toMatchObject({ reads: true })
+  expect(await start().check(GROUP, LEAD)).toMatchObject({ reads: true })
   expect(creators.shown(GROUP).creator).toMatchObject({ reads: true })
   rmSync(root, { recursive: true, force: true })
   start().give(step, yes)
-  expect((await creators.check(GROUP, CEO))!.reads).toBeUndefined()
+  expect((await creators.check(GROUP, LEAD))!.reads).toBeUndefined()
   expect(creators.shown(GROUP).creator).not.toHaveProperty('reads')
 })
 
@@ -60,18 +60,18 @@ it('may give work to other channels only with a yes that said so, and only while
   for (const more of [{}, { reads: true }]) {
     rmSync(root, { recursive: true, force: true })
     start().give({ ...step, ...more }, yes)
-    expect(await creators.check(GROUP, CEO)).toBeDefined()
-    expect(await creators.toGiveWork(GROUP, CEO)).toBeUndefined()
+    expect(await creators.check(GROUP, LEAD)).toBeDefined()
+    expect(await creators.toGiveWork(GROUP, LEAD)).toBeUndefined()
     expect(creators.shown(GROUP).creator).not.toHaveProperty('work')
   }
   rmSync(root, { recursive: true, force: true })
   start().give({ ...step, work: true }, yes)
-  const proof = (await start().toGiveWork(GROUP, CEO))!
+  const proof = (await start().toGiveWork(GROUP, LEAD))!
   expect([proof.work, proof.reads, proof.still()]).toEqual([true, undefined, true])
   expect(await creators.toGiveWork(GROUP, DESIGN)).toBeUndefined()
-  creators.end({ groupId: GROUP, account: 'acc', botId: CEO })
+  creators.end({ groupId: GROUP, account: 'acc', botId: LEAD })
   expect(proof.still()).toBe(false)
-  expect(await creators.toGiveWork(GROUP, CEO)).toBeUndefined()
+  expect(await creators.toGiveWork(GROUP, LEAD)).toBeUndefined()
 })
 
 it.each([

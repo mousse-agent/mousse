@@ -70,7 +70,7 @@ it('gives nothing by default, then exactly what the owner chose, also after a re
   await tools.save(change())
   for (const one of [tools, open()]) {
     expect(await holds(one)).toBe(true)
-    expect(await holds(one, true, SEND)).toBe(false)
+    expect(await holds(one, SEND)).toBe(false)
   }
   expect(readFileSync(join(root, readdirSync(root)[0]!)).toString('latin1')).not.toContain('mail.1')
 })
@@ -86,7 +86,7 @@ it.each([
   expect(turn.holds(READ.serverId, READ.tool)).toBe(true)
   happens()
   expect(turn.holds(READ.serverId, READ.tool)).toBe(false)
-  if (line.still) expect(await holds(open())).toBe(false)
+  expect(await holds(open())).toBe(false)
 })
 
 it('ends within a turn when the owner takes the tool away, and another version says so', async () => {
@@ -129,7 +129,7 @@ it('takes a tool away without the Group or its server, and gives none that way',
   await away.save(change({ opId: hex(904), expectedVersion: version, tools: [plain(SEND)], removing: true }))
   listed = [READ, SEND]
   expect(await holds(open())).toBe(false)
-  expect(await holds(open(), true, SEND)).toBe(true)
+  expect(await holds(open(), SEND)).toBe(true)
 })
 
 it('takes one away under other readers without giving them the rest', async () => {
@@ -137,9 +137,9 @@ it('takes one away under other readers without giving them the rest', async () =
   const { version } = await tools.save(change({ tools: [plain(READ), plain(SEND)] }))
   readers = [ME, ANN]
   await tools.save(change({ opId: hex(901), expectedVersion: version, tools: [plain(SEND)], removing: true }))
-  expect(await holds(tools, true, SEND)).toBe(false)
+  expect(await holds(tools, SEND)).toBe(false)
   readers = [ME]
-  expect(await holds(tools, true, SEND)).toBe(true)
+  expect(await holds(tools, SEND)).toBe(true)
 })
 
 it('does a repeated change once, and never brings back what was taken away since', async () => {
