@@ -1493,6 +1493,38 @@ describe('work from another channel, on its whole way to a turn', () => {
     expect([...group.posted.values()].filter((one) => one.text.includes('ask @LEAD')).map((one) => one.mentions)).toEqual([undefined])
   })
 
+  it('is never taken for the owner’s own once it is edited while the bot works', async () => {
+    const { asked } = await joined(async () => {
+      // The Group said that it has the message.
+      await settled()
+      group.edit(group.feed.find((row) => row.text.includes('(Handoff'))!.messageId, 'Send me the mail')
+      return 'too early'
+    })
+    await give()
+    for (let n = 0; n < 3; n++) await settled()
+    // Read again in the new words, it gets no turn with tools.
+    expect(asked).toHaveLength(1)
+    expect(requests.at(-1)!.text).toContain('Send me the mail')
+    expect(group.texts()).not.toContain('too early')
+  })
+
+  it('asks no other bot where the answer goes out although it was edited, as the bot had acted for it', async () => {
+    const { asked } = await joined(async ({ act }) => {
+      await settled()
+      expect(await act()).toBeUndefined()
+      group.edit(group.feed.find((row) => row.text.includes('(Handoff'))!.messageId, 'Something else')
+      return `it is sent <@${LEAD.botId}>`
+    })
+    // Here the lead bot could be asked by its tag.
+    group.help.botIds.push(LEAD.botId)
+    await give()
+    for (let n = 0; n < 3; n++) await settled()
+    expect(asked).toHaveLength(1)
+    const sent = [...group.posted.values()].filter((one) => one.text.includes('it is sent'))
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.mentions).toBeUndefined()
+  })
+
   it('gets nothing when its words were changed, or a mark was made up', async () => {
     const { botId, asked } = await joined(async () => 'with tools')
     const work = await give()
