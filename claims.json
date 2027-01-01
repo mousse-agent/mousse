@@ -40,6 +40,17 @@
       ],
       "claimedAt": "2026-12-31T06:09:33.938Z",
       "expiresAt": "2026-12-31T08:09:33.938Z"
+    },
+    {
+      "task": "issue-4588-search-settings-exa-ui",
+      "session": "pc-0db3bc-63b111",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4588-search-settings-exa-ui",
+      "paths": [
+        "src/shared/extensions/types.ts"
+      ],
+      "claimedAt": "2027-01-01T04:48:34.747Z",
+      "expiresAt": "2027-01-01T06:48:34.747Z"
     }
   ]
 }
