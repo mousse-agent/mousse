@@ -120,9 +120,10 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
 
   { title: 'Skills', section: 'integrations', anchor: 'integrations-skills' },
   { title: 'MCP servers', section: 'integrations', anchor: 'integrations-mcp', keywords: ['tools'] },
-  { title: 'Web search', section: 'integrations', anchor: 'integrations-web-search', keywords: ['search tool'] },
-  { title: 'Exa', section: 'integrations', anchor: 'integrations-web-exa', keywords: ['web search', 'api key'] },
-  { title: 'Parallel', section: 'integrations', anchor: 'integrations-web-parallel', keywords: ['web search', 'api key'] },
+  { title: 'Web search', section: 'integrations', anchor: 'integrations-web-search', keywords: ['search tool', 'exa', 'parallel', 'api key'] },
+  { title: 'Search provider', section: 'integrations', anchor: 'integrations-web-provider', keywords: ['web search', 'exa', 'parallel', 'default', 'free'] },
+  { title: 'Fallback to free search', section: 'integrations', anchor: 'integrations-web-fallback', keywords: ['web search', 'exa', 'parallel', 'fallback'], needs: { anchor: 'integrations-web-provider', reason: 'Appears when a search extension is selected.' } },
+  { title: 'More search providers', section: 'integrations', anchor: 'integrations-web-browse', keywords: ['web search', 'extensions', 'marketplace', 'exa', 'parallel'] },
   { title: 'Who can use them', section: 'integrations', anchor: 'integrations-access', keywords: ['available to main agent', 'available to agents', 'skill defaults', 'skills', 'mcp', 'agents'] },
   { title: 'Share MCP servers', section: 'integrations', anchor: 'integrations-share', keywords: ['relay', 'mcp', 'let other agents use your mcp servers'] },
   { title: 'Built-in tools', section: 'integrations', anchor: 'integrations-tools', keywords: ['tools', 'mousse tools'] },

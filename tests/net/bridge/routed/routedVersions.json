@@ -324,6 +324,41 @@
     "digest": "9ab694f5d1bf6fdc",
     "security": "f6de1278fc74cc34"
   },
+  "extensions.keyPool.add": {
+    "version": 1,
+    "digest": "f7705eee9da76074",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.keyPool.checkAgain": {
+    "version": 1,
+    "digest": "fb6a12463bbfb7f8",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.keyPool.list": {
+    "version": 1,
+    "digest": "93e219fcd6ddb50f",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.keyPool.remove": {
+    "version": 1,
+    "digest": "fb6a12463bbfb7f8",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.keyPool.reorder": {
+    "version": 1,
+    "digest": "089773b77d6e38a7",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.keyPool.replace": {
+    "version": 1,
+    "digest": "d6e2f67dcd8cbea0",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.keyPool.update": {
+    "version": 1,
+    "digest": "683c5415a9877297",
+    "security": "f6de1278fc74cc34"
+  },
   "extensions.list": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
@@ -343,6 +378,21 @@
     "version": 1,
     "digest": "8185428b77bd03cf",
     "security": "f6de1278fc74cc34"
+  },
+  "extensions.search.migrateLegacyKey": {
+    "version": 1,
+    "digest": "cbdd0ae6d98dd3fe",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.search.select": {
+    "version": 1,
+    "digest": "6954fe4b09edaafa",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.search.status": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
   },
   "extensions.setConnection": {
     "version": 1,
@@ -729,21 +779,6 @@
     "digest": "1f37255be0f0859c",
     "security": "2455464eaace895f"
   },
-  "providers.refreshSpeechModels": {
-    "version": 1,
-    "digest": "624ab8fa9beede6c",
-    "security": "6f4539c345ae2836"
-  },
-  "providers.setSpeechKey": {
-    "version": 1,
-    "digest": "514437148a83c1b5",
-    "security": "6f4539c345ae2836"
-  },
-  "providers.speechConnections": {
-    "version": 1,
-    "digest": "e1b2634dfa7c5469",
-    "security": "2455464eaace895f"
-  },
   "providers.instances.add": {
     "version": 1,
     "digest": "3b66affe3ee20f84",
@@ -869,14 +904,29 @@
     "digest": "82b18d26dc4b1b96",
     "security": "6f4539c345ae2836"
   },
+  "providers.refreshSpeechModels": {
+    "version": 1,
+    "digest": "624ab8fa9beede6c",
+    "security": "6f4539c345ae2836"
+  },
   "providers.registry.search": {
     "version": 1,
     "digest": "aec28b608406bb6a",
     "security": "2455464eaace895f"
   },
+  "providers.setSpeechKey": {
+    "version": 1,
+    "digest": "514437148a83c1b5",
+    "security": "6f4539c345ae2836"
+  },
   "providers.snapshots": {
     "version": 1,
     "digest": "232e8492957800bd",
+    "security": "2455464eaace895f"
+  },
+  "providers.speechConnections": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
     "security": "2455464eaace895f"
   },
   "pty.agentRead": {

@@ -221,9 +221,11 @@ async function createFailoverHarness(options: {
     : realManifest)
 
   const wrapperScript = `import { startExaStdioServer } from ${JSON.stringify(EXA_SCRIPT_PATH)}\nstartExaStdioServer({ baseUrl: ${JSON.stringify(options.exaBaseUrl)} })\n`
+  const iconBytes = new Uint8Array(readFileSync(join(EXA_EXT_DIR, 'assets', 'icon.png')))
   const archive = zipSync({
     'mousse-extension.json': new TextEncoder().encode(JSON.stringify(manifest)),
-    'bin/exa-search.mjs': new TextEncoder().encode(wrapperScript)
+    'bin/exa-search.mjs': new TextEncoder().encode(wrapperScript),
+    ...(manifest.icon ? { [manifest.icon]: iconBytes } : {})
   })
   const pkgPath = join(root, 'pkg.mousse-ext')
   await writeFile(pkgPath, archive)
@@ -347,7 +349,8 @@ describe('standalone mousse.exa package and documented REST error mapping', () =
 
     const archive = zipSync({
       'mousse-extension.json': new TextEncoder().encode(manifestRaw),
-      'bin/exa-search.mjs': new TextEncoder().encode(scriptRaw)
+      'bin/exa-search.mjs': new TextEncoder().encode(scriptRaw),
+      'assets/icon.png': new Uint8Array(readFileSync(join(EXA_EXT_DIR, 'assets', 'icon.png')))
     })
     const pkgPath = join(root, 'mousse.exa-1.0.0.mousse-ext')
     await writeFile(pkgPath, archive)

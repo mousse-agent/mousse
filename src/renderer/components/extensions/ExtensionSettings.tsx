@@ -12,6 +12,7 @@ import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { Checkbox } from '../ui/Tick'
 import { ConnectDialog, ExtensionAccountsGroup } from './ExtensionAccountsGroup'
+import { ExtensionKeyPoolGroup } from './ExtensionKeyPoolGroup'
 import { missingSettingsOf, useExtensionBots } from './extensionUi'
 import { installedOn, useComputerExtensions, useShownBotId, useShownComputer } from './extensionComputers'
 
@@ -29,6 +30,7 @@ export function ExtensionSettings({ summary }: { summary: ExtensionSummary }) {
 
   const settings = manifest.contributes?.settings ?? []
   const accounts = settings.find(isAccountsSetting)
+  const keyPools = settings.filter((setting) => setting.kind === 'secretPool')
   const others = settings.filter((setting) => setting.kind !== 'accounts' && setting.kind !== 'secretPool')
   const missing = missingSettingsOf(summary)
   // The step leads to the fields; they stay until every one that is needed is filled in.
@@ -38,6 +40,7 @@ export function ExtensionSettings({ summary }: { summary: ExtensionSummary }) {
   return <>
     {missing.length > 0 && !showFields && <SetupCard summary={summary} missing={missing} onFill={() => setFilling(true)} />}
     {accounts && (missing.length === 0 || summary.accounts.length > 0) && <ExtensionAccountsGroup extensionId={extensionId} extensionName={manifest.name} setting={accounts} />}
+    {keyPools.length > 0 && showFields && keyPools.map((pool) => <ExtensionKeyPoolGroup key={pool.key} extensionId={extensionId} extensionName={manifest.name} setting={pool} />)}
     {missing.length === 0 && <WhoCanUseIt summary={summary} accountsSetting={accounts?.key} />}
     {others.length > 0 && showFields && <SettingsSection extensionId={extensionId} spec={others} />}
   </>
