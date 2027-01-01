@@ -17,6 +17,17 @@
       "expiresAt": "2027-01-01T13:44:36.470Z"
     },
     {
+      "task": "group-details-and-own-bots",
+      "session": "pc-0db3bc-9ebeb6",
+      "machine": "pc-0db3bc",
+      "branch": "group-details-and-own-bots",
+      "paths": [
+        "src/renderer/components/groups"
+      ],
+      "claimedAt": "2027-01-01T11:53:09.760Z",
+      "expiresAt": "2027-01-01T13:53:09.760Z"
+    },
+    {
       "task": "groups-bot-setup",
       "session": "pc-edd4ed-7515e8",
       "machine": "pc-edd4ed",
