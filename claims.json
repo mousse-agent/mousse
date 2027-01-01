@@ -2,19 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-job-list-truth",
-      "session": "pc-0db3bc-fefaa2",
-      "machine": "pc-0db3bc",
-      "branch": "bot-job-list-truth",
-      "paths": [
-        "src/mms/bots",
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2027-01-01T08:53:13.687Z",
-      "expiresAt": "2027-01-01T10:53:13.687Z"
-    },
-    {
       "task": "groups-bot-setup",
       "session": "pc-edd4ed-7515e8",
       "machine": "pc-edd4ed",
