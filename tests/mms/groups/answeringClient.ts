@@ -28,7 +28,7 @@ export class AnsweringClients {
       stdout,
       stdin: new Writable({
         write: (bytes: Buffer, _encoding, done) => {
-          const { id, op, input } = JSON.parse(bytes.subarray(5).toString()) as { id: number; op: string; input: { groupId?: string } }
+          const { id, op, input } = JSON.parse(bytes.subarray(5).toString()) as { id: number; op: string; input: { groupId?: string; channelIds?: string[] } }
           done()
           queueMicrotask(() => stdout.emit('data', Buffer.from(jsonFrame({ re: id, ...this.answer(op, input) }))))
         }
@@ -42,10 +42,12 @@ export class AnsweringClients {
     this.child?.emit('close')
   }
 
-  private answer(op: string, input: { groupId?: string }) {
+  private answer(op: string, input: { groupId?: string; channelIds?: string[] }) {
     if (op === 'hello') return { result: { version: 2, capabilities: [...spaces.operations.filter((one) => one !== GUARDED), ...(this.client ? [GUARDED] : [])] } }
     this.asked.push(op)
     if (this.away) return { error: 'unavailable' }
+    if (op === 'groups.watch') return { result: { groupId: input.groupId, channels: input.channelIds!.map((channelId) => ({ channelId, head: '0' })) } }
+    if (op === 'groups.unwatch') return { result: { groupId: input.groupId, unwatched: false } }
     return { result: { groupId: input.groupId, methods: ['groups.rights.read', ...(this.server ? [GUARDED] : [])] } }
   }
 }

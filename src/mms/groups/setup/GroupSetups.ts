@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { SETUP_CHANGED, type GroupSetup, type GroupSetupPlan, type SetupBot, type SetupChannel, type SetupLine, type SetupStep } from '../../../shared/groupSetup'
 import type { GroupPermissionCalls } from '../../../shared/groupPermissions'
 import { GROUP_SEND_PASSING, type CreationResult, type GroupCreateRequest } from '../../../shared/groups'
+import { groupRetry, type GroupRetry } from '../../../shared/groupRetry'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
@@ -55,7 +56,8 @@ const CHANGES = 4
 
 type Step = { id: string; text: string; run(at: Run): Promise<void> }
 type Reading = { plan: GroupSetupPlan; sections: readonly GroupSetupSection[]; given: ReadonlySet<string>; offers: SetupOffers; asleep: Map<string, SetupLine[]>; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
-type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean }
+/** `watching`: the Group it has a live connection to. */
+type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean; retry: GroupRetry; watching?: string }
 
 const NONE: SetupOffers = { reads: false, sums: false, work: false }
 /** For a setup from before this was kept with it. Its card spoke of giving work while no bot could, so that counts as no. */
@@ -63,6 +65,8 @@ const BEFORE: SetupOffers = { reads: true, sums: true, work: false }
 /** `work` is missing in a setup that was kept before it was told apart. */
 const both = (a: Partial<SetupOffers>, b: SetupOffers): SetupOffers => ({ reads: a.reads === true && b.reads, sums: a.sums === true && b.sums, work: a.work === true && b.work })
 const cardOf = (kept: KeptSetup): SetupOffers => both(kept.offers ?? BEFORE, { reads: true, sums: true, work: true })
+/** As what it watches its Group. */
+const connectionOf = ({ setupId }: KeptSetup) => `setup:${setupId}`
 /** Whether anything of a setup depends on what can be done now. Most have nothing of it, and then nobody is asked. */
 const needs = (kept: KeptSetup) => [cardOf(kept), kept.gave].some((one) => one && Object.values(one).includes(true))
 /** The steps of one part, by their IDs in it. */
@@ -70,6 +74,9 @@ const ofPart = (ids: Iterable<string>, section: string) => new Set([...ids].flat
 
 /** What failed while the Group could be reached, because it changed meanwhile. No word follows that it works again, so none is waited for. */
 const LIVE: ReadonlySet<string | undefined> = new Set(['cannot_check', 'withdrawn', 'stale_generation', 'busy'])
+
+/** The way to the Group is broken. Nobody else may be trying it, so the setup makes its connection again. */
+const BROKEN: ReadonlySet<unknown> = new Set(['unavailable', 'offline', 'disconnected', 'timeout'])
 
 const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code
 const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'withdrawn' || code === 'stale_generation'
@@ -81,13 +88,15 @@ const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'can
  *   calls their own window makes. A plan, account, name or line that is another one by then needs another yes.
  * - Every write is kept before it is sent, with its operation ID. After a lost answer or a restart the same one is sent
  *   again, so nothing is made twice.
+ * - Without a live connection to the Group nothing is asked or done: only making that connection is tried again, after growing
+ *   waits (`groupRetry`), until it is there or nobody waits for it.
  * - A step that nobody refused goes on by itself when there is word that the Groups may work again, or at once when the
  *   Group only changed meanwhile, `TRIES` times in all. After that, and after a refusal, it stops, says at what, and only
  *   its owner goes on. What was made stays.
  */
 export class GroupSetups {
   private readonly store: SetupStore
-  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; heard: boolean }>()
+  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; heard: boolean; retry: GroupRetry }>()
   private stopping = false
 
   constructor(private readonly deps: GroupSetupsDeps) {
@@ -310,8 +319,10 @@ export class GroupSetups {
     for (const kept of waiting) {
       const run = this.runs.get(kept.setupId)
       // It can be about to pause over what is just told to be over. Nobody tells it a second time.
-      if (run) run.heard = true
-      else this.start(kept)
+      if (run) {
+        run.heard = true
+        run.retry.wake()
+      } else this.start(kept)
     }
   }
 
@@ -340,9 +351,11 @@ export class GroupSetups {
     const over = new AbortController()
     const { setupId, account } = kept
     const still = () => !over.signal.aborted && !this.stopping && this.deps.owner() === account
-    const run = { over, done: Promise.resolve(), heard: false }
+    const retry = groupRetry()
+    over.signal.addEventListener('abort', () => retry.wake(), { once: true })
+    const run = { over, done: Promise.resolve(), heard: false, retry }
     this.runs.set(setupId, run)
-    const at: Run = { kept, signal: over.signal, still }
+    const at: Run = { kept, signal: over.signal, still, retry }
     run.done = this.go(at).then(() => {
       // `TRIES` ends this too. Without a connection it waits for word of one.
       const { state, stopped } = at.kept
@@ -359,72 +372,110 @@ export class GroupSetups {
   }
 
   private async go(run: Run): Promise<void> {
-    let now: SetupOffers | undefined
-    let unknown: unknown
     try {
-      now = needs(run.kept) ? await this.ask(this.groupOf(run.kept), true) : NONE
-    } catch (error) {
-      unknown = codeOf(error) ?? 'unavailable'
-    }
-    if (!run.still()) return
-    let reading: Reading
-    try {
-      reading = this.read(run.kept, now ?? NONE)
-      if (reading.digest !== run.kept.approved) {
-        if (now) throw refusal(SETUP_CHANGED)
-        // Its card has more than what always works, and that can't be told yet, as after a start: word comes when it may.
-        const tries = run.kept.tries + 1
-        this.note(run, { tries, stopped: { step: '', code: String(unknown), passing: true }, state: tries < TRIES ? 'running' : 'stopped' })
-        return
-      }
-    } catch (error) {
-      // Another version of Mousse, or a renamed bot: its owner reads the card again.
-      if (run.still()) this.note(run, { state: 'stopped', stopped: { step: '', code: String(codeOf(error) ?? SETUP_CHANGED), passing: false } })
-      return
-    }
-    let watching: string | undefined
-    const connection = `setup:${run.kept.setupId}`
-    try {
-      for (const step of reading.steps) {
+      const reading = await this.begin(run)
+      for (const step of reading?.steps ?? []) {
         if (run.kept.done.includes(step.id)) continue
         if (!run.still()) return
-        const groupId = this.groupOf(run.kept)
         try {
-          // Who may do what in a Group is only told on a live connection to it.
-          if (groupId && watching !== groupId) {
-            const info = await this.deps.groups.call('groups.info', { groupId })
-            await this.deps.groups.watch({ groupId, channelIds: [info.channels.find((c) => c.isGeneral)?.channelId ?? info.channels[0]!.channelId] }, connection, (event) => {
-              if (event.reason === 'ended') watching = undefined
-            }, run.signal)
-            watching = groupId
-            if (run.kept.made.memberId !== info.myMemberId) {
-              // Somebody else's place there: what was made so far is not this person's to go on with.
-              if (run.kept.made.memberId) throw refusal('access_denied')
-              this.note(run, { made: { ...run.kept.made, memberId: info.myMemberId } })
-            }
-          }
+          await this.connected(run, step.id)
           if (!run.still()) return
           await step.run(run)
         } catch (error) {
-          if (!run.still()) return
-          const code = codeOf(error)
-          const later = passing(code)
-          const tries = run.kept.tries + 1
-          console.warn('[groups] a setup step did not finish', { step: step.id.split(':')[0], code, tries })
-          this.note(run, {
-            tries, stopped: { step: step.id, code: typeof code === 'string' ? code : 'unavailable', passing: later },
-            state: later && tries < TRIES ? 'running' : 'stopped'
-          })
+          if (run.still()) this.failed(run, step.id, error)
           return
         }
         const { [step.id]: _, ...sent } = run.kept.sent
         this.note(run, { done: [...run.kept.done, step.id], sent, tries: 0, stopped: undefined })
       }
-      if (run.still()) this.note(run, { state: 'done', sent: {} })
+      if (reading && run.still()) this.note(run, { state: 'done', sent: {} })
     } finally {
       const groupId = this.groupOf(run.kept)
-      if (groupId) this.deps.groups.unwatch(groupId, connection)
+      if (groupId) this.deps.groups.unwatch(groupId, connectionOf(run.kept))
     }
+  }
+
+  /** What its owner agreed to, once it can be told whether that is still what there is. Undefined: it goes no further now. */
+  private async begin(run: Run): Promise<Reading | undefined> {
+    const next = this.nextOf(run.kept)
+    for (;;) {
+      let now: SetupOffers | undefined
+      let unknown: unknown
+      try {
+        await this.connected(run, next)
+        if (!run.still()) return undefined
+        try {
+          now = needs(run.kept) ? await this.ask(this.groupOf(run.kept), true) : NONE
+        } catch (error) {
+          unknown = error
+        }
+        if (!run.still()) return undefined
+        const reading = this.read(run.kept, now ?? NONE)
+        if (reading.digest === run.kept.approved) return reading
+        if (now) throw refusal(SETUP_CHANGED)
+      } catch (error) {
+        // Another version of Mousse, or a renamed bot: its owner reads the card again.
+        if (run.still()) this.failed(run, codeOf(error) === SETUP_CHANGED ? '' : next, error)
+        return undefined
+      }
+      // Its card has more than what always works, and that can't be told yet, as while the client starts.
+      this.failed(run, next, unknown)
+      if (run.kept.state !== 'running') return undefined
+      await run.retry.wait()
+      if (!run.still()) return undefined
+    }
+  }
+
+  private failed(run: Run, stepId: string, error: unknown): void {
+    const code = codeOf(error)
+    const later = passing(code) && !(error instanceof SetupPlanError)
+    const tries = run.kept.tries + 1
+    console.warn('[groups] a setup step did not finish', { step: stepId.split(':')[0], code, tries })
+    this.note(run, {
+      tries, stopped: { step: stepId, code: typeof code === 'string' ? code : error instanceof SetupPlanError ? SETUP_CHANGED : 'unavailable', passing: later },
+      state: later && tries < TRIES ? 'running' : 'stopped'
+    })
+  }
+
+  /** The step that is next, for where the card says that it waits. */
+  private nextOf(kept: KeptSetup): string {
+    try {
+      return this.read(kept, cardOf(kept)).steps.find(({ id }) => !kept.done.includes(id))?.id ?? ''
+    } catch {
+      return ''
+    }
+  }
+
+  /**
+   * A live connection to the Group, once there is a Group. Who may do what there is only told on one. While the way is broken
+   * this alone is tried again. Word that it may work (`ready`) ends a wait, and so does the setup's end.
+   */
+  private async connected(run: Run, stepId: string): Promise<void> {
+    for (;;) {
+      try {
+        return await this.connect(run)
+      } catch (error) {
+        const code = codeOf(error)
+        if (!run.still() || !BROKEN.has(code)) throw error
+        if (run.kept.stopped?.step !== stepId || run.kept.stopped.code !== code) this.note(run, { stopped: { step: stepId, code: String(code), passing: true } })
+        await run.retry.wait()
+        if (!run.still()) throw error
+      }
+    }
+  }
+
+  private async connect(run: Run): Promise<void> {
+    const groupId = this.groupOf(run.kept)
+    if (!groupId || run.watching === groupId) return
+    const info = await this.deps.groups.call('groups.info', { groupId })
+    await this.deps.groups.watch({ groupId, channelIds: [info.channels.find((c) => c.isGeneral)?.channelId ?? info.channels[0]!.channelId] }, connectionOf(run.kept), (event) => {
+      if (event.reason === 'ended') run.watching = undefined
+    }, run.signal)
+    run.watching = groupId
+    if (run.kept.made.memberId === info.myMemberId) return
+    // Somebody else's place there: what was made so far is not this person's to go on with.
+    if (run.kept.made.memberId) throw refusal('access_denied')
+    this.note(run, { made: { ...run.kept.made, memberId: info.myMemberId } })
   }
 
   // ---------- what a setup does ----------
