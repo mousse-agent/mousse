@@ -345,7 +345,7 @@ describe('The bot that made the Group, asked by its owner', () => {
 })
 
 describe('The part of a setup plan', () => {
-  const section = (reads: Pick<ChannelReads, 'approve'> = open()) => createChannelAccessSection({ groups: at.groups, reads })
+  const section = (reads: Pick<ChannelReads, 'approve'> = open()) => createChannelAccessSection({ groups: at.groups, reads, creators: { made: async () => undefined, giveReads: async () => undefined } })
   const plan: Pick<GroupSetupPlan, 'group' | 'channels' | 'bots'> = {
     group: { groupId: GROUP },
     channels: [{ key: 'hq', name: 'hq' }, { key: 'design', name: 'design' }, { key: 'growth', name: 'growth' }],
@@ -354,7 +354,7 @@ describe('The part of a setup plan', () => {
   const names = { channel: (key: string) => key, bot: () => 'Ada' }
   const ids: Record<string, string> = { hq: HQ, design: DESIGN, growth: GROWTH }
   const run = (more: Partial<SetupStepRun> = {}): SetupStepRun => ({
-    account: 'local', groupId: GROUP, memberId: ME, channelId: (key) => ids[key]!, botId: () => LEAD,
+    account: 'local', groupId: GROUP, mousseBotId: 'local', memberId: ME, channelId: (key) => ids[key]!, botId: () => LEAD,
     opId: id('7'), signal: new AbortController().signal, still: yes, ...more
   })
   const ann = { memberId: ANN, name: 'Ann' }

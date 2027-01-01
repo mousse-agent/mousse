@@ -9,7 +9,8 @@ export type SetupChannelPeople = AccessPerson & { channel: SetupKey }
  * its own channel reads: each of them reads the other channel too, or is in `also`.
  */
 export type SetupChannelReads = { bot: SetupKey; own: SetupKey; channels: SetupKey[]; also: AccessPerson[] }
-export type SetupAccess = { people: SetupChannelPeople[]; reads: SetupChannelReads[] }
+/** `everyChannel`: the bot that made the Group, and proposes this, reads all its owner can (`GroupCreators`). */
+export type SetupAccess = { people: SetupChannelPeople[]; reads: SetupChannelReads[]; everyChannel?: true }
 
 /** One channel a bot may read. `also`: who may learn of it through the bot without reading it themselves. */
 export type ChannelRead = { channelId: string; also: string[] }

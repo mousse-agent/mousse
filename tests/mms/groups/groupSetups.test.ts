@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
 import { createChannelAccessSection } from '../../../src/mms/groups/access/accessSection'
 import { createCheckinsSection } from '../../../src/mms/groups/checkins/section'
 import { GroupSetups, type GroupSetupsDeps } from '../../../src/mms/groups/setup/GroupSetups'
@@ -35,6 +36,7 @@ class FakeWorld {
   revision = 5
   me = ME
   name = 'Acme'
+  role = 'owner'
   channels = [{ channelId: GENERAL, name: 'general', isGeneral: true, memberIds: [ME], botIds: [] as string[] }]
   bots: { botId: string; mousseBotId: string; channelId: string; to: unknown }[] = []
   /** What each operation ID did, as the client keeps it. */
@@ -92,7 +94,7 @@ class FakeWorld {
   private answer(method: string, input: any) {
     if (method === 'groups.list') return { groups: [] }
     if (!this.exists) throw no('not_found')
-    if (method === 'groups.info') return { groupId: GROUP, name: this.name, revision: String(this.revision), myMemberId: this.me, role: 'owner', ...this.members, channels: this.channels, members: [], bots: this.bots }
+    if (method === 'groups.info') return { groupId: GROUP, name: this.name, revision: String(this.revision), myMemberId: this.me, role: this.role, ...this.members, channels: this.channels, members: [], bots: this.bots }
     if (method === 'groups.channels.info') return { ...this.channels.find((c) => c.channelId === input.channelId), adminsOnly: this.adminsOnly.has(input.channelId) }
     if (method === 'groups.permissions' || method === 'groups.channels.posting')
       return this.once(method, input.opId, input, () => {
@@ -574,7 +576,7 @@ describe('what the Groups client can’t do yet', () => {
     refuse = false
     given = []
     sections = setupSections({
-      access: createChannelAccessSection({ groups: world.groups as never, reads: { approve: async () => void did.push('reads') } }),
+      access: createChannelAccessSection({ groups: world.groups as never, reads: { approve: async () => void did.push('reads') }, creators: { made: async () => undefined, giveReads: async () => undefined } }),
       checkins: createCheckinsSection({ schedules: {
         save: async () => (did.push('checkin'), { id: 'a' }), saveRollup: async () => {
           if (refuse) throw no('access_denied')
@@ -824,6 +826,182 @@ describe('what the Groups client can’t do yet', () => {
     expect(words()).toContain('It reads its own channel only')
     await agree()
     expect(given).toMatchObject([{ reads: false, work: true }])
+  })
+})
+
+/**
+ * The bot that made a Group reads every channel only after its owner's yes to a card of its own. Inputs: support that is
+ * missing, goes or comes back before and after the yes and the step, a say that ended, another owner or sign-in, a card that
+ * is open or agreed to by then, a lost answer, a restart, another bot and a second proposal.
+ */
+describe('the later card for reading every channel', () => {
+  const can: SetupOffers = { reads: true, sums: false, work: false }
+  const can_t: SetupOffers = { reads: false, sums: false, work: false }
+  const LEAD = hex(300)
+  const every = (more: Record<string, unknown> = {}) => plan({ group: { groupId: GROUP }, channels: [{ key: 'all', name: 'general', general: true }], bots: [], sections: { access: { everyChannel: true } }, ...more })
+  const step = { account: 'acc', groupId: GROUP, memberId: ME, botId: LEAD, mousseBotId: 'lead', opId: 'made' }
+  let folder: string, kept: GroupCreators
+  /** Whether it works right before the grant. */
+  let works: () => boolean
+  /** The grant is kept and its answer lost. */
+  let lose: boolean
+  const idle = async () => { for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve)) }
+  const words = () => one().lines.flatMap((part) => part.lines.map((line) => line.text)).join('\n')
+  const reads = async () => (await kept.check(GROUP, LEAD))?.reads
+  /** Agreed to, and stopped by a lost connection before its first step. Then Mousse ends. */
+  async function agreedAndClosed() {
+    await setups.propose('lead', every())
+    world.before = (method) => { if (method === 'groups.watch') throw no('unavailable') }
+    expect((await agree()).state).toBe('running')
+    await setups.stop()
+    world.before = () => undefined
+  }
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'mousse-setup-creators-'))
+    lose = false
+    works = () => {
+      if (!offers) throw no('unavailable')
+      return offers.reads
+    }
+    world.exists = true
+    world.bots.push({ botId: LEAD, mousseBotId: 'lead', channelId: GENERAL, to: [], ownerMemberId: ME } as never)
+    kept = new GroupCreators({
+      profileId: 'p1', root: folder, codec: () => vault, owner: () => world.account, groups: world.groups as never, changed: () => undefined,
+      personal: (_group, botId) => world.bots.find((bot) => bot.botId === botId)?.mousseBotId, reading: async () => works()
+    })
+    kept.give(step, () => true)
+    creators = kept
+    sections = setupSections({ access: createChannelAccessSection({
+      groups: world.groups as never, reads: { approve: async () => undefined },
+      creators: {
+        made: (...at) => kept.made(...at),
+        giveReads: async (...at) => {
+          await kept.giveReads(...at)
+          if (lose) { lose = false; throw no('unavailable') }
+        }
+      }
+    }) })
+    offers = can
+    start()
+  })
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  it.each([['the private chat', undefined], ['inside the Group', { groupId: GROUP, by: LEAD, still: () => true }]])('asked from %s, is given by the yes alone, to reading alone, and is not asked again', async (_, from) => {
+    start().ready()
+    await idle()
+    expect(await reads()).toBeUndefined()
+    await setups.propose('lead', every(), from)
+    expect(words()).toContain('it reads every channel you can read')
+    expect(words()).not.toMatch(/gives? work|summar/i)
+    expect(await reads()).toBeUndefined()
+    expect((await agree()).state).toBe('done')
+    expect(await reads()).toBe(true)
+    expect(await kept.toGiveWork(GROUP, LEAD)).toBeUndefined()
+    expect(kept.shown(GROUP).creator).not.toHaveProperty('work')
+    await expect(setups.propose('lead', every(), from)).rejects.toThrow('already')
+  })
+
+  it('can’t be had by another bot, in a new Group, or where it doesn’t work or that isn’t known', async () => {
+    await expect(setups.propose('design', every())).rejects.toThrow('Only the bot that made this Group')
+    await expect(setups.propose('lead', every({ group: { name: 'New' }, channels: [{ key: 'all', name: 'all' }] }))).rejects.toThrow('once the Group is there')
+    for (offers of [can_t, undefined]) await expect(setups.propose('lead', every())).rejects.toThrow('Leave out reads and everyChannel')
+    expect(setups.list('lead')).toEqual([])
+  })
+
+  it('agreed to before a start at which the client is not ready: it waits, and then needs no second yes', async () => {
+    await agreedAndClosed()
+    offers = undefined
+    start().ready()
+    await idle()
+    expect(one().state).toBe('running')
+    expect(await reads()).toBeUndefined()
+    offers = can
+    setups.ready()
+    await idle()
+    expect(one().state).toBe('done')
+    expect(await reads()).toBe(true)
+  })
+
+  it('what stopped working after the yes is not given, also not by itself once it works again', async () => {
+    await agreedAndClosed()
+    offers = can_t
+    start().ready()
+    await idle()
+    expect(one().state).toBe('stopped')
+    expect(words()).toContain('Left out: the bot that made this Group')
+    offers = can
+    start().ready()
+    await idle()
+    expect(await reads()).toBeUndefined()
+  })
+
+  it('what stopped working right before the grant is not given, and Try again of the same card can', async () => {
+    works = () => false
+    await setups.propose('lead', every())
+    const { digest, state } = await agree()
+    expect(state).toBe('stopped')
+    expect(await reads()).toBeUndefined()
+    works = () => true
+    expect(one().digest).toBe(digest)
+    expect((await agree()).state).toBe('done')
+    expect(await reads()).toBe(true)
+  })
+
+  it('once given it stays given while it doesn’t work, says so, and works again with no new yes', async () => {
+    await setups.propose('lead', every())
+    const { digest } = await agree()
+    offers = can_t
+    start()
+    expect(one()).toMatchObject({ state: 'done', digest })
+    expect(words()).toContain('doesn’t read other channels right now')
+    expect(words()).not.toContain('Left out')
+    expect(await reads()).toBe(true)
+    offers = can
+    expect(words()).not.toContain('right now')
+  })
+
+  const undo = () => { world.role = 'owner'; world.account = 'acc' }
+  it.each<[string, () => void]>([
+    ['its say was ended', () => kept.end({ groupId: GROUP, account: 'acc', botId: LEAD })],
+    ['somebody else owns the Group', () => { world.role = 'admin' }],
+    ['another account is signed in', () => { world.account = 'other' }]
+  ])('a card from before gives nothing once %s', async (_, change) => {
+    const { setupId, digest } = await setups.propose('lead', every())
+    change()
+    await expect(setups.approve({ setupId, digest })).rejects.toBeInstanceOf(DomainRpcError)
+    await expect(setups.propose('lead', every())).rejects.toThrow()
+    undo()
+    expect(one().state).toBe('proposed')
+    expect(kept.shown(GROUP).creator ?? {}).not.toHaveProperty('reads')
+  })
+
+  it.each<[string, () => void]>([
+    ['its say was ended', () => kept.end({ groupId: GROUP, account: 'acc', botId: LEAD })],
+    ['somebody else owns the Group', () => { world.role = 'admin' }],
+    ['another account is signed in', () => { world.account = 'other' }]
+  ])('one that was agreed to gives nothing once %s', async (_, change) => {
+    await agreedAndClosed()
+    change()
+    start().ready()
+    await idle()
+    undo()
+    expect(one().state).toBe(_.startsWith('another') ? 'running' : 'stopped')
+    expect(kept.shown(GROUP).creator ?? {}).not.toHaveProperty('reads')
+  })
+
+  it.each([false, true])('a lost answer and a restart give it once, and bring back nothing that was ended meanwhile: %s', async (ended) => {
+    lose = true
+    await setups.propose('lead', every())
+    await agree()
+    const { version } = (await kept.check(GROUP, LEAD))!
+    await setups.stop()
+    if (ended) kept.end({ groupId: GROUP, account: 'acc', botId: LEAD })
+    start().ready()
+    await idle()
+    expect(one().state).toBe('done')
+    expect(await kept.check(GROUP, LEAD)).toEqual(ended ? undefined : expect.objectContaining({ version, reads: true }))
+    expect(kept.shown(GROUP).creator !== undefined).toBe(!ended)
   })
 })
 

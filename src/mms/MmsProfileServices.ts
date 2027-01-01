@@ -2419,7 +2419,7 @@ export class MmsProfileServices {
         }),
         sections: setupSections({
           settings: createSettingsSection({ groups: this.groups }),
-          access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),
+          access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads, creators: this.groupCreators }),
           tools: createToolsSection({ tools: this.channelTools, catalogue: channelToolCatalogue }),
           checkins: createCheckinsSection({ schedules: this.channelSchedules })
         }),

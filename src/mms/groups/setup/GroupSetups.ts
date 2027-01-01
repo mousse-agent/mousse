@@ -54,7 +54,7 @@ const KEEP = 5
 const CHANGES = 4
 
 type Step = { id: string; text: string; run(at: Run): Promise<void> }
-type Reading = { plan: GroupSetupPlan; offers: SetupOffers; asleep: Map<string, SetupLine[]>; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
+type Reading = { plan: GroupSetupPlan; sections: readonly GroupSetupSection[]; offers: SetupOffers; asleep: Map<string, SetupLine[]>; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
 type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean }
 
 const NONE: SetupOffers = { reads: false, sums: false, work: false }
@@ -158,11 +158,14 @@ export class GroupSetups {
     const account = this.mine()
     const named = (asked as { group?: { groupId?: unknown } } | null)?.group?.groupId
     const offers = await this.look(typeof named === 'string' ? named : undefined)
-    const plan = readPlan(asked, this.deps.sections.map((section) => section.offering?.(offers, true) ?? section))
+    const sections = this.deps.sections.map((section) => section.offering?.(offers, true) ?? section)
+    const plan = readPlan(asked, sections)
     if (from) {
       if (!('groupId' in plan.group) || plan.group.groupId !== from.groupId) throw new SetupPlanError('From inside a Group you can only propose changes to that Group. For another one, ask your owner in your private chat.')
       await this.fromInside(from)
     }
+    const why = await this.refused(plan, sections, mousseBotId)
+    if (why) throw new SetupPlanError(why)
     const own = new Set(this.deps.bots().map((bot) => bot.id))
     const stranger = plan.bots.find((bot) => bot.mousseBotId !== undefined && !own.has(bot.mousseBotId))
     if (stranger) throw new SetupPlanError(`No bot of your owner on this computer has the ID ${stranger.mousseBotId}. group_setup_read lists them.`)
@@ -182,6 +185,18 @@ export class GroupSetups {
     for (const one of [...before.filter((one) => one.state === 'proposed'), ...over]) this.store.delete(one.setupId)
     this.deps.changed(mousseBotId)
     return shown
+  }
+
+  /** Why this bot may not have a part of the plan now. `kept`: what was agreed to or is about to be, without what is done. */
+  private async refused(plan: GroupSetupPlan, sections: readonly GroupSetupSection[], mousseBotId: string, kept?: KeptSetup): Promise<string | undefined> {
+    if (!('groupId' in plan.group)) return undefined
+    const { groupId } = plan.group
+    for (const section of sections) {
+      if (plan.sections[section.id] === undefined) continue
+      const why = await section.refusal?.(plan.sections[section.id], { groupId, mousseBotId }, !kept, kept ? doneIn(kept, section.id) : new Set())
+      if (why) return why
+    }
+    return undefined
   }
 
   /** Only the bot that made a Group for its owner speaks of its setup there. A card is all it can put up. */
@@ -235,8 +250,9 @@ export class GroupSetups {
     if (kept.state === 'running' && this.runs.has(setupId)) return this.show(kept, await this.lookFor(kept))
     if (kept.state === 'done' || kept.state === 'ended') throw refusal('not_found')
     const now = await this.lookFor(kept)
-    const { plan, offers, digest: shown } = this.read(kept, now)
+    const { plan, sections, offers, digest: shown } = this.read(kept, now)
     if (shown !== digest) throw refusal(SETUP_CHANGED)
+    if (await this.refused(plan, sections, kept.mousseBotId, kept)) throw refusal('access_denied')
     // Renamed since the card was drawn: its owner agreed to another name.
     if ('groupId' in plan.group && !kept.approved) {
       const { groupName, names, there } = await this.existing(plan, plan.group.groupId).catch((error: unknown) => {
@@ -470,13 +486,13 @@ export class GroupSetups {
     ])
     for (const section of sections)
       if (plan.sections[section.id] !== undefined) asleep.set(section.title, section.asleep?.(plan.sections[section.id], names, now, doneIn(kept, section.id)) ?? [])
-    return { plan, offers, asleep, names, lines, steps, digest: setupDigest(kept.setupId, kept.account, plan, lines) }
+    return { plan, sections, offers, asleep, names, lines, steps, digest: setupDigest(kept.setupId, kept.account, plan, lines) }
   }
 
   private place(run: Run, stepId: string): SetupStepRun {
-    const { account, setupId, made } = run.kept
+    const { account, setupId, mousseBotId, made } = run.kept
     return {
-      account, groupId: this.groupOf(run.kept) ?? unknown('group'), memberId: made.memberId ?? unknown('member'),
+      account, mousseBotId, groupId: this.groupOf(run.kept) ?? unknown('group'), memberId: made.memberId ?? unknown('member'),
       channelId: (key) => made.channels[key] ?? unknown(key),
       botId: (key) => made.bots[key] ?? unknown(key),
       opId: setupOperation(setupId, stepId), signal: run.signal, still: run.still

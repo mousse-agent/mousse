@@ -20,6 +20,8 @@ export interface SetupPlace {
   /** Whose Groups these are (`ManagedHosted.groupsOwner`), the same from the owner's yes to the last step. */
   account: string
   groupId: string
+  /** The personal bot that proposed it. */
+  mousseBotId: string
   memberId: string
   channelId(key: SetupKey): string
   /** The bot's ID in this Group, never its `mousseBotId`. */
@@ -61,6 +63,11 @@ export interface GroupSetupSection<T = unknown> {
   schema: Record<string, unknown>
   /** The checked part, with nothing unknown left in it. Throws an `Error` whose words tell the bot what to fix. */
   read(part: unknown, plan: Pick<GroupSetupPlan, 'group' | 'channels' | 'bots'>): T
+  /**
+   * Why this bot may not have that part now, in words for it. Asked as it proposes (`fresh`) and again at its owner's yes, for
+   * what is not in `done`. It asks the Group and writes nothing. The step checks for itself. Absent: any bot of the owner may.
+   */
+  refusal?(part: T, at: Pick<SetupPlace, 'groupId' | 'mousseBotId'>, fresh: boolean, done: ReadonlySet<string>): Promise<string | undefined>
   lines(part: T, names: SetupNames): SetupLine[]
   steps(part: T, names: SetupNames): SectionStep[]
   /**

@@ -3,6 +3,7 @@ import type { AccessPerson, SetupAccess, SetupChannelPeople, SetupChannelReads }
 import { isSetupKey, type GroupSetupPlan, type SetupKey } from '../../../shared/groupSetup'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { refusal } from '../bots/responderWire'
+import type { GroupCreators } from '../creator/GroupCreators'
 import type { GroupService } from '../GroupService'
 import { NOT_NOW, type GroupSetupSection, type SetupStepRun } from '../setup/section'
 import { mustBe, type ChannelReads } from './ChannelReads'
@@ -10,6 +11,7 @@ import { mustBe, type ChannelReads } from './ChannelReads'
 export interface ChannelAccessSectionDeps {
   groups: Pick<GroupService, 'call'>
   reads: Pick<ChannelReads, 'approve'>
+  creators: Pick<GroupCreators, 'made' | 'giveReads'>
 }
 
 const TRIES = 3
@@ -33,6 +35,10 @@ const schema = {
       type: 'array',
       description: 'People of an existing Group who get access to a channel. The owner is in every channel already.',
       items: { ...person, required: ['channel', ...person.required], properties: { channel: { type: 'string' }, ...person.properties } }
+    },
+    everyChannel: {
+      const: true,
+      description: 'Only for you, and only if you made this Group for your owner: you read every channel your owner can read there, when they ask you something themselves. Leave it out if you read them already.'
     },
     reads: {
       type: 'array',
@@ -76,7 +82,8 @@ function once<T>(rows: T[], key: (row: T) => string, what: string): T[] {
 }
 
 function read(part: unknown, plan: Pick<GroupSetupPlan, 'group' | 'channels' | 'bots'>): SetupAccess {
-  const given = object(part, 'access', ['people', 'reads'])
+  const given = object(part, 'access', ['people', 'reads', 'everyChannel'])
+  if (given.everyChannel !== undefined && given.everyChannel !== true) fail('access.everyChannel is true or left out.')
   const channels = new Map(plan.channels.map((one) => [one.key, one]))
   const channelOf = (key: unknown, what: string): SetupKey =>
     isSetupKey(key) && channels.has(key) ? key : fail(`${what} names a channel that is not in this plan: ${JSON.stringify(key)}.`)
@@ -103,9 +110,12 @@ function read(part: unknown, plan: Pick<GroupSetupPlan, 'group' | 'channels' | '
     return { bot: bot.key, own: bot.channel, channels: which, also: informed }
   }), (row) => row.bot, 'access.reads')
   if ('name' in plan.group && (people.length || reads.some((row) => row.also.length))) fail('A new Group has nobody but its owner yet. Leave out access.people and also.')
-  return { people, reads }
+  if ('name' in plan.group && given.everyChannel) fail('Whether you can read every channel is only known once the Group is there. Leave out everyChannel, and propose it then.')
+  return { people, reads, ...(given.everyChannel ? { everyChannel: true as const } : {}) }
 }
 
+/** The step that gives `everyChannel`. */
+const EVERY = 'every-channel'
 const and = (names: string[]) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 
 /** Who reads each channel of a setup, and which bots read other channels than their own. */
@@ -115,7 +125,13 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
     title: 'Who can read what',
     schema,
     read,
-    lines({ people, reads }, names) {
+    async refusal({ everyChannel }, { groupId, mousseBotId }, fresh, done) {
+      if (!everyChannel || done.has(EVERY)) return undefined
+      const proof = await deps.creators.made(groupId, mousseBotId)
+      if (!proof?.still()) return 'Only the bot that made this Group for its owner, and still has their say there, can read every channel. Leave out everyChannel.'
+      return fresh && proof.reads ? 'You read every channel of this Group already. Leave out everyChannel.' : undefined
+    },
+    lines({ people, reads, everyChannel }, names) {
       const those = (channels: SetupKey[]) => and(channels.map((key) => `#${names.channel(key)}`))
       return [
         ...people.map(({ channel, name }) => ({ text: `${name} can read #${names.channel(channel)}, with everything written there before.`, grants: true as const })),
@@ -123,10 +139,14 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
           { text: `${names.bot(bot)} can read ${those(channels)}, and use what it reads in its answers in #${names.channel(own)}.`, grants: true as const },
           ...also.map(({ name }) => ({ text: `${name} can learn what is in ${those(channels)} through ${names.bot(bot)}, without access to it.`, grants: true as const })),
           { text: `Answers for which ${names.bot(bot)} gets other channels’ messages use none of your connected tools and skills. People who join #${names.channel(own)} later can read those answers.` }
-        ])
+        ]),
+        ...(everyChannel ? [
+          { text: 'The bot that proposes this made the Group for you. When you ask it something there, it reads every channel you can read, also later ones, and decides what it tells in its own channel. That can be something from a channel that people there can’t read. It doesn’t ask you each time.', grants: true as const },
+          { text: 'Your other bots get none of this. You can end it in Group settings.' }
+        ] : [])
       ]
     },
-    steps({ people, reads }, names) {
+    steps({ people, reads, everyChannel }, names) {
       const channels = [...new Set(people.map((one) => one.channel))]
       return [
         ...channels.map((channel) => ({
@@ -141,30 +161,41 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
             account: at.account, groupId: at.groupId, memberId: at.memberId, botId: at.botId(bot), channelId: at.channelId(own),
             channelIds: which.map((key) => at.channelId(key)), also, opId: at.opId
           }, () => at.still() && !at.signal.aborted)
-        }))
+        })),
+        ...(everyChannel ? [{
+          id: EVERY,
+          text: 'Let the bot that made this Group read every channel',
+          run: ({ account, groupId, mousseBotId, opId, signal, still }: SetupStepRun) => deps.creators.giveReads({ account, groupId, mousseBotId, opId }, () => still() && !signal.aborted)
+        }] : [])
       ]
     },
-    asleep: ({ reads }, names, now, done) => now.reads ? [] : reads.filter(({ bot }) => done.has(`reads:${bot}`)).map(({ bot }) => ({
-      text: `${names.bot(bot)} doesn’t read other channels right now. ${NOT_NOW} Channel info shows what you allowed, and Stop ends it.`
-    })),
+    asleep: ({ reads, everyChannel }, names, now, done) => now.reads ? [] : [
+      ...reads.filter(({ bot }) => done.has(`reads:${bot}`)).map(({ bot }) => ({
+        text: `${names.bot(bot)} doesn’t read other channels right now. ${NOT_NOW} Channel info shows what you allowed, and Stop ends it.`
+      })),
+      ...(everyChannel && done.has(EVERY) ? [{ text: `The bot that made this Group doesn’t read other channels right now. ${NOT_NOW}` }] : [])
+    ],
     offering({ reads }, fresh, done = new Set()) {
       if (reads) return section
-      const { reads: _, ...properties } = schema.properties
+      const { reads: _, everyChannel: __, ...properties } = schema.properties
       const given = ({ bot }: SetupChannelReads) => done.has(`reads:${bot}`)
-      const possible = (part: SetupAccess): SetupAccess => ({ people: part.people, reads: part.reads.filter(given) })
+      const possible = (part: SetupAccess): SetupAccess => ({ people: part.people, reads: part.reads.filter(given), ...(part.everyChannel && done.has(EVERY) ? { everyChannel: true as const } : {}) })
       return {
         ...section,
         schema: { ...schema, properties },
         read(part, plan) {
           const all = read(part, plan)
-          if (fresh && all.reads.length) fail('Bots can’t read other channels here yet. Leave out reads.')
+          if (fresh && (all.reads.length || all.everyChannel)) fail('Bots can’t read other channels here yet. Leave out reads and everyChannel.')
           return all
         },
+        // What is left out needs nobody's leave.
+        refusal: (part, at, fresh, done) => section.refusal!(possible(part), at, fresh, done),
         lines: (part, names) => [
           ...section.lines(possible(part), names),
           ...part.reads.filter((one) => !given(one)).map(({ bot, channels }) => ({
             text: `Left out: ${names.bot(bot)} can’t read ${and(channels.map((key) => `#${names.channel(key)}`))}. That doesn’t work with this version of Mousse or this Group’s server yet.`
-          }))
+          })),
+          ...(part.everyChannel && !done.has(EVERY) ? [{ text: 'Left out: the bot that made this Group can’t read every channel. That doesn’t work with this version of Mousse or this Group’s server yet.' }] : [])
         ],
         steps: (part, names) => section.steps(possible(part), names)
       }

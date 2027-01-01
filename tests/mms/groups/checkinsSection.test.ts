@@ -28,7 +28,7 @@ function section(answer: (still?: () => boolean) => unknown = () => ({ id: 'x' }
   return { saved, ...createCheckinsSection({ schedules: { save, saveRollup: save, modelName: (route) => (route.model === 'chat' ? 'Chat model' : undefined) } }) }
 }
 const at = (opId: string): SetupStepRun => ({
-  account: 'local', groupId: 'g', memberId: 'm', opId, signal: new AbortController().signal, still: () => true,
+  account: 'local', groupId: 'g', mousseBotId: 'lead', memberId: 'm', opId, signal: new AbortController().signal, still: () => true,
   channelId: (key) => 'id-' + key, botId: (key) => 'id-' + key
 })
 
