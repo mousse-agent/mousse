@@ -319,7 +319,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
       return group.asks
     },
     mostAsked: () => mostAsked,
-    listens: () => listens?.(),
+    listens: (groupId) => listens?.(groupId),
     handoffs
   })
   running.push(responders)
@@ -1861,16 +1861,16 @@ it('gives a bot nothing of other channels while the client can’t guard a post,
   // The first answer to it was refused, and is nowhere. The owner still gets one.
   expect(given()).toEqual([['one', false], ['two', true], ['two', false]])
   expect(group.texts()).toEqual(['hello', 'hello'])
-  // Known from then on, so nothing is asked twice.
+  expect(group.count('groups.bots.reply')).toBe(3)
+  // The next question asks client and server again. Once they say no, nothing is asked twice.
+  guarded = false
   group.mention(botId, ME, 'three')
   await settled()
   expect(given().slice(3)).toEqual([['three', false]])
   expect(group.count('groups.bots.reply')).toBe(4)
-  // The server was updated, which ended the connection.
+  // The server was updated, and the watch went on without an end: nothing else tells of it.
+  guarded = true
   group.guards = true
-  group.tell({ groupId: GROUP, reason: 'ended', error: 'unavailable' })
-  responders.wake()
-  await settled()
   group.mention(botId, ME, 'four')
   await settled()
   expect(given().slice(4)).toEqual([['four', true]])

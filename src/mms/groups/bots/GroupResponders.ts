@@ -79,8 +79,8 @@ export interface GroupRespondersDeps {
   }
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
   changed?: (groupId: string) => void
-  /** `listensAt` can give another answer than `later` now. */
-  listens?: () => void
+  /** `listensAt` can give another answer than `later` now, in that Group or, without one, in any. */
+  listens?: (groupId?: string) => void
   /** A missing proof holds work. Runner preferences never establish authority. */
   rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
 }
@@ -256,8 +256,6 @@ export class GroupResponders {
   private readonly open = new Map<string, Map<string, string>>()
   /** Pauses the disk does not say yet, by bot ID. They hold until Mousse closes. */
   private readonly unkept = new Map<string, Bot>()
-  /** Groups whose server can't take a post at one revision only: nothing of other channels is read for them. Until they connect anew. */
-  private readonly unguarded = new Set<string>()
   /** By bot ID, the look it was given or asked to be given. What was refused is not asked for again. */
   private readonly worn = new Map<string, string>()
   /** One look after the other: each changes the revision the next one needs. */
@@ -941,7 +939,6 @@ export class GroupResponders {
     clearTimeout(this.reload)
     for (const run of [...this.runs.values()]) this.drop(run)
     this.worn.clear()
-    this.unguarded.clear()
     this.account = undefined
   }
 
@@ -1034,7 +1031,7 @@ export class GroupResponders {
       // Written from here on is answered.
       if (!run.listening) {
         run.listening = true
-        this.deps.listens?.()
+        this.deps.listens?.(run.kept.groupId)
       }
       run.begin()
       this.tell()
@@ -1115,8 +1112,6 @@ export class GroupResponders {
         void this.kick(run)
         return
       case 'ended':
-        // It may be another version that answers next.
-        this.unguarded.delete(run.kept.groupId)
         run.seen++
         run.watching = false
         run.trouble ??= 'connecting'
@@ -1576,7 +1571,7 @@ export class GroupResponders {
     if (!reads || (!permit.creator && !reads.pin(groupId, botId))) return undefined
     if (run.unread === messageId) return ELSEWHERE_UNREAD
     try {
-      if (apart || this.unguarded.has(groupId) || !(await this.deps.guarded?.(groupId))) return ELSEWHERE_UNREAD
+      if (apart || !(await this.deps.guarded?.(groupId))) return ELSEWHERE_UNREAD
       return await reads.words(groupId, botId, permit.info.revision, permit.still, permit.creator)
     } catch (error) {
       if (codeOf(error) === 'withdrawn' || !permit.still()) throw refusal('withdrawn')
@@ -1712,10 +1707,10 @@ export class GroupResponders {
           choose('none')
           continue
         }
-        // This Group's server can't promise who reads the message, so it is not posted, now or later. The client can't tell
-        // before. The bot is asked once more, without what must not go out here: else it would never answer in this Group.
+        // This Group's server can't promise who reads the message, so it is not posted, now or later. The client
+        // can say it can for a moment after the server changed. The bot is asked once more, without what must not go out here.
+        // For the next question both are asked again, so nothing stays off after an upgrade.
         if (code === 'unsupported' && permit.guarded && !n) {
-          this.unguarded.add(groupId)
           const { reply: _reply, asked: _asked, ...question } = run.kept.pending!
           this.commit(run, { pending: { ...question, apart: true } })
           run.again = true
