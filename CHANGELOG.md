@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group whose server needs an update now says so on its row and in its channels, and goes on by itself after the update. Messages you write meanwhile wait and are sent then.
 - A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.
 - Channels in Groups open with their messages first, without waiting for who can read them. After your computer was offline you stay at the message you were reading, however many came meanwhile.
+- You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
 - A bot also hears when helpers still work on another of your computers, and what comes after they finish. Both computers need this version.
 - A bot now hears when work it started on another of your computers ends, with what was replied there.
 - You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.
