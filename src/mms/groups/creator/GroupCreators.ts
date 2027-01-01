@@ -19,8 +19,8 @@ export interface GroupCreatorsDeps {
   /** Which personal bot this computer runs as that bot of that Group. */
   personal: (groupId: string, botId: string) => string | undefined
   changed: (groupId: string) => void
-  /** Whether bots can read other channels in that Group now. Rejects while that can't be told. */
-  reading?: (groupId: string) => Promise<boolean>
+  /** Whether bots can read other channels in that Group now. Rejects while that can't be told; `waits`: a setup's step goes on once it can. */
+  reading?: (groupId: string, waits?: boolean) => Promise<boolean>
   /** Whether bots can give work to other channels here now (`HANDOFFS_ON`). */
   working?: boolean
 }
@@ -38,6 +38,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
  * Which bot made each Group of this account, with its owner's yes on the setup's card.
  *
  * - Only an approved setup that made the Group gives it, to the bot that proposed that setup, under the ID it got there.
+ *   A later card of that bot can add reading to it (`giveReads`), and nothing else.
  *   No bot, tool, window or other computer can give it, and a Group that was there before has none.
  * - It holds only while the person who agreed owns the Group, and the bot is theirs, active and run by this computer.
  * - It is that bot's alone. It passes to no bot it gives work to, and to nobody who asks it something.
@@ -74,6 +75,30 @@ export class GroupCreators {
   async toGiveWork(groupId: string, botId: string): Promise<CreatorWorkProof | undefined> {
     const proof = await this.check(groupId, botId)
     return proof?.still() && this.load(this.mine(), groupId)?.creator?.work ? { ...proof, work: true } : undefined
+  }
+
+  /** `check` for the personal bot that asks for more: whether it is the one that made that Group. */
+  async made(groupId: string, mousseBotId: string): Promise<CreatorProof | undefined> {
+    const creator = this.load(this.mine(), groupId)?.creator
+    return creator?.mousseBotId === mousseBotId ? this.check(groupId, creator.botId) : undefined
+  }
+
+  /**
+   * The step of an approved later card: it reads every channel too. Only the bot that still has its owner's say gets it, and
+   * only where that works now. The same step again changes nothing, also after its say was ended. It never gives work.
+   */
+  async giveReads({ account, groupId, mousseBotId, opId }: { account: string; groupId: string; mousseBotId: string; opId: string }, still: () => boolean): Promise<void> {
+    const load = () => {
+      if (!still() || this.mine() !== account) throw refusal('withdrawn')
+      return this.load(account, groupId)
+    }
+    if (load()?.used.includes(opId)) return
+    if (!(await this.deps.reading?.(groupId, true))) throw refusal('not_available')
+    const proof = await this.made(groupId, mousseBotId)
+    if (!proof) throw refusal('access_denied')
+    const kept = load()
+    if (!proof.still() || !kept?.creator) throw refusal('withdrawn')
+    if (!kept.creator.reads) this.save({ ...kept, version: kept.version + 1, creator: { ...kept.creator, reads: true }, used: [...kept.used, opId] })
   }
 
   /** Whether it is kept as that bot, for what a turn is offered. It allows nothing: `check` does. */
