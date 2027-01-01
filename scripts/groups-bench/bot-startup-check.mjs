@@ -1073,8 +1073,8 @@ async function runGuardedReadsScenario() {
   }, { stops: true })
 
   await check("with its owner's yes the bot reads the other channel, and the server takes its answer", async () => {
-    await propose({ channels: [{ key: 'home', channelId: home }, { key: 'other', channelId: other }], bots: [{ key: 'lead', mousseBotId: lead, channel: 'home', about: 'Runs the bakery.' }], sections: reading })
-    const one = await until('the card is there', 20_000, async () => { const now = await setup(); return now?.state === 'proposed' ? now : undefined })
+    const answer = await propose({ channels: [{ key: 'home', name: HOME, channelId: home }, { key: 'other', name: OTHER, channelId: other }], bots: [{ key: 'lead', mousseBotId: lead, channel: 'home', about: 'Runs the bakery.' }], sections: reading })
+    const one = await until('the card is there', 20_000, async () => { const now = await setup(); return now?.state === 'proposed' ? now : undefined }).catch((error) => { throw new Failed(`${error.message}; the tool answered ${answer}`) })
     must(JSON.stringify(one.lines).includes(`can read #${OTHER}`), `the card is ${told(one)}`)
     await sleep(600)
     await picture('reads-1-card')
