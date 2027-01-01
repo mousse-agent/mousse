@@ -49,6 +49,8 @@ A card scrolled away keeps its webview and its page, with all its in-memory stat
 
 A long thread (over 40 turns) mounts only the turns near the screen. A turn it unmounts takes its card and page with it, and the page starts again from saved state when the turn comes back, as a released page does. Keeping such a turn mounted would mean splitting the transcript's spacers around it; since only a few pages away from the screen are kept anyway, every applet must already come back well from saved state, so that restore is the one path.
 
+A chat at its end follows it, so an applet that grows there by itself stays in view. When the person's press makes it change height and what they pressed stays where it is in the page, the page says so with the height (`stays`), and reports it up to 60 times a second while it changes. Main passes that on only within five seconds of a press it saw. The card then tells its chat right before it takes the height (`APPLET_OPENS_EVENT`), and the chat holds what it shows, as for a fold of its own: otherwise it would carry away what was just pressed. A press that moves what was pressed (a button under the rows it adds) is followed as ever, which keeps that button under the pointer.
+
 For a guest that was released and must start again, the owner/profile manager keeps a bounded ephemeral cache of DOM scroll positions (32 revisions, 64 targets each) and restores them after generated DOM setup on remount. It does not write these positions to disk.
 
 ## Evidence
@@ -66,7 +68,7 @@ For a guest that was released and must start again, the owner/profile manager ke
 
 `node scripts/check-in-thread-applets.mjs` runs the production card, preload and IPC: the minted address with no renderer session, a click saved through IPC, the page under the composer and a menu, an inner scroller taking the wheel before the conversation does, the same page and unsaved state after scrolling away, and a live theme change.
 
-`tests/applet-runtime-input-electron.test.ts` covers which wheel turns the page reports and which scroll the conversation, and when the text a page hands back is passed on; `tests/renderer/appletSlots.test.ts` covers which cards of a long chat run and when a released one starts again; `tests/applet-pictures-electron.test.ts` shows pictures from the web in a real page that then tries to send out what was typed into it, with Chromium's network log as the witness.
+`tests/renderer/applet-press-electron.test.ts` covers where what was pressed is once the applet changed height, in a bot chat and in threads; `tests/applet-runtime-input-electron.test.ts` covers which wheel turns the page reports and which scroll the conversation, and when the text a page hands back is passed on; `tests/renderer/appletSlots.test.ts` covers which cards of a long chat run and when a released one starts again; `tests/applet-pictures-electron.test.ts` shows pictures from the web in a real page that then tries to send out what was typed into it, with Chromium's network log as the witness.
 
 Measured against the native view on macOS with three running applets: the same guest memory (about 275 MB together), the whole app within 5 MB, no idle CPU, and the same 50 to 90 ms from mount to ready.
 
