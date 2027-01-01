@@ -135,3 +135,33 @@ it('makes one scheduled summary after a lost answer, apart from the questions', 
   await click('Delete')
   expect(service.state.rollups.get('general')).toEqual([])
 })
+
+it('sums up other channels only while that can be posted, and keeps one that is there, with its reason, Pause and Delete', async () => {
+  const bots = responders(api)
+  bots.state.models.splice(1)
+  const { request } = service
+  const both = async (method: string, input: never) => (method.startsWith('groups.responders.') ? bots.request(method, input) : request(method, input))
+  ;(window as unknown as { mousse: { platformRequest: object } }).mousse.platformRequest = { request: both }
+  service.state.rollups.set('general', [{
+    id: 'up', revision: '1', instanceId: 'claude', model: 'sonnet', from: ['design'], paused: false, nextAt: new Date(Date.now() + 864e5).toISOString(),
+    when: { days: [1], time: '09:00', timeZone: 'UTC' }
+  }])
+  await open()
+  expect(host.textContent).toContain('Summary of #design')
+  expect(host.textContent).toContain('Doesn’t post now')
+  await click('Post rollups on a schedule')
+  expect(dialog()!.textContent).not.toContain('Channels to sum up')
+  await click('Close')
+  await click('Pause schedule: Summary of #design')
+  expect(service.state.rollups.get('general')![0]!.paused).toBe(true)
+  expect(host.textContent).not.toContain('Doesn’t post now')
+  await click('Delete schedule: Summary of #design')
+  await click('Delete')
+  expect(service.state.rollups.get('general')).toEqual([])
+  service.state.others = true
+  act(() => root.unmount())
+  root = createRoot(host)
+  await open()
+  await click('Post rollups on a schedule')
+  expect(dialog()!.textContent).toContain('Channels to sum up')
+})

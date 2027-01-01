@@ -12,13 +12,14 @@ const request = <M extends keyof Calls>(method: M, input: Calls[M][0]) =>
 
 /**
  * The person's own bots that read other channels: those that answer here, those that read this one, and the one that made
- * the Group for them, which reads all they can. Only they see it.
+ * the Group for them, when their yes covered all they can read. Only they see it. While reading doesn't work here, it says so
+ * of each, and Stop works as always.
  */
 export function GroupChannelReads({ view: { group, channel } }: { view: GroupView }) {
   const { groupId, revision } = group
   const { channelId } = channel
   const online = useGroupsStore((s) => s.online)
-  const [read, setRead] = useState<{ groupId: string; account: string; bots: BotReads[]; creator?: string }>()
+  const [read, setRead] = useState<{ groupId: string; account: string; bots: BotReads[]; reading?: true; creator?: string }>()
   const [busy, setBusy] = useState(false)
   /** The one whose Stop holds but could not be saved: its row is gone already, and it would come back with a restart. */
   const [failed, setFailed] = useState<{ botId: string; from: string } | null>(null)
@@ -34,7 +35,7 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
         // A service from before this, or what can't be read: no bot has it then.
         request('groups.creator.read', { groupId }).catch(() => undefined)
       ])
-      if (latest()) setRead({ groupId, ...listed, creator: made?.account === listed.account ? made.creator?.botId : undefined })
+      if (latest()) setRead({ groupId, ...listed, creator: made?.account === listed.account && made.creator?.reads ? made.creator.botId : undefined })
     } catch {
       // Not known: nothing is said rather than that there are none.
       if (latest()) setRead(undefined)
@@ -75,7 +76,7 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
       {maker && (
         <SettingsRow
           {...whoRow(group, maker)}
-          description="Reads every channel you can, when you ask it something"
+          description={read.reading ? 'Reads every channel you can, when you ask it something' : 'May read every channel you can, but that doesn’t work yet'}
           control={
             <button type="button" className="settings-btn" aria-label={`Manage what ${maker.name} can do in this Group`} onClick={() => void openInGroup(groupId, 'group', 'bots')}>
               Manage
@@ -86,12 +87,14 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
       {rows.map(({ bot, channelId: from, also }) => {
         const who = group.bots.find((one) => one.botId === bot.botId)
         const told = group.members.filter((one) => also.includes(one.memberId)).map((one) => one.name)
-        const what = from === channelId ? `Reads this channel for ${nameOf(bot.channelId)}` : `Reads ${nameOf(from)}`
+        const what = read.reading
+          ? from === channelId ? `Reads this channel for ${nameOf(bot.channelId)}` : `Reads ${nameOf(from)}`
+          : `May read ${from === channelId ? `this channel for ${nameOf(bot.channelId)}` : nameOf(from)}, but that doesn’t work yet`
         return (
           <SettingsRow
             key={bot.botId + from}
             {...(who ? whoRow(group, who) : { title: 'Former bot' })}
-            description={told.length ? `${what} · also tells ${told.join(', ')}` : what}
+            description={told.length && read.reading ? `${what} · also tells ${told.join(', ')}` : what}
             control={
               <button type="button" className="settings-btn" disabled={busy} aria-label={`Stop ${who?.name ?? 'former bot'} reading ${nameOf(from)}`} onClick={() => void stop(bot.botId, from)}>
                 Stop

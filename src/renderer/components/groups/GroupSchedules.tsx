@@ -80,6 +80,7 @@ export function ScheduleRow({
   title,
   tooltip = title,
   about,
+  blocked,
   state: { busy, online, pause, remove },
   canEdit,
   onEdit
@@ -88,6 +89,8 @@ export function ScheduleRow({
   title: string
   tooltip?: string
   about?: string
+  /** Why it posts nothing now, whatever its time. */
+  blocked?: string
   state: Pick<ChannelSchedulesState, 'busy' | 'online' | 'pause' | 'remove'>
   canEdit: boolean
   onEdit: () => void
@@ -95,8 +98,8 @@ export function ScheduleRow({
   const [removing, setRemoving] = useState(false)
   const now = new Date()
   const zone = viewerTimeZone()
-  const problem = one.pausedReason ?? (one.paused ? undefined : one.skipped ? `Didn’t post ${whenText(one.skipped.at, now, zone)}: ${one.skipped.reason}`
-    : one.lastUnsure && one.lastAt && `Posted ${whenText(one.lastAt, now, zone)}, but the bot may not have answered: it wasn’t listening yet.`)
+  const problem = one.pausedReason ?? (one.paused ? undefined : blocked ?? (one.skipped ? `Didn’t post ${whenText(one.skipped.at, now, zone)}: ${one.skipped.reason}`
+    : one.lastUnsure && one.lastAt && `Posted ${whenText(one.lastAt, now, zone)}, but the bot may not have answered: it wasn’t listening yet.`))
   return (
     <SettingsRow
       title={<span className="group-schedule-title" title={tooltip}>{title}</span>}
@@ -104,7 +107,7 @@ export function ScheduleRow({
         <>
           {scheduleTimeText(one.when)}
           {about && ` · ${about}`}
-          {one.paused ? ' · Paused' : one.nextAt && ` · Next: ${whenText(one.nextAt, now, zone)}`}
+          {one.paused ? ' · Paused' : !blocked && one.nextAt && ` · Next: ${whenText(one.nextAt, now, zone)}`}
           {problem && <span className="group-schedule-problem settings-status-warn">{problem}</span>}
         </>
       }

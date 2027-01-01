@@ -28,7 +28,7 @@ export type ScheduleOutcome = 'saved' | { error: string; unanswered: boolean }
 
 /** One kind of schedule: how it is read and saved, and whether one already is what a change asked for. */
 type Kind<S, C> = {
-  list: (place: ChannelScheduleCalls['groups.schedules.list'][0]) => Promise<{ account: string; schedules: S[] }>
+  list: (place: ChannelScheduleCalls['groups.schedules.list'][0]) => Promise<{ account: string; schedules: S[]; others?: true }>
   save: (change: C) => Promise<unknown>
   same: (one: S, change: C) => boolean
 }
@@ -52,7 +52,7 @@ function useSchedules<S extends { id: string }, C extends { change?: { id: strin
   const { groupId, myMemberId: memberId, revision } = view.group
   const { channelId } = view.channel
   const online = useGroupsStore((s) => s.online)
-  const [read, setRead] = useState<{ at: string; listed?: { account: string; schedules: S[] } }>()
+  const [read, setRead] = useState<{ at: string; listed?: { account: string; schedules: S[]; others?: true } }>()
   const [busy, setBusy] = useState(false)
   const [alert, setAlert] = useState<{ at: string; text: string } | null>(null)
   const at = JSON.stringify([groupId, channelId, memberId])
