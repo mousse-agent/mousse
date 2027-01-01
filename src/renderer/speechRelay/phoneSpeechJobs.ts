@@ -779,7 +779,7 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
     if (job.op === 'options' && answer && typeof answer === 'object') {
       const { serveRemoteSpeech, takesModel, providers = [], onlyWhenPicked = [] } = answer as Partial<PhoneSpeechOptions>
       // What runs is what this computer asks for there, not that computer's own choice.
-      const used = mine && takesModel ? { providers: [...providers, ...onlyWhenPicked], onlyWhenPicked: undefined, selection: { ...mine.model, label: mine.label }, ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
+      const used = mine && takesModel ? { providers: [...providers, ...onlyWhenPicked], onlyWhenPicked: undefined, selection: { ...mine.model, label: mine.label }, ...(supportsDictationLanguage(mine.model) ? {} : { language: undefined }), ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
       // Voice chat's names are written here, whichever computer listens; its waiting sound is this computer's, whichever reads.
       const processingCues = await waitingSound(kind, deps)
       return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false, takesVoice: kind === 'dictation' ? true : undefined, processingCues }

@@ -50,6 +50,8 @@ export class LocalModelManager<M extends LocalModelManifest> {
   private readonly active = new Map<string, ActiveDownload<M>>()
   /** Optional files being fetched on first read, by model directory and path. */
   private readonly fetching = new Map<string, Promise<void>>()
+  /** Files being downloaded now, by hash, until each is there or given up: another model that has the same one waits for it. */
+  private readonly coming = new Map<string, Promise<void>>()
   private readonly lastState = new Map<string, LocalModelState>()
 
   constructor(options: LocalModelManagerOptions<M>) {
@@ -219,16 +221,26 @@ export class LocalModelManager<M extends LocalModelManifest> {
         }
         await rm(finalPath, { force: true })
         await mkdir(dirname(finalPath), { recursive: true })
-        if (await this.takeFromAnother(file, finalPath)) {
+        let taken = await this.takeFromAnother(file, finalPath)
+        for (let other = this.coming.get(file.sha256); !taken && other; other = this.coming.get(file.sha256)) {
+          throwIfAborted(signal)
+          await Promise.race([other, new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))])
+          throwIfAborted(signal)
+          taken = await this.takeFromAnother(file, finalPath)
+        }
+        if (taken) {
           receivedBytes += localModelFileDownloadBytes(file)
           progress()
           continue
         }
-        await this.downloadFile(model, file, finalPath, signal, (bytes) => {
+        const downloading = this.downloadFile(model, file, finalPath, signal, (bytes) => {
           receivedBytes += bytes
           progress()
         })
+        this.coming.set(file.sha256, downloading.catch(() => undefined).finally(() => this.coming.delete(file.sha256)))
+        await downloading
       }
+      throwIfAborted(signal)
       await writeFile(join(dir, COMPLETE_MARKER), JSON.stringify({ revision: model.revision, completedAt: new Date().toISOString() }))
       return this.publish(model, { status: 'downloaded' })
     } catch (error) {

@@ -609,6 +609,17 @@ describe('phone speech jobs', () => {
       })
     })
 
+    it('tells a phone the language of the model it asks the chosen computer for, never of the one that computer uses itself', async () => {
+      const fake = routed({ 'speech.options': { ok: true, takesModel: true, local: [], providers: [], selection: { source: 'local', modelId: 'whisper-base', label: 'Whisper Base' }, language: 'fr' } })
+      const asked = async (modelId: string, label: string) => {
+        fake.setPreferences({ remoteModels: { [MAC]: { dictation: { model: { source: 'local', modelId }, label } } } })
+        const { selection, language } = (await runPhoneSpeechJob(fromPhone(job('options', 'dictation')), fake.deps, io().io)) as PhoneSpeechOptions
+        return [selection?.modelId, language]
+      }
+      expect(await asked('tinyasr-hi', 'TinyASR Hindi')).toEqual(['tinyasr-hi', undefined])
+      expect(await asked('whisper-base', 'Whisper Base')).toEqual(['whisper-base', 'fr'])
+    })
+
     it('sends a warm-up on to the chosen computer and words its refusal for the phone', async () => {
       const warmLocal = vi.fn()
       const fake = routed({ 'speech.warm': { ok: false, code: 'no_host', error: 'Mousse is not open.' } })

@@ -469,9 +469,10 @@ export async function packReady(kind: PhoneSpeechKind, row: ModelRow, pack: Lang
   if (pack.state.status === 'downloaded') return true
   const before = chosen()
   const state = await downloadModel(kind, row.node, pack.id, pack.bytes)
-  if (state.status !== 'downloaded' || lastPack.get(placeKey(kind, row.node ?? '')) !== pack.id) return false
+  if (state.status !== 'downloaded') return false
   const now = await chosen()
-  return now !== undefined && now === (await before)
+  // Looked at last: another language may be picked while that computer says what it uses.
+  return now !== undefined && now === (await before) && lastPack.get(placeKey(kind, row.node ?? '')) === pack.id
 }
 
 function choiceNow(kind: PhoneSpeechKind): string {

@@ -97,7 +97,7 @@ export function findRows(rows: readonly ModelRow[], query: string): ModelRow[] {
       name: pack.label,
       label: pack.label,
       title: undefined,
-      ready: pack.state.status === 'downloaded',
+      ready: !row.blocked && pack.state.status === 'downloaded',
       state: pack.state,
       bytes: pack.bytes,
       languages: { count: 1, name: pack.language.split(' (')[0]! },

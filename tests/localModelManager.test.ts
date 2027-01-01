@@ -117,6 +117,37 @@ describe('LocalModelManager', () => {
     expect(Buffer.from(await manager.readFile(english.id, 'config.json')).equals(Buffer.from(CONFIG))).toBe(true)
   })
 
+  it('downloads a file two models share once when both are asked for together, and again when the first is cancelled', async () => {
+    const english = fakeModel()
+    const hindi = { ...fakeModel(), id: 'kitten-tts-nano' as const }
+    const serve = servedFetch(english, { 'config.json': CONFIG, 'onnx/model.onnx': WEIGHTS })
+    const fetched: string[] = []
+    let reached = (): void => undefined
+    let held: Promise<void> | undefined
+    const manager = new LocalModelManager({
+      rootDir: tempRoot(),
+      models: [english, hindi],
+      fetchImpl: async (url, init) => {
+        fetched.push(String(url))
+        reached()
+        if (held) await Promise.race([held, new Promise((_, stop) => init!.signal!.addEventListener('abort', () => stop(new Error('aborted'))))])
+        return serve(url, init)
+      }
+    })
+    expect((await Promise.all([manager.download(english.id), manager.download(hindi.id)])).map(({ state }) => state.status)).toEqual(['downloaded', 'downloaded'])
+    expect(fetched).toHaveLength(2)
+
+    await Promise.all([manager.delete(english.id), manager.delete(hindi.id)])
+    let release = (): void => undefined
+    held = new Promise((resolve) => (release = resolve))
+    const asked = new Promise<void>((resolve) => (reached = resolve))
+    const both = [manager.download(english.id), manager.download(hindi.id)]
+    await asked
+    manager.cancel(english.id)
+    release()
+    expect((await Promise.all(both)).map(({ state }) => state.status)).toEqual(['not-downloaded', 'downloaded'])
+  })
+
   it('reports an error and keeps no final file when the checksum does not match', async () => {
     const model = fakeModel({ weightsSha: sha('something else') })
     const rootDir = tempRoot()
