@@ -11,6 +11,7 @@ import { SteerGroup } from '../../src/renderer/chat/components/agent-elements/st
 import { UserMessage } from '../../src/renderer/chat/components/agent-elements/user-message'
 import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computers'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { notice, quoted } from '../../src/shared/mousseContext'
 import type { AgentOrigin, ChatMessage, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -68,6 +69,13 @@ describe('the first message of a subagent', () => {
 })
 
 describe('a message another agent sent', () => {
+  it('shows the answers Mousse added to it without the tags around them', async () => {
+    const words = `Reply to it.\n\n${notice({ kind: 'subagent_result', ref: 'delegation:1' }, ['The last answer of "Neon", word for word.', quoted('Neon', 'Keep a history.')])}`
+    await act(async () => root.render(createElement(UserMessage, { message: message('with-answer', words, agent) })))
+    expect(text('with-answer').textContent).toMatch(/Reply to it\.\s*The last answer of "Neon", word for word\.\s*Keep a history\./)
+    expect(host.textContent).not.toMatch(/mousse_notice|quoted/)
+  })
+
   // Each way a sender is stored: a thread here, one on another computer, a bot, and one saved before its words were marked.
   it.each<[string, AgentOrigin]>([
     ['thread', agent],

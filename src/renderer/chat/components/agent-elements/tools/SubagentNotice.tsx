@@ -28,8 +28,8 @@ export function NoticeMark({ icon: Icon, tone }: { icon: IconComponent; tone: st
   return <Icon size={13} strokeWidth={2} className="subagent-notice-icon" data-tone={tone} aria-hidden="true" />;
 }
 
-/** Said in a status word's tooltip, and to screen readers, when the agent got only part of what came back. */
-const PARTIAL_RESULT = "The agent got part of the result";
+/** Said in a status word's tooltip, and to screen readers, when what came back was too long to hand over whole. */
+const PARTIAL_RESULT = "The agent reads this result separately";
 const PARTIAL_REPLY = "The agent got part of the reply";
 
 /** A subagent row's leading mark: the subagent's provider logo, or a bot while its thread is not listed here. */

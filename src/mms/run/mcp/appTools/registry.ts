@@ -56,6 +56,7 @@ import {
   type ToolOutcome,
   type ToolTimeline
 } from './types'
+import { INCLUDE_ANSWERS_ELSEWHERE } from './delegation'
 import { asRefusal, readRefusal, refused, refusalText } from './refusal'
 import { threadLink } from '../../../../shared/threadLink'
 import { declaredThreadArgs, locatedThreadArgs, withCandidates, withElsewhereFix, type DeclaredThread, type LocatedThread, type ThreadHomes } from './threadHomes'
@@ -1358,6 +1359,8 @@ export class ToolRegistry {
     const running = declared.find((variant) => variant.offered?.(turn) ?? true) ?? declared[0] ?? tool
     if (name === 'thread_send' && args.expectedRevision !== undefined && running.name !== 'queue_enqueue')
       return refused('invalid_arguments', `expectedRevision applies only when you queue work: a message to your own thread, or to one thread's queue with no runId, subagent or intent "note".`)
+    if ((name === 'thread_send' || name === 'thread_create') && args.includeAnswers !== undefined && running !== tool && running.name !== 'continue_subagent')
+      return refused('invalid_arguments', INCLUDE_ANSWERS_ELSEWHERE)
     return running
   }
 

@@ -190,6 +190,7 @@ import { turnWords } from '../bots/activity/statusLine'
 import { harnessAppError, isProviderTurnCap, isRetriesExhausted, PROVIDER_TURN_CAP, providerFailureText, type BindPolicy, type ExecutionBinding, type HarnessCaps, type HarnessDriverKind, type ProviderScope, type ProviderSelection, type RunPolicy, type TurnOrigin } from '../../shared/harness/types'
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
 import { planWakeNotice, type NoticeContext } from '../run/delegation/notice'
+import { notice, quoted } from '../../shared/mousseContext'
 import { acknowledgeRows } from '../run/terminal'
 import { cancelQueuedWakes, deliverAtToolBoundary, markSetupFailed, pendingWakeEffects, redeliverAfterSetup, releaseToolBoundary, setupFailedLast, wakeThreads } from '../run/delegation/wake'
 import { isBotParentRow, withoutBotParentRows } from '../run/delegation/botPort'
@@ -11536,7 +11537,7 @@ export class OrchestratorService extends EventEmitter {
     const starter = this.runEngine.store.starterOf(parentRunId)
     const delegateTask = (input: DelegateTaskInput, call: DelegationToolCall) =>
       this.delegateTask(parentThreadId, parentRunId, input, call)
-    const continueSubagent = (input: { subagent: string; prompt: string; queue?: true }, call: DelegationToolCall) =>
+    const continueSubagent = (input: { subagent: string; prompt: string; queue?: true; includeAnswers?: string[] }, call: DelegationToolCall) =>
       this.continueSubagent(parentThreadId, parentRunId, input, call)
     return {
       delegateTask,
@@ -11563,6 +11564,9 @@ export class OrchestratorService extends EventEmitter {
     if (askedShared && !input.readOnly && this.subagentWorktreesOn() && !this.isReadOnlyChild(parentThreadId)) input = { ...input, workspace: 'isolated' }
     const ownWorktree = askedShared && input.workspace === 'isolated'
     const role = input.role?.trim() || undefined
+    const answers = this.includedAnswers(parentThreadId, input.includeAnswers)
+    if (!answers.ok) return answers.refusal
+    if (answers.text) input = { ...input, prompt: `${input.prompt}\n\n${answers.text}` }
     if (input.computer !== undefined) return this.delegateRemoteTask(parentThreadId, parentRunId, input, call, { accessLevel, role })
     // Resolve the selected instance before creating a thread.
     const requested = input.instanceId?.trim()
@@ -12204,6 +12208,26 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
+   * `includeAnswers`: the last finished answer the caller got from each subagent it names, whole, as the text that goes
+   * after the prompt. The caller never retypes them, so none is shortened on the way. One that came in since and waits
+   * for the caller is not it: a fast reply never reaches the others a round early. `receiver`'s own answer is left out. A name that is not the caller's subagent, or has no finished answer, refuses the call: nothing is sent.
+   */
+  private includedAnswers(parentThreadId: string, refs: readonly string[] | undefined, receiver?: string) {
+    const answers = new Map<string, string>()
+    for (const ref of refs ?? []) {
+      const target = this.resolveSubagentTarget(parentThreadId, ref)
+      if (!target.ok) return target
+      if (target.childThreadId === receiver) continue
+      const last = this.runEngine.delegations.listForChildThread(target.childThreadId).filter((task) => task.parentThreadId === parentThreadId && task.result &&
+        !this.runEngine.inbox.listForDelegation(task.delegationId).some((row) => row.status === 'pending')).at(-1)
+      if (last?.result?.runStatus !== 'completed' || !last.result.text?.trim())
+        return { ok: false as const, refusal: { started: false as const, code: 'no_answer' as const, message: `"${target.title}" has given you no finished answer yet. Nothing was sent: wait for the notice with its answer, or leave it out of includeAnswers.` } }
+      answers.set(target.childThreadId, notice({ kind: 'subagent_result', ref: last.delegationId }, [`The last answer of "${target.title}", word for word.`, quoted(target.title, last.result.text)]))
+    }
+    return { ok: true as const, text: [...answers.values()].join('\n\n') }
+  }
+
+  /**
    * `continue_subagent`: a follow-up on the subagent's own thread. It runs in the subagent's native
    * session (the thread, provider, model and workspace never change), so what it read stays warm.
    * The run and its delegation row are one transaction. A busy subagent runs the follow-up after its
@@ -12212,7 +12236,7 @@ export class OrchestratorService extends EventEmitter {
   private async continueSubagent(
     parentThreadId: string,
     parentRunId: string,
-    input: { subagent: string; prompt: string; queue?: true },
+    input: { subagent: string; prompt: string; queue?: true; includeAnswers?: string[] },
     call: DelegationToolCall
   ) {
     const engine = this.runEngine
@@ -12228,6 +12252,9 @@ export class OrchestratorService extends EventEmitter {
       const task = engine.delegations.getByChildRun(runId)
       if (task) return this.followUpValue(task, target.title, { replayed: true })
     }
+    const answers = this.includedAnswers(parentThreadId, input.includeAnswers, childThreadId)
+    if (!answers.ok) return answers.refusal
+    if (answers.text) input = { ...input, prompt: `${input.prompt}\n\n${answers.text}` }
     if (this.threadStore?.getThread(childThreadId)?.runsOn)
       return this.continueRemoteSubagent(parentThreadId, parentRunId, { childThreadId, title: target.title, requestId, prompt: input.prompt })
     const pending = this.questions.listPendingForThread(childThreadId)

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { NOTICE_TASK_CHARS } from '../../src/mms/run/delegation/notice'
+import { NOTICE_RESULT_CHARS } from '../../src/mms/run/delegation/notice'
 import { planWakeNotice } from '../../src/mms/run/delegation/notice'
 import { markSetupFailed, redeliverAfterSetup } from '../../src/mms/run/delegation/wake'
 import type { AgentNotePayload, WakeTurnPayload } from '../../src/mms/run/types'
@@ -337,8 +337,12 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
       expect(f.engine.delegations.get(accepted.delegationId)!.status).toBe('acknowledged')
     })
 
-    it('a result the notice cut stays unread: the rows are acknowledged, the task is not', async () => {
-      const { f, accepted, wakeRunId } = await wakeStarted('r'.repeat(NOTICE_TASK_CHARS + 1))
+    it('a result too long for the notice is named, never shown in part, and stays unread: the rows are acknowledged, the task is not', async () => {
+      const { f, accepted, wakeRunId } = await wakeStarted('r'.repeat(NOTICE_RESULT_CHARS + 1))
+      const { text } = planWakeNotice(f.engine.inbox.listByStatus('parent', 'delivered'))
+      expect(text).not.toContain('rrr')
+      expect(text).toContain(`${NOTICE_RESULT_CHARS + 1} characters`)
+      expect(text).toContain(accepted.delegationId)
       f.engine.markTerminal(wakeRunId, 'completed')
       expect(f.engine.inbox.listForThread('parent').map((row) => row.status)).toEqual(['acknowledged'])
       expect(f.engine.delegations.get(accepted.delegationId)!.status).toBe('result_available')
@@ -386,7 +390,7 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
     it('acknowledges only the tasks whose result the notice showed whole, whatever is read in between', async () => {
       f = delegationFixture()
       const parent = await f.runningRun('parent')
-      const text = 'y'.repeat(NOTICE_TASK_CHARS)
+      const text = 'y'.repeat(NOTICE_RESULT_CHARS / 4)
       const tasks = []
       for (const n of [1, 2, 3, 4, 5]) {
         const accepted = await f.delegate(parent.runId, `call-${n}`)
@@ -395,7 +399,7 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
       }
       f.engine.markTerminal(parent.runId, 'completed')
       const wakeRunId = f.reconciler.runOnce().wakes.wakes[0]
-      // Four results fit the notice; the fifth is cut by its budget.
+      // Four results fit the notice; the fifth is left out by its budget.
       recordShown(f)
       f.engine.markStarting(wakeRunId)
       f.engine.markRunning(wakeRunId)
