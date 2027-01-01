@@ -16,6 +16,9 @@ const directory = process.env.MOUSSE_APPLET_PRESS_DIRECTORY!
 const place = process.env.MOUSSE_APPLET_PRESS_PLACE!
 app.setPath('userData', join(directory, `electron-${place}`))
 runWithoutGpu({ app, BrowserWindow })
+// What opens here opens with motion.
+app.commandLine.removeSwitch('force-prefers-reduced-motion')
+app.commandLine.appendSwitch('force-prefers-no-reduced-motion')
 exitWithParent()
 app.on('window-all-closed', () => {})
 setTimeout(() => app.exit(1), 60000).unref()
@@ -27,16 +30,22 @@ const source = {
     <button id="list">What to pack</button><div id="packed" style="overflow:hidden;height:0"></div>
     <button id="note">A note</button><div id="noted"></div>
     <button id="late">Look up the weather</button><div id="weather"></div>
-    <div id="rows"></div><button id="add">Add a row</button>`,
-  css: 'button{display:block;height:28px}',
+    <div id="rows"></div><button id="add">Add a row</button><button id="redrawn">Add another</button>
+    <button id="fill">Fill the page</button><div id="filled"></div>`,
+  css: 'button{display:block;height:28px}@keyframes appear{from{opacity:0}}',
   // The list opens and closes as a slow animation: nothing changes in the page's own markup on the way, and its height
-  // is reported more often than a page may send anything else. The weather comes long after its press; a row pushes the
-  // button that added it down.
+  // is reported more often than a page may send anything else. The weather comes long after its press. A row eases in
+  // above the button that added it, or comes at once with that button drawn anew: first the row is a button too, then
+  // the button has other words. The last one is as tall as the frame, which older applets may still be, and its
+  // parts appear one after the other meanwhile.
   js: `const by=id=>document.getElementById(id);let open=false;
     by('list').onclick=()=>{open=!open;const to=open?'240px':'0px';by('packed').animate([{height:by('packed').style.height},{height:to}],900);by('packed').style.height=to};
     by('note').onclick=()=>{by('noted').style.height=by('noted').offsetHeight?'0':'30px'};
     by('late').onclick=()=>setTimeout(()=>{by('weather').style.height='180px'},1500);
-    by('add').onclick=()=>{const row=document.createElement('div');row.style.height='60px';by('rows').append(row)};
+    const row=(kind='div')=>{const row=document.createElement(kind);row.style.height='60px';by('rows').append(row);return row};
+    by('add').onclick=()=>{row().animate([{height:'0px'},{height:'60px'}],600)};
+    const redrawn=()=>{const again=by('rows').querySelector('button');row(again?'div':'button');const button=by('redrawn').cloneNode(true);if(again)button.textContent='Add a third';by('redrawn').replaceWith(button);button.onclick=redrawn};by('redrawn').onclick=redrawn;
+    by('fill').onclick=()=>{by('filled').style.height='100vh';for(let part=1;part<=30;part++){const shown=document.createElement('i');shown.style.animation='appear '+part*25+'ms';by('filled').append(shown)}};
     window.byItself=()=>{by('rows').style.paddingTop='160px'}`
 }
 
@@ -78,20 +87,24 @@ async function main() {
       for (let waited = 0; waited < 200 && Math.round((await page<{ height: number }>('qa.view()')).height) !== height; waited++) await delay(25)
       await page('qa.frames(6)')
     }
-    /** Presses `id`, which makes the applet `grows` px taller: where `id` was and where it is once that is drawn. */
+    /** Presses `id`, which makes the applet `grows` px taller: where `id` was and where it is once all of that is over. */
     const press = async (id: string, grows: number) => {
       const before = await at(id)
       const y = Math.round(await top(id)) + 10
       for (const type of ['mouseDown', 'mouseUp'] as const) applet.sendInputEvent({ type, x: 30, y, button: 'left', clickCount: 1 })
       await drawn(before.height + grows)
+      await inApplet(applet, 'Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => true)')
+      await page('qa.frames(12)')
       return { before, after: await at(id) }
     }
     await drawn(await inApplet(applet, 'Math.ceil(document.documentElement.getBoundingClientRect().height)'))
     // Nobody pressed anything: the applet grows and the chat stays at its end.
-    const first = await at('add')
+    const first = await at('fill')
     await inApplet(applet, 'byItself()')
     await drawn(first.height + 160)
-    const byItself = { before: first, after: await at('add') }
+    const byItself = { before: first, after: await at('fill') }
+    // What a page may send is counted by the second: the whole opening falls in one.
+    await delay(1100)
     const open = await press('list', 240)
     const shut = await press('list', -240)
     const note = await press('note', 30)
@@ -102,7 +115,8 @@ async function main() {
     // A little short of its end a bot chat still follows; a thread, as after a fold of its own, once it is closed again.
     if (place !== 'bot') await press('note', -30)
     await page(`qa.next('${place}')`)
-    await page('qa.frames(6)')
+    // It glides there.
+    for (let waited = 0; waited < 40 && (await at('note')).fromEnd; waited++) await delay(25)
     const next = await at('note')
     await page(`qa.show('${place}')`)
     await page('qa.toEnd()')
@@ -111,7 +125,10 @@ async function main() {
     await page('qa.toEnd()')
     await page('qa.frames(6)')
     const add = await press('add', 60)
-    writeFileSync(join(directory, `${place}.json`), JSON.stringify({ byItself, open, shut, note, redrawn, next, late, add, windowed: await page("Boolean(document.querySelector('[data-windowed=true]'))"), errors: await page('qa.errors') }))
+    const redrawnAdd = await press('redrawn', 60)
+    const renamedAdd = await press('redrawn', 60)
+    const fill = await press('fill', (await at('fill')).height)
+    writeFileSync(join(directory, `${place}.json`), JSON.stringify({ byItself, open, shut, note, redrawn, next, late, add, redrawnAdd, renamedAdd, fill, windowed: await page("Boolean(document.querySelector('[data-windowed=true]'))"), errors: await page('qa.errors') }))
     await page('qa.hide()')
   } finally {
     window.destroy()

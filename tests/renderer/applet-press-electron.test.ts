@@ -1,9 +1,10 @@
 /**
  * What the person presses in an applet at the end of a chat stays under their pointer as the applet opens, in the app's
  * own bot chat and threads with the real applet page, manager and IPC (tests/fixtures/applet-press): a list that opens
- * as an animation and closes again, a note of a line or two, and one that comes long after its press. What the press
- * moves within the applet (a button under the rows it adds) stays too, since the chat then follows its end, as it does
- * when the applet grows by itself and when the next answer comes.
+ * as an animation and closes again, a note of a line or two, one that comes long after its press, and a page as tall as
+ * its frame. What the press moves within the applet (a button under the rows it adds, also where the page draws it anew)
+ * stays too, since the chat then follows its end, as it does when the applet grows by itself and when the next answer
+ * comes.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -24,7 +25,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
 
 interface At { y: number; height: number; fromEnd: number }
 interface Change { before: At; after: At }
-interface Evidence { byItself: Change; open: Change; shut: Change; note: Change; redrawn: At; next: At; late: Change; add: Change; windowed: boolean; errors: string[] }
+interface Evidence { byItself: Change; open: Change; shut: Change; note: Change; redrawn: At; next: At; late: Change; add: Change; redrawnAdd: Change; renamedAdd: Change; fill: Change; windowed: boolean; errors: string[] }
 
 const PLACES = ['bot', 'thread', 'long-thread'] as const
 const evidence = {} as Record<(typeof PLACES)[number], Evidence>
@@ -62,7 +63,7 @@ describe.each(PLACES)('an applet at the end of a chat (%s)', (place) => {
   }
 
   it('keeps what was pressed where it is as the applet opens and closes, however late and however little', () => {
-    const { open, shut, note, redrawn, late, errors, windowed } = evidence[place]
+    const { open, shut, note, redrawn, late, fill, errors, windowed } = evidence[place]
     expect(errors).toEqual([])
     expect(windowed).toBe(place === 'long-thread')
     stays(open, 240)
@@ -72,12 +73,14 @@ describe.each(PLACES)('an applet at the end of a chat (%s)', (place) => {
     stays(note, 30)
     expect(redrawn).toEqual(note.after)
     stays(late, 180)
+    // As tall again as its frame, and no taller each time the frame grows.
+    stays(fill, fill.before.height)
   })
 
   it('still follows its end when the applet grows by itself, adds above what was pressed, or the next answer comes', () => {
-    const { byItself, add, next } = evidence[place]
+    const { byItself, add, redrawnAdd, renamedAdd, next } = evidence[place]
     // The last thing in the applet stays in view: the chat went along with it.
-    for (const [change, grows] of [[byItself, 160], [add, 60]] as const) {
+    for (const [change, grows] of [[byItself, 160], [add, 60], [redrawnAdd, 60], [renamedAdd, 60]] as const) {
       stays(change, grows)
       expect(change.after.fromEnd).toBe(0)
     }
