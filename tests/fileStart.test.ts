@@ -32,7 +32,7 @@ describe('how a file starts', () => {
     ['run.go', 'func main() {\n\tgo()\n}', { text: 'func main() {\n  go()\n}', code: true }],
     ['old.txt', Buffer.from('Caf\xe9', 'latin1'), { text: 'Café' }],
     ['wide.txt', Buffer.from('\ufeffHi there', 'utf16le'), { text: 'Hi there' }],
-    ['letter.docx', office({ 'word/document.xml': '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>To the officer</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Dear </w:t></w:r><w:r><w:t>Sir &amp; Madam</w:t></w:r></w:p>' }), { title: 'To the officer', text: 'Dear Sir & Madam' }],
+    ['letter.docx', office({ 'word/document.xml': '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>To the officer</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Dear </w:t></w:r><w:r><w:t>Sir <!-- or -->&amp; Madam</w:t></w:r></w:p>' }), { title: 'To the officer', text: 'Dear Sir & Madam' }],
     ['deck.pptx', office({ 'ppt/slides/slide1.xml': '<a:p><a:r><a:t>Plan</a:t></a:r></a:p><a:p><a:r><a:t>Three steps</a:t></a:r></a:p>' }), { title: 'Plan', text: 'Three steps' }],
     // A date in a sheet is a number that only its style tells.
     ['bank.xlsx', office({

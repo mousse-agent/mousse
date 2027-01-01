@@ -141,8 +141,8 @@ function* elements(xml: string, tag: string): Generator<[about: string, inside: 
 
 const attribute = (about: string, name: string): string | undefined => new RegExp(`\\s${name}="([^"]*)"`).exec(about)?.[1]
 
-/** The words in the `tag` elements of some XML, put together. */
-const wordsIn = (xml: string, tag: string): string => unescaped(Array.from(elements(xml, tag), ([, words]) => words).join(''))
+/** The words in the `tag` elements of some XML, put together, without any mark or comment between them. */
+const wordsIn = (xml: string, tag: string): string => unescaped(Array.from(elements(xml, tag), ([, words]) => words).join('').replace(/<[^>]*(?:>|$)/g, ''))
 
 type Parts = Partial<Record<string, string>>
 
