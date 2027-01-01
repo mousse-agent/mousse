@@ -64,7 +64,7 @@
 }
 /* A mouse is drawn no smaller than 16px, and the @ it lies over is narrower. */
 .composer-name-face > span:has(> .bot-face) {
-  scale: 0.75;
+  transform: translate(-50%, -50%) scale(0.8);
 }
 .composer-name-face .chat-avatar {
   width: 12px;
