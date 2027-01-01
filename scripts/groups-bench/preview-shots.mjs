@@ -46,9 +46,13 @@ app.whenReady().then(async () => {
   for (const { name, query, shows, press, gone } of shots) {
     const window = new BrowserWindow({ width: 1280, height: 900, webPreferences: { backgroundThrottling: false } })
     const page = window.webContents
+    // What the page itself says went wrong: without it a page that never drew tells nothing.
+    const said = []
+    page.on('console-message', (event) => { if (event.level === 'error') said.push(String(event.message).slice(0, 600)) })
+    page.on('did-fail-load', (_event, code, why, url) => said.push(why + ' (' + code + ') ' + url))
     const run = (code) => page.executeJavaScript(code)
     const until = async (code, what) => {
-      for (const end = Date.now() + 40000; Date.now() < end; await pause(100)) if (await run(code)) return
+      for (const end = Date.now() + 30000; Date.now() < end; await pause(100)) if (await run(code)) return
       throw new Error(what)
     }
     try {
@@ -71,6 +75,8 @@ app.whenReady().then(async () => {
     } catch (error) {
       failed = 1
       console.log('FAILED ' + name + ': ' + error.message)
+      for (const line of [...new Set(said)].slice(0, 5)) console.log('  the page: ' + line)
+      console.log('  it shows: ' + String(await run('document.body.innerText.slice(0, 200)').catch((e) => e.message)))
     } finally {
       window.destroy()
     }
