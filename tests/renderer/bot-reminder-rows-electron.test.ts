@@ -92,9 +92,9 @@ it('puts a bubble\'s time on its last line or under it, never over words; a repl
     // Tomorrow when the test runs just before midnight.
     expect(soon!.hover, all).toMatch(/^(Today|Tomorrow) /)
     // Named by the start of its words; a press on it opens them in full.
-    expect(long!.name, all).toMatch(/^Derma stamp time 🪡 .*…$/)
+    expect(long!.name, all).toMatch(/^Kite flying time 🪁 .*…$/)
     expect(long!.detail, all).toBeNull()
-    expect(evidence.worded[1]!.detail, all).toContain('so the skin can settle.')
+    expect(evidence.worded[1]!.detail, all).toContain('so nothing knots.')
     // The steps of its work, under the reminders; the line shuts all of it.
     expect(evidence.steps, all).toHaveLength(2)
     expect(evidence.shut, all).toBe(0)
@@ -112,7 +112,7 @@ it('puts a bubble\'s time on its last line or under it, never over words; a repl
     }
     // What was done to each, where it was not the same to all: one removed and set again under its name has changed.
     expect(evidence.changes.map((row) => [row.name, row.change?.replace(/Daily .*?,/, 'Daily …,'), row.state]), all).toEqual([
-      ['Water the balcony plants', 'Was Daily …, now', 'on'], ['Put the bins out', 'Set', 'on'], ['Drink a glass of water', 'Removed', 'gone'], ['Call the clinic about the new slot', 'Removed', 'gone']
+      ['Water the balcony plants', 'Was Daily …, now', 'on'], ['Put the bins out', 'Set', 'on'], ['Wind the hallway clock', 'Removed', 'gone'], ['Call the museum about the new tour', 'Removed', 'gone']
     ])
 
     // Each of them on one line beside the name, and nothing drawn over anything: also in a narrow chat.

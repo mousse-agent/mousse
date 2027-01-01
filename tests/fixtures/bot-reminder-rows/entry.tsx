@@ -18,38 +18,38 @@ import '../../../src/renderer/styles/bots.css'
  */
 const now = Date.now()
 const AT = new Date(now - 60_000).toISOString()
-const bot: BotSummary = { id: 'physio', name: 'Physio', description: 'Keeps my routine.', look: { colour: 'green', accessory: 'beret' }, state: 'idle', stateText: '', unread: 0, createdAt: AT }
+const bot: BotSummary = { id: 'pebble', name: 'Pebble', description: 'Keeps my chores.', look: { colour: 'green', accessory: 'beret' }, state: 'idle', stateText: '', unread: 0, createdAt: AT }
 const nextAt = (hours: number) => new Date(now + hours * 3_600_000).toISOString()
 const SOON = new Date(now + 35 * 60_000 + 12_000).toISOString()
-const DERMA = 'Derma stamp time 🪡 Clean scalp, stamp, then no minoxidil tonight. Wash the roller in alcohol after, let it dry upright, and skip retinol for two days so the skin can settle.'
+const KITE = 'Kite flying time 🪁 Bring the long string, tape and lamps tonight. Meet by the old pier, take the red one if it is windy, and wind the line back on the wooden spool so nothing knots.'
 const CARDS: BotChatCard[] = [
-  { type: 'reminder', reminderId: 'rem_soon', text: 'Stretch your hamstrings 🧘', dueAt: SOON, did: 'set' },
-  { type: 'automation', jobId: 'physio--s-derma', name: `${DERMA.slice(0, 59).trimEnd()}…`, label: `Says “${DERMA}” · every Thursday · 21:00`, did: 'set' },
-  { type: 'automation', jobId: 'physio--s-posture', name: 'Check your posture 📐', label: 'Says “Check your posture 📐” · every weekday · 15:00', did: 'set' },
-  { type: 'automation', jobId: 'physio--s-minox', name: 'Minoxidil time 💧 (skip it if you derma stamped last night)', label: 'Says “Minoxidil time 💧 (skip it if you derma stamped last night)” · every day · 09:00', did: 'set' }
+  { type: 'reminder', reminderId: 'rem_soon', text: 'Return the library book 📚', dueAt: SOON, did: 'set' },
+  { type: 'automation', jobId: 'pebble--s-kite', name: `${KITE.slice(0, 59).trimEnd()}…`, label: `Says “${KITE}” · every Thursday · 21:00`, did: 'set' },
+  { type: 'automation', jobId: 'pebble--s-sweep', name: 'Sweep the workshop 🧹', label: 'Says “Sweep the workshop 🧹” · every weekday · 15:00', did: 'set' },
+  { type: 'automation', jobId: 'pebble--s-fish', name: 'Fish tank time 🐠 (skip it if you changed water last night)', label: 'Says “Fish tank time 🐠 (skip it if you changed water last night)” · every day · 09:00', did: 'set' }
 ]
 const PLANTS = 'Water the balcony plants. Look in garden.md for the ones that dry out first and name only those. After a rainy night, leave them for the next day and water the fern in the hall instead.'
 const daily = (jobId: string, name: string, hour: number, did: 'set' | 'removed'): BotChatCard =>
-  ({ type: 'automation', jobId: `physio--${jobId}`, name, label: `every day · ${hour}:00`, time: `every day · ${hour}:00`, when: { kind: 'cron', expr: `0 ${hour} * * *` }, did })
+  ({ type: 'automation', jobId: `pebble--${jobId}`, name, label: `every day · ${hour}:00`, time: `every day · ${hour}:00`, when: { kind: 'cron', expr: `0 ${hour} * * *` }, did })
 /** Listed first, then two removed, two set (one in place of a removed one), and a one-off cancelled. */
 const CHANGES: BotChatCard[] = [
   daily('s-plants-old', `${PLANTS.slice(0, 59).trimEnd()}…`, 8, 'removed'),
-  daily('s-water', 'Drink a glass of water', 11, 'removed'),
+  daily('s-clock', 'Wind the hallway clock', 11, 'removed'),
   daily('s-plants', `${PLANTS.slice(0, 59).trimEnd()}…`, 9, 'set'),
   daily('s-bins', 'Put the bins out', 19, 'set'),
-  { type: 'reminder', reminderId: 'rem_call', text: 'Call the clinic about the new slot', dueAt: new Date(now + 49 * 3_600_000).toISOString(), did: 'removed' }
+  { type: 'reminder', reminderId: 'rem_call', text: 'Call the museum about the new tour', dueAt: new Date(now + 49 * 3_600_000).toISOString(), did: 'removed' }
 ]
 const detail: BotDetail = {
   summary: bot,
   permissions: [],
   runs: [
-    { id: 's-derma', jobId: 'physio--s-derma', kind: 'schedule', name: `${DERMA.slice(0, 59).trimEnd()}…`, say: DERMA, label: `Says “${DERMA}” · every Thursday · 21:00`, when: { kind: 'cron', expr: '0 21 * * 4' }, nextAt: nextAt(50) },
-    { id: 's-posture', jobId: 'physio--s-posture', kind: 'schedule', name: 'Check your posture 📐', say: 'Check your posture 📐', label: 'Says “Check your posture 📐” · every weekday · 15:00', when: { kind: 'cron', expr: '0 15 * * 1-5' }, paused: true },
-    { id: 's-minox', jobId: 'physio--s-minox', kind: 'schedule', name: 'Minoxidil time 💧 (skip it if you derma stamped last night)', say: 'Minoxidil time 💧 (skip it if you derma stamped last night)', label: 'Says “Minoxidil time 💧 (skip it if you derma stamped last night)” · every day · 09:00', when: { kind: 'cron', expr: '0 9 * * *' }, nextAt: nextAt(9) },
-    { id: 's-plants', jobId: 'physio--s-plants', kind: 'schedule', name: `${PLANTS.slice(0, 59).trimEnd()}…`, does: PLANTS, label: 'every day · 09:00', when: { kind: 'cron', expr: '0 9 * * *' }, nextAt: nextAt(17) },
-    { id: 's-bins', jobId: 'physio--s-bins', kind: 'schedule', name: 'Put the bins out', label: 'every day · 19:00', when: { kind: 'cron', expr: '0 19 * * *' }, nextAt: nextAt(3) }
+    { id: 's-kite', jobId: 'pebble--s-kite', kind: 'schedule', name: `${KITE.slice(0, 59).trimEnd()}…`, say: KITE, label: `Says “${KITE}” · every Thursday · 21:00`, when: { kind: 'cron', expr: '0 21 * * 4' }, nextAt: nextAt(50) },
+    { id: 's-sweep', jobId: 'pebble--s-sweep', kind: 'schedule', name: 'Sweep the workshop 🧹', say: 'Sweep the workshop 🧹', label: 'Says “Sweep the workshop 🧹” · every weekday · 15:00', when: { kind: 'cron', expr: '0 15 * * 1-5' }, paused: true },
+    { id: 's-fish', jobId: 'pebble--s-fish', kind: 'schedule', name: 'Fish tank time 🐠 (skip it if you changed water last night)', say: 'Fish tank time 🐠 (skip it if you changed water last night)', label: 'Says “Fish tank time 🐠 (skip it if you changed water last night)” · every day · 09:00', when: { kind: 'cron', expr: '0 9 * * *' }, nextAt: nextAt(9) },
+    { id: 's-plants', jobId: 'pebble--s-plants', kind: 'schedule', name: `${PLANTS.slice(0, 59).trimEnd()}…`, does: PLANTS, label: 'every day · 09:00', when: { kind: 'cron', expr: '0 9 * * *' }, nextAt: nextAt(17) },
+    { id: 's-bins', jobId: 'pebble--s-bins', kind: 'schedule', name: 'Put the bins out', label: 'every day · 19:00', when: { kind: 'cron', expr: '0 19 * * *' }, nextAt: nextAt(3) }
   ],
-  reminders: [{ id: 'rem_soon', dueAt: SOON, text: 'Stretch your hamstrings 🧘' }]
+  reminders: [{ id: 'rem_soon', dueAt: SOON, text: 'Return the library book 📚' }]
 }
 // A minute apart, so each shows its own time (the last of a run in one minute does).
 const row = (seq: number, author: 'bot' | 'owner', text: string, cards?: BotChatCard[]): BotChatMessage => ({
@@ -58,14 +58,14 @@ const row = (seq: number, author: 'bot' | 'owner', text: string, cards?: BotChat
   ...(cards ? { text: `${text}\n\n${plainCards(cards)}`, plainFrom: text.length, cards } : { text })
 })
 // Its last line is about half full, so the time has room on it in a wider font too (a computer without the app's font).
-const LONG = 'I looked at your week: you stamped on Thursday, skipped minoxidil on Friday morning as planned, and stretched four days out of seven, which is a good start.'
+const LONG = 'Your sketches so far: two boats, a lighthouse that still needs its shadow, and the market square, where the left half is done and the rest is a pencil line.'
 const MESSAGES: BotChatMessage[] = [
-  row(1, 'owner', 'Remind me to derma stamp on Thursdays at 9pm and minoxidil every day at 9am.'),
+  row(1, 'owner', 'Remind me to fly the kite on Thursdays at 9pm and clean the tank every day at 9am.'),
   row(2, 'bot', 'Here are your reminders.', CARDS),
   row(3, 'bot', 'Done.'),
   row(4, 'bot', LONG),
   row(5, 'owner', 'thanks'),
-  row(6, 'owner', 'Move the plants to 9, add the bins at 7pm, and drop the water and clinic ones.'),
+  row(6, 'owner', 'Move the plants to 9, add the bins at 7pm, and drop the clock and museum ones.'),
   row(7, 'bot', 'Done.', CHANGES)
 ]
 
