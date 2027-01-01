@@ -129,6 +129,7 @@ import { PROVIDER_BACKGROUND_ID, providerTaskOfStopId, type BackgroundScheduledJ
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
 import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
+import { noSuchProject, projectsNamed } from '../run/mcp/appTools/projectNamed'
 import { botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
 import { OWNER_ASK_REQUEST_PREFIX } from '../bots/ownerAsks'
 import { botMessage } from '../run/mcp/appTools/agentMessage'
@@ -7860,7 +7861,7 @@ export class OrchestratorService extends EventEmitter {
   private planAgentThread(input: AgentThreadRequest, options: { actor: AgentActor; bot?: BotSender; workerModel?: ProviderSelection }, gitBacked: boolean): AgentThreadIntent {
     // No project: a standalone thread, in the folder its runtime keeps for it, which has no worktree.
     const project = input.projectId === null ? null : this.projectManager?.getProject(input.projectId)
-    if (project === undefined) throw new Error(`Project ${input.projectId} was not found. Use a project ID from thread_list, or projectId null for No project. No thread was created.`)
+    if (project === undefined) throw new Error(noSuchProject(this.threadStore?.listProjects() ?? [], input.projectId!))
     if (project === null && input.workspace === 'new_worktree')
       throw new Error('workspace "new_worktree" needs a project: a thread in No project works in its own folder. No thread was created.')
     // A worktree needs Git: on any other project a "new worktree" thread would write in the project folder, beside others.
@@ -8434,8 +8435,8 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** The project `computer` lists as `id` (`ref`, as the caller named it), or the refusal that lists its projects. */
-  private async remoteProjectNamed(computer: OtherComputer, id: string, ref: string):
+  /** The project `computer` lists with the ID or exact name `named` (`ref`, as the caller wrote it), or the refusal that lists its projects. */
+  private async remoteProjectNamed(computer: OtherComputer, named: string, ref: string):
     Promise<{ ok: true; projectId: string } | { ok: false; code: string; message: string; candidates?: RemoteProjectCandidate[] }> {
     let listed: unknown
     try {
@@ -8444,17 +8445,21 @@ export class OrchestratorService extends EventEmitter {
       return { ok: false, ...remoteThreadRefusal(error, computer.name) }
     }
     const rows = listed && typeof listed === 'object' && Array.isArray((listed as { projects?: unknown }).projects) ? (listed as { projects: unknown[] }).projects : []
-    const projects: RemoteProjectCandidate[] = rows.flatMap((row) => {
+    const projects = rows.flatMap((row) => {
       if (!row || typeof row !== 'object') return []
-      const { id: projectId, name } = row as { id?: unknown; name?: unknown }
-      return typeof projectId === 'string' ? [{ projectId, ...(typeof name === 'string' && name ? { name } : {}) }] : []
+      const { id, name } = row as { id?: unknown; name?: unknown }
+      return typeof id === 'string' ? [{ id, ...(typeof name === 'string' && name ? { name } : {}) }] : []
     })
-    if (projects.some((entry) => entry.projectId === id)) return { ok: true, projectId: id }
+    const matches = projectsNamed(projects, named)
+    if (matches.length === 1) return { ok: true, projectId: matches[0]!.id }
+    const candidates: RemoteProjectCandidate[] = (matches.length ? matches : projects).map(({ id, ...rest }) => ({ projectId: id, ...rest }))
     return {
       ok: false,
-      code: 'no_matching_project',
-      message: `${computer.name} has no project ${ref}. Name one of its projects with projectId (thread_list with computer lists them).`,
-      ...(projects.length ? { candidates: projects } : {})
+      code: matches.length ? 'several_matching_projects' : 'no_matching_project',
+      message: matches.length
+        ? `${computer.name} has ${matches.length} projects named ${ref}. Give projectId the ID of the one meant.`
+        : `${computer.name} has no project ${ref}. Name one of its projects with projectId (thread_list with computer lists them).`,
+      ...(candidates.length ? { candidates } : {})
     }
   }
 

@@ -360,16 +360,55 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.createThread).toHaveBeenLastCalledWith(expect.objectContaining({ hidden: true }), expect.anything())
   })
 
-  // Where a local thread starts, as the tool reads the call before it asks the host: a project by its ID or null for No
-  // project, never a guess; a worktree only in a project.
+  // Where a local thread starts, as the tool reads the call before it asks the host: a project by its ID or its exact
+  // name, or null for No project, never a guess; a worktree only in a project. Projects: p1 "Web app", p2 "Other",
+  // p3 and p4 both "Site", and p5, whose name is the ID of p2.
   const places: Array<[string, Record<string, unknown>, { projectId: string | null } | RegExp]> = [
     ['a project by its ID, kind thread', { kind: 'thread', projectId: 'p1' }, { projectId: 'p1' }],
+    ['a project by its exact name, whatever its case and the spaces around it', { kind: 'thread', projectId: ' web APP ' }, { projectId: 'p1' }],
+    ['an ID that is also another project\'s name', { kind: 'thread', projectId: 'p2' }, { projectId: 'p2' }],
     ['No project', { kind: 'thread', projectId: null }, { projectId: null }],
-    ['no projectId', { kind: 'thread' }, /Give projectId: a project's ID from thread_list.*or null to start the thread in No project/],
+    ['a name two projects have', { kind: 'thread', projectId: 'site' }, /^2 projects are named "site"\. Give projectId the ID of the one meant: "Site" \(p3\), "Site" \(p4\); or null for No project\. No thread was created\.$/],
+    ['a name that is only like a project\'s', { kind: 'thread', projectId: 'Web' }, /^No project has the ID or the exact name "Web"\. .*"Web app" \(p1\), "Other" \(p2\).*No thread was created\.$/],
+    ['no projectId', { kind: 'thread' }, /Give projectId: a project's exact name or its ID.*or null to start the thread in No project/],
     ['an empty projectId', { kind: 'thread', projectId: ' ' }, /Give projectId/],
     ['a projectId that is no string', { kind: 'thread', projectId: 7 }, /Give projectId/],
     ['No project with a worktree', { kind: 'thread', projectId: null, workspace: 'new_worktree' }, /new_worktree" needs a project/]
   ]
+  const named = [{ id: 'p1', name: 'Web app' }, { id: 'p2', name: 'Other' }, { id: 'p3', name: 'Site' }, { id: 'p4', name: 'Site' }, { id: 'p5', name: 'p2' }]
+  it.each(places)('a bot\'s and an agent\'s thread_create in %s', async (_name, place, expected) => {
+    const { text, host, request, turns, registry } = await world({ threads: 'all' })
+    vi.spyOn(host, 'listProjects').mockReturnValue(named)
+    const agentRun = await fx!.runningRun('mine')
+    turns.register(appTurn({ threadId: 'mine', runId: agentRun.runId }))
+    const asAgent = async (args: Record<string, unknown>) => {
+      const outcome = await registry.call('thread_create', args, request({ threadId: 'mine', runId: agentRun.runId })).catch((error: Error) => ({ isError: true, text: error.message }))
+      return { error: outcome.isError === true, text: refusalOf(outcome)?.message ?? outcome.text }
+    }
+    for (const call of [(args: Record<string, unknown>) => text('thread_create', args), asAgent]) {
+      vi.mocked(host.createThread!).mockClear()
+      const outcome = await call({ ...place, title: 'Tidy notes', message: 'Tidy my notes.' })
+      if (expected instanceof RegExp) {
+        expect(outcome).toMatchObject({ error: true, text: expect.stringMatching(expected) })
+        expect(host.createThread).not.toHaveBeenCalled()
+      } else {
+        expect(outcome.error, outcome.text).toBe(false)
+        expect(host.createThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(expected), expect.anything())
+      }
+    }
+  })
+
+  it('a bot that may not start threads learns no project\'s name from a refused one', async () => {
+    for (const options of [{}, { granted: false, threads: 'all' as const }, { threads: 'read' as const }]) {
+      const { text, host } = await world(options)
+      const refused = await text('thread_create', { kind: 'thread', projectId: 'Web', title: 'Tidy notes', message: 'Tidy my notes.' })
+      expect(refused.error).toBe(true)
+      expect(refused.text).not.toMatch(/Web app|\bp[1-5]\b/)
+      expect(host.createThread).not.toHaveBeenCalled()
+      fx?.dispose()
+      fx = undefined
+    }
+  })
 
   it("uses the bot port to stop a bot's work", async () => {
     const { text, host } = await world({ threads: 'all', port: false })

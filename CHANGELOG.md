@@ -9,9 +9,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In Groups, a scheduled question that is due just as Mousse starts now waits until your bot is listening, so it is no longer left without an answer.
 - Ask your bot to set up a whole Group: its channels, your bots in them, and check-ins. You see everything on one card, and nothing is made until you allow it there.
 - In a Group, you can choose which of your tools a bot may use when another of your bots asks it, in the bot's Agent settings under Tools.
+- Ask a bot how its work is going and it now knows whether each thread it started is working, waiting its turn, paused and until when, waiting for you, or on a computer it can't reach. Before, all of these could be called working.
 - A bot running on Codex no longer follows the rules you keep in AGENTS.md for your own coding threads, such as how to end a reply.
 - Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
 - You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
+- Ask a bot for work in one of your projects and it can start there by the project's name, without going through your project list first. It never picks a project with a similar name.
 - A bot also hears when helpers still work on another of your computers, and what comes after they finish. Both computers need this version.
 - A bot now hears when work it started on another of your computers ends, with what was replied there.
 - You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.

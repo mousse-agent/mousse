@@ -9,7 +9,7 @@ import {
   BOT_RUN_PACK_REPORTS,
   estimateTokens
 } from '../../../shared/bots/personal/memory'
-import type { BotChatWork, BotContextProvider, BotJournal, BotWorkChat } from '../seams'
+import type { BotChatWork, BotContextProvider, BotJournal, BotWorkChat, BotWorkList } from '../seams'
 import { saveMissedWishes, WISH_OVER_CAP_KEY } from './standingWish'
 import { BotJournalError, type BotJournalRow, type BotMemoryStore } from './BotMemoryStore'
 import { guardPackText } from './guard'
@@ -30,7 +30,7 @@ import {
 import { BOT_CHANGELOG, BOT_CHANGELOG_PACK_ENTRIES, changelogBlock, type BotChangelogEntry } from '../changelog'
 import { createHash } from 'node:crypto'
 import { BOT_CHAT_FOLD_TAIL_TOKENS, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from './contextBudget'
-import { BOT_PACK_JOB_CHANGES, BOT_PACK_JOBS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, capReport, jobStateWords, ledgerLine, type BotJob } from '../../../shared/bots/personal/jobs'
+import { BOT_PACK_JOB_CHANGES, BOT_PACK_JOBS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, BOT_JOB_ENDED, capReport, jobStateWords, ledgerLine, standingWords, type BotJob, type WorkStanding } from '../../../shared/bots/personal/jobs'
 import { BOT_ITEMS_PACK_TOKENS, ITEMS_CHANGES_HEADING, itemLine, itemThreads, itemsBlock, itemsCountLine, openItems, shortItemLine, type BotItem } from '../../../shared/bots/personal/items'
 import { addUntrackedAsks, botItems, botItemsRev, discardPromiseChecks, linkHandoffs, promiseChecks, trackReplyPromises } from './items'
 import { OWNER_NAME_QUESTION_MARKER } from '../../../shared/ownerAddress'
@@ -62,12 +62,13 @@ const WORK_VIEW_LEAST_TOKENS = 80
 /** Most characters of one earlier message in the recent chat work is given. */
 const WORK_CHAT_ROW_CHARS = 2_000
 
-/** One piece of work or one job in the view: what it is found by, and its line in full and in short. */
+/** One piece of work or one job in the view: what it is found by, and its line in full and in short. `lost`: nothing can be said of it now. */
 interface WorkViewEntry {
   id: string
   words: string
   at: string
   waits: boolean
+  lost: boolean
   full: string
   short: string
 }
@@ -112,7 +113,7 @@ export interface BotSituation {
   /** The bot's schedules, by label. */
   schedules?: Array<{ label: string; nextAt?: string }>
   /** Work running or waiting (docs/plans/bot-always-free.md): its title, since when, and what it is doing. */
-  work?: Array<{ workId: string; title: string; status: string; startedAt: string; doing?: string; waitsFor?: 'answer' }>
+  work?: Array<Pick<BotWorkList['now'][number], 'workId' | 'title' | 'standing' | 'startedAt' | 'doing'>>
   /** One-off reminders still to come. */
   reminders?: Array<{ dueAt: string; text: string }>
   /** Work rows whose model can't run (#673), each as one line: work for them is not started. */
@@ -249,6 +250,8 @@ export interface BotContextPackOptions {
   jobs?: (botId: string, limit: number, since?: string) => BotJob[]
   /** The newest job the bot handed `threadId`: an open item that links the thread shows how that job stands. */
   jobOn?: (botId: string, threadId: string) => BotJob | undefined
+  /** How a job that goes on stands now (`BotEngine.jobStanding`). Absent: as its ledger row says. */
+  jobStanding?: (job: BotJob) => WorkStanding | undefined
   /**
    * Whether a chat row is another chat turn's to answer (`chatRowAnsweredElsewhere`), as chat turn `readerId` reads its
    * pack. A chat turn's pack leaves such rows out (`IN_FLIGHT_ROWS_LINE`) until that turn is done with them, so the
@@ -445,6 +448,17 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     return `${prefix} ${botMessageHistory(row, text) ?? `${speaker(row)}: ${text}`}`
   }
 
+  const workWords = (standing: WorkStanding): string => {
+    const tz = zone()
+    return standingWords(standing, { time: (iso) => timeLabel(iso, tz), day: (iso) => dayLabel(iso, tz) })
+  }
+  /** How a job stands in every list of the pack: now for one that goes on, as its ledger row keeps it for one that ended. */
+  const jobStanding = (job: BotJob): WorkStanding | undefined => BOT_JOB_ENDED.has(job.state) ? undefined : options.jobStanding?.(job)
+  const stands = (job: BotJob): string => {
+    const now = jobStanding(job)
+    return now ? workWords(now) : jobStateWords(job.state)
+  }
+
   /**
    * The ledger block: the bot's newest jobs (`since`: only those changed after it), one line each, and when the newest
    * listed changed (`through`), so the next update lists only later changes. `shown`: the jobs the turn's work view names.
@@ -453,7 +467,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const jobs = options.jobs?.(botId, since ? BOT_PACK_JOB_CHANGES : BOT_PACK_JOBS, since) ?? []
     if (!jobs.length) return { text: '', jobs }
     const tz = zone()
-    const lines = jobs.filter((job) => !shown?.has(job.id)).map((job) => ledgerLine(job, (iso) => timeLabel(iso, tz)))
+    const lines = jobs.filter((job) => !shown?.has(job.id)).map((job) => ledgerLine(job, (iso) => timeLabel(iso, tz), stands(job)))
     return { text: lines.length ? `${since ? LEDGER_CHANGES_HEADING : LEDGER_HEADING}\n${lines.join('\n')}` : '', through: jobs.reduce((newest, job) => (job.updatedAt > newest ? job.updatedAt : newest), jobs[0]!.updatedAt), jobs }
   }
 
@@ -461,7 +475,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   const itemLines = (botId: string) => {
     const tz = zone()
-    return { day: (iso: string) => dayLabel(iso, tz), jobOn: (threadId: string) => options.jobOn?.(botId, threadId) }
+    return { day: (iso: string) => dayLabel(iso, tz), jobOn: (threadId: string) => {
+      const job = options.jobOn?.(botId, threadId)
+      return job && { stands: stands(job), ...(job.line ? { line: job.line } : {}) }
+    } }
   }
 
   /** The open list as a chat pack's base carries it: every open item, and the ones closed lately. */
@@ -537,22 +554,31 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   /**
    * One line on the work that goes on, the bot's own and its jobs on threads, each with its title as data, how it stands
-   * and the id or link that targets it, within `budget`: in short when they don't all fit in full, then how many more
-   * there are and where they are listed. `shown`: the jobs it names.
+   * now and the id or link that targets it, within `budget`. When they don't all fit in full, the first keeps its detail
+   * (the owner's message is most likely about it), the next ones have theirs while there is room, and those with no room
+   * in short either are counted, with where they are listed. Jobs nothing can be said of come last, in short, in the room
+   * the others leave. `shown`: the jobs it names with their links.
    */
   const workView = (own: NonNullable<BotSituation['work']>, work: BotChatWork | undefined, budget: number, since: (at: string) => string): { text: string; shown: Set<string> } => {
-    const entry = (id: string, title: string, target: string, state: string, rest: Pick<WorkViewEntry, 'at' | 'waits'> & { also?: string; doing?: string }): WorkViewEntry => ({
-      id, at: rest.at, waits: rest.waits, words: `${title} ${rest.also ?? ''}`,
-      full: `"${excerpt(title, 60)}" (${target}, ${state}${rest.doing ? `, ${excerpt(rest.doing)}` : ''})`,
-      short: `"${excerpt(title, 40)}" (${target}, ${state})`
-    })
+    const entry = (id: string, title: string, target: string, standing: WorkStanding, rest: { at: string; also?: string; details?: readonly (string | undefined)[] }): WorkViewEntry => {
+      const state = workWords(standing)
+      const short = `"${excerpt(title, 40)}" (${target}, ${state})`
+      return {
+        id, at: rest.at, words: `${title} ${rest.also ?? ''}`, lost: standing.is === 'unknown',
+        waits: standing.is === 'waits' || (standing.is === 'paused' && standing.byItself === false),
+        full: `"${excerpt(title, 60)}" (${[target, state, ...(rest.details ?? []).filter(Boolean)].join(', ')})`,
+        // No link: nothing can be done there now.
+        short: standing.is === 'unknown' ? `"${excerpt(title, 40)}" (${state})` : short
+      }
+    }
     const jobs = work?.jobs ?? []
     const entries = workViewOrder([
-      ...own.map((w) => entry(w.workId, w.title, w.workId,
-        w.status === 'queued' ? 'waiting its turn' : w.status === 'running' ? `started ${since(w.startedAt)}` : w.waitsFor === 'answer' ? "waiting for the owner's answer" : w.status.replaceAll('_', ' '),
-        { at: work?.touched[w.workId] ?? w.startedAt, waits: w.waitsFor === 'answer', ...(w.doing ? { doing: w.doing } : {}) })),
-      ...jobs.map((job) => entry(job.id, job.title, `${threadLink(job.threadId)}${job.ownerAsk ? `, ask ${job.ownerAsk}` : ''}`, jobStateWords(job.state),
-        { at: job.updatedAt, waits: job.state === 'needs_input', also: job.request }))
+      ...own.map((w) => entry(w.workId, w.title, w.workId, w.standing, {
+        at: work?.touched[w.workId] ?? w.startedAt,
+        details: [w.standing.is === 'working' ? `started ${since(w.startedAt)}` : undefined, w.doing && excerpt(w.doing)]
+      })),
+      ...jobs.map((job) => entry(job.id, job.title, `${threadLink(job.threadId)}${job.ownerAsk ? `, ask ${job.ownerAsk}` : ''}`,
+        jobStanding(job) ?? { is: job.state === 'needs_input' ? 'waits' : 'working' }, { at: job.updatedAt, also: job.request }))
     ], work)
     // Only unused space goes to previous work. Never shorten a live entry to make a worker fit.
     const withWorkers = (text: string): string => {
@@ -565,16 +591,31 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       return choices ? text + choices + '.' : text
     }
     if (!entries.length) return { text: withWorkers('Your work now: nothing running.'), shown: new Set() }
-    const list = (lines: readonly string[], more = ''): string => `Your work now: ${lines.join('; ')}${more}.`
-    const every = list(entries.map((one) => one.full))
-    if (estimateTokens(every) <= budget) return { text: withWorkers(every), shown: new Set(jobs.map((job) => job.id)) }
-    const where = [...(own.length ? ['thread_list with scope "bot_work"'] : []), ...(jobs.length ? ['thread_list'] : [])].join(' and ')
-    let count = entries.length
-    const text = () => list(entries.slice(0, count).map((one) => one.short), count < entries.length ? `; and ${entries.length - count} more (${where})` : '')
-    // One at least: the first is what the owner's message is most likely about.
-    while (count > 1 && estimateTokens(text()) > budget) count--
-    const named = new Set(entries.slice(0, count).map((one) => one.id))
-    return { text: text(), shown: new Set(jobs.filter((job) => named.has(job.id)).map((job) => job.id)) }
+    const live = entries.filter((one) => !one.lost)
+    const lost = entries.filter((one) => one.lost)
+    const where = [...(own.length ? ['thread_list with scope "bot_work"'] : []), ...(live.length > own.length ? ['thread_list'] : [])].join(' and ')
+    // One live entry at least, and the first keeps its detail while it fits at all.
+    const lines = live.map((one, at) => (at ? one.short : one.full))
+    let named = 0
+    const text = (): string => `Your work now: ${[
+      ...lines, ...lost.slice(0, named).map((one) => one.short),
+      ...(lines.length < live.length ? [`and ${live.length - lines.length} more (${where})`] : []),
+      ...(named < lost.length ? [`and ${lost.length - named} more can't be checked`] : [])
+    ].join('; ')}.`
+    const fits = (): boolean => estimateTokens(text()) <= budget
+    while (lines.length > 1 && !fits()) lines.pop()
+    if (lines.length && !fits()) lines[0] = live[0]!.short
+    for (let at = 1; at < lines.length; at++) {
+      lines[at] = live[at]!.full
+      if (!fits()) { lines[at] = live[at]!.short; break }
+    }
+    while (named < lost.length) {
+      named++
+      if (!fits()) { named--; break }
+    }
+    const whole = named === lost.length && lines.length === live.length && lines.every((line, at) => line === live[at]!.full)
+    const shown = new Set(live.slice(0, lines.length).map((one) => one.id))
+    return { text: whole ? withWorkers(text()) : text(), shown: new Set(jobs.filter((job) => shown.has(job.id)).map((job) => job.id)) }
   }
 
   /**

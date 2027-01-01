@@ -10,7 +10,7 @@ import type { BotModelRows, BotPickMiss } from '../../shared/bots/personal/model
 import type { BotQuestionAsk, BotQuestionStatus } from '../../shared/bots/personal/questions'
 import type { BotCard } from '../../shared/bots/personal/cards'
 import type { BotWakeEvent } from '../../shared/bots/personal/wakes'
-import type { BotJob, BotJobStopCause } from '../../shared/bots/personal/jobs'
+import type { BotJob, BotJobStopCause, WorkStanding } from '../../shared/bots/personal/jobs'
 import type { JobSetupFailure } from '../../shared/bots/personal/jobs'
 import type { BotSandboxPolicy } from '../../shared/bots/personal/sandbox'
 import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../shared/bots/personal/memory'
@@ -409,9 +409,9 @@ export interface BotWorkStarted {
 export interface BotWorkList {
   /**
    * `waitsFor: 'answer'`: held while it waits for the owner's answer to `question` (`question_answer` passes on an answer
-   * they gave in the chat).
+   * they gave in the chat). `standing`: how it stands in the words its bot reads (`standingWords`).
    */
-  now: Array<{ workId: string; title: string; status: 'running' | 'queued' | 'waiting_for_internet' | 'paused'; startedAt: string; doing?: string; kind: 'work' | 'schedule'; wait?: { dueAt: string; event: BotWakeEvent | null }; waitsFor?: 'answer'; question?: { questionId: string; question: string } }>
+  now: Array<{ workId: string; title: string; standing: WorkStanding; status: 'running' | 'queued' | 'waiting_for_internet' | 'paused'; startedAt: string; doing?: string; kind: 'work' | 'schedule'; wait?: { dueAt: string; event: BotWakeEvent | null }; waitsFor?: 'answer'; question?: { questionId: string; question: string } }>
   recent: Array<{ workId: string; title: string; status: 'done' | 'failed' | 'stopped'; endedAt: string; report?: string }>
 }
 

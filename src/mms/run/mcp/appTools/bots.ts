@@ -24,6 +24,7 @@ import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } fr
 import type { BotActivityContext, BotActivitySink, BotToolHost, BotWorkModel, BotWorkNoteOutcome } from '../../../bots/seams'
 import type { BotImageMaker } from '../../../bots/images/BotImageMaker'
 import { botProfileText } from '../../../bots/profile'
+import { standingWords } from '../../../../shared/bots/personal/jobs'
 import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, type BotLook } from '../../../../shared/bots/personal/look'
 import { json, plainSchema, truncateForModel, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
@@ -1133,7 +1134,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
         const list = call.deps.host.work.list(call.botId)
-        return json({ now: list.now.map(withRunId), recent: list.recent.map(withRunId) })
+        // Its standing in the words the chat's own list uses; a time in them is written in the owner's zone with the rest.
+        const as = { time: (iso: string) => iso, day: (iso: string) => iso }
+        return json({ now: list.now.map(({ standing, ...work }) => withRunId({ ...work, status: standingWords(standing, as) })), recent: list.recent.map(withRunId) })
       }
     }),
     ownTool(byName.get('work_stop')!, deps, {

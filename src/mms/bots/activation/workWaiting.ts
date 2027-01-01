@@ -1,6 +1,7 @@
 import type { BotActivationRow, BotStore, BotReminderRow } from '../store/BotStore'
 import { wakeInput } from '../../../shared/bots/personal/wakes'
 import type { BotWorkItem } from '../../../shared/bots/personal/chat'
+import type { WorkStanding } from '../../../shared/bots/personal/jobs'
 import { questionGoneText, QUESTION_WORK_WAITING_TEXT } from '../../../shared/bots/personal/questions'
 import { runProvenance, turnRights } from './turnKinds'
 
@@ -39,6 +40,8 @@ interface WaitRule {
   noteRefusal: 'question' | 'held' | 'approval' | 'waiting'
   checkBeforeResume: boolean
   line(row: BotActivationRow, facts: WorkWaitLookups): WorkWaitLine
+  /** While its line says paused and not for the owner's answer: why, and whether it goes on by itself (`ownWorkStanding`). */
+  paused?: Pick<WorkStanding, 'why' | 'byItself'>
   clearLiveChip: boolean
   republishQuestion: boolean
 }
@@ -87,6 +90,7 @@ export const WORK_WAIT_RULES = {
       const wait = facts.store().workWait(row.id)
       return row.endReason === 'wait_ready' ? { status: 'queued' } : { status: 'paused', ...(wait ? { wait: { dueAt: wait.dueAt, event: wait.event } } : {}) }
     },
+    paused: { why: 'for what it waits on', byItself: true },
     clearLiveChip: true, republishQuestion: false
   },
   question: {
@@ -117,6 +121,7 @@ export const WORK_WAIT_RULES = {
     needsOwner: (row, facts) => facts.store().openAsks(row.botId).some((ask) => ask.activationId === row.id && ask.messageId !== null),
     takesNotes: (_row) => true, noteRefusal: 'held',
     line: (row, _facts) => ({ status: row.endReason === 'room_allowed' ? 'queued' : 'paused' }),
+    paused: { why: 'as it ran out of room', byItself: false },
     clearLiveChip: false, republishQuestion: false
   },
   // Its commands met a command sandbox that can't start here (docs/plans/bot-sandbox-setting.md): it waits for the
@@ -133,6 +138,7 @@ export const WORK_WAIT_RULES = {
     needsOwner: (row, _facts) => row.endReason === 'sandbox',
     takesNotes: (_row) => true, noteRefusal: 'held',
     line: (row, _facts) => ({ status: row.endReason === 'sandbox_ready' ? 'queued' : 'paused' }),
+    paused: { why: "as its command sandbox can't start", byItself: false },
     clearLiveChip: true, republishQuestion: false
   },
   browser_human: {
@@ -163,6 +169,7 @@ export const WORK_WAIT_RULES = {
     needsOwner: (_row, _facts) => false,
     takesNotes: (_row) => true, noteRefusal: 'held',
     line: (_row, _facts) => ({ status: 'paused' }),
+    paused: { why: 'by a usage limit', byItself: true },
     clearLiveChip: true, republishQuestion: false
   }
 } satisfies Record<string, WaitRule>
@@ -193,6 +200,19 @@ export function workWaitLine(row: BotActivationRow, facts: WorkWaitLookups): Wor
   if (row.status === 'queued' || line?.status === 'queued') return { status: 'queued' }
   if (row.status === 'paused' || row.status === 'blocked') return line ?? { status: 'paused' }
   return { status: row.offline ? 'waiting_for_internet' : 'running' }
+}
+
+/** How a piece of the bot's own work stands, for the lists the bot reads: what its line says (`workWaitLine`), and why it is held. */
+export function ownWorkStanding(row: BotActivationRow, facts: WorkWaitLookups): WorkStanding {
+  const line = workWaitLine(row, facts)
+  const rule = workWaitRule(row)
+  if (line.waitsFor) return { is: 'waits', forOwner: true }
+  switch (line.status) {
+    case 'running': return { is: 'working' }
+    case 'queued': return { is: 'queued', ...(rule ? { carriesOn: true as const } : {}) }
+    case 'waiting_for_internet': return { is: 'paused', why: 'as the internet is gone', byItself: true }
+    default: return { is: 'paused', byItself: false, ...rule?.paused, ...(line.wait && !line.wait.event ? { at: line.wait.dueAt } : {}) }
+  }
 }
 
 /** Keep shown asks/chat questions as independent sources; parked reasons add their own shown owner attention. */
