@@ -42,6 +42,7 @@ import Search02Icon from '@hugeicons/core-free-icons/Search02Icon'
 import ToolsIcon from '@hugeicons/core-free-icons/ToolsIcon'
 import BrowserIcon from '@hugeicons/core-free-icons/BrowserIcon'
 import BubbleChatAddIcon from '@hugeicons/core-free-icons/BubbleChatAddIcon'
+import BubbleChatTemporaryIcon from '@hugeicons/core-free-icons/BubbleChatTemporaryIcon'
 import BubbleChatIcon from '@hugeicons/core-free-icons/BubbleChatIcon'
 import BubbleChatQuestionIcon from '@hugeicons/core-free-icons/BubbleChatQuestionIcon'
 import Cancel01Icon from '@hugeicons/core-free-icons/Cancel01Icon'
@@ -360,6 +361,8 @@ export const MessageLock = /* @__PURE__ */ createIcon('MessageLock', MessageLock
 export const KeyRound = /* @__PURE__ */ createIcon('KeyRound', Key01Icon)
 export const MessageSquare = /* @__PURE__ */ createIcon('MessageSquare', BubbleChatIcon)
 export const MessageSquarePlus = /* @__PURE__ */ createIcon('MessageSquarePlus', BubbleChatAddIcon)
+/** A chat bubble drawn in dots: a place with no threads yet. */
+export const MessageSquareDashed = /* @__PURE__ */ createIcon('MessageSquareDashed', BubbleChatTemporaryIcon)
 export const MessagesSquare = /* @__PURE__ */ createIcon('MessagesSquare', MessageMultiple01Icon)
 export const Mic = /* @__PURE__ */ createIcon('Mic', Mic01Icon)
 export const MicOff = /* @__PURE__ */ createIcon('MicOff', MicOff01Icon)

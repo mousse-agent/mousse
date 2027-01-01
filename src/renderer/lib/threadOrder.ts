@@ -3,20 +3,23 @@ import { visibleThreads } from '../../shared/threadLineage'
 import { sortSidebarThreads, sortThreadFeed } from '../../shared/threadSidebarSort'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { groupProjects } from './projectGroups'
+import { placeProjects } from './projectPlaces'
 
 /**
  * The ids of the threads in the order the sidebar lists them, ignoring which projects are collapsed.
- * Projects view: each project group in its list order with its threads, then the threads without a project.
+ * Projects view: each project group in its place with its threads, then the threads without a project.
  * A group holds the threads of a project and of the other computers' projects for the same repository, in
  * one sidebar order. Threads view: one list, in the order its rows were dragged into, threads started since
  * on top. Archived threads, empty drafts and subagent threads are not listed.
  */
 export function orderedThreadIds(input: {
-  projects: readonly Pick<Project, 'id' | 'node' | 'sameAs'>[]
+  projects: readonly Pick<Project, 'id' | 'node' | 'sameAs' | 'pinnedAt'>[]
   threads: readonly Thread[]
   view: 'projects' | 'threads' | 'chats'
   /** The Threads tab's dragged order (see `sortThreadFeed`). */
   arranged?: readonly string[]
+  /** The Projects tab's places (see `placeProjects`). */
+  projectOrder?: readonly string[]
 }): string[] {
   const started = visibleThreads(input.threads).filter(
     (thread) => !thread.archivedAt && isThreadStarted(thread)
@@ -25,7 +28,7 @@ export function orderedThreadIds(input: {
   const listed = sortSidebarThreads(started)
   const { groups, groupOf } = groupProjects(input.projects)
   return [
-    ...groups.flatMap((group) => listed.filter((thread) => thread.projectId && groupOf.get(thread.projectId) === group.id)),
+    ...placeProjects(groups, input.projectOrder ?? []).flatMap((group) => listed.filter((thread) => thread.projectId && groupOf.get(thread.projectId) === group.id)),
     ...listed.filter((thread) => !thread.projectId)
   ].map((thread) => thread.id)
 }
