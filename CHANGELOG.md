@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot running on Codex no longer follows the rules you keep in AGENTS.md for your own coding threads, such as how to end a reply.
 - Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
 - You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
 - A bot also hears when helpers still work on another of your computers, and what comes after they finish. Both computers need this version.
