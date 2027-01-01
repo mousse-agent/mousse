@@ -53,6 +53,20 @@
       ],
       "claimedAt": "2027-01-01T11:58:22.792Z",
       "expiresAt": "2027-01-01T13:58:22.792Z"
+    },
+    {
+      "task": "mousse/hide-chevron-when-no-threads",
+      "session": "pc-0db3bc-80d546",
+      "machine": "pc-0db3bc",
+      "branch": "mousse/hide-chevron-when-no-threads",
+      "paths": [
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/renderer/styles/threads-sidebar.css",
+        "src/renderer/stores/appStore.ts",
+        "src/renderer/lib/threadOrder.ts"
+      ],
+      "claimedAt": "2027-01-01T12:11:19.425Z",
+      "expiresAt": "2027-01-01T14:11:19.425Z"
     }
   ]
 }
