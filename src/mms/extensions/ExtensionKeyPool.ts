@@ -6,7 +6,7 @@
  * `mousse/search/v1` attempt and bumps `revision` on every key replacement so a late failure from a replaced key
  * cannot disable its replacement (Rule 3).
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { extensionSecretName } from '../../shared/extensions/manifest'
 import type { ExtensionKeyPoolEntryView, InstalledExtensionRecord } from '../../shared/extensions/types'
 import type { ExtensionSecrets } from './extensionSecrets'
@@ -332,5 +332,29 @@ export class ExtensionKeyPool {
       return undefined
     }
     return pool.keys.find((item) => item.id === keyId)?.revision
+  }
+
+  /** Finds an existing key whose secret matches `secretSha256` (used for idempotent migration without exposing secrets). */
+  findKeyBySecretHash(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    slot: string,
+    secretSha256: string
+  ): ExtensionKeyPoolEntryView | undefined {
+    const pool = this.readPool(record, slot)
+    const match = pool.keys.find((item) => createHash('sha256').update(item.secret).digest('hex') === secretSha256)
+    return match ? toView(match) : undefined
+  }
+
+  /** Verifies that `keyId` exists in the pool and its stored secret matches `secretSha256`. */
+  verifyKeySecretHash(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    slot: string,
+    keyId: string,
+    secretSha256: string
+  ): boolean {
+    const pool = this.readPool(record, slot)
+    const entry = pool.keys.find((item) => item.id === keyId)
+    if (!entry) return false
+    return createHash('sha256').update(entry.secret).digest('hex') === secretSha256
   }
 }

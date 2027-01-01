@@ -5,22 +5,18 @@ import type { AgentTypeId, MousseSettings, MousseSettingsUpdate, SettingsOptions
 import { confirmNavigation } from '../../services/navigationGuards'
 import { IntegrationsWorkspace, type IntegrationPolicy } from '../integrations/IntegrationsWorkspace'
 import type { SkillModelBinding } from '../integrations/SkillModelPicker'
-import { ChevronRight, CircleCheck, Globe } from '../../lib/icons'
+import { ChevronRight, Globe } from '../../lib/icons'
+import { openRailPage } from '../../lib/railPages'
+import { useExtensionsStore } from '../../stores/extensionsStore'
 import { COLLAPSE_DETAILS_CLASS } from '../ui/Collapse'
 import { ConfirmRemoveButton } from './IconButtons'
-import { SecretRow } from './SecretRow'
 import { MoreDetails, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { Select } from '../ui/Select'
 import { errorText } from '../../lib/errorText'
 
 type WebService = 'exa' | 'parallel'
-/** `anchor`: where a settings search result lands (lib/settingsSearch.ts), here and in the tables below. */
-const WEB_SERVICES: Array<{ id: WebService; label: string; anchor: string }> = [
-  { id: 'exa', label: 'Exa', anchor: 'integrations-web-exa' },
-  { id: 'parallel', label: 'Parallel', anchor: 'integrations-web-parallel' }
-]
 
-/** The web tools sit with their keys under Web search; Built-in tools lists the other groups. */
+/** The web tools sit under Web search; Built-in tools lists the other groups. */
 const WEB_TOOLS: Array<{ id: string; anchor: string }> = [
   { id: 'web_search', anchor: 'integrations-tool-web-search' },
   { id: 'web_fetch', anchor: 'integrations-tool-web-fetch' }
@@ -117,7 +113,7 @@ export function SkillsMcpSettings({
         />
       } />
       <IntegrationsWorkspace client={client} profileId={profileId} projectId={projectId} policy={policy} skillModel={skillModel} />
-      <WebSearchKeys settings={live} onUpdate={onUpdate} />
+      <WebSearchSettings settings={live} onUpdate={onUpdate} />
       <SettingsFold anchor="integrations-access" title="Who can use them">
         <AgentAvailability settings={live} options={options} onUpdate={onUpdate} />
       </SettingsFold>
@@ -181,51 +177,254 @@ function ToolRow({ tool, anchor, isOn, toggle }: { tool: MousseBuiltInToolInfo; 
   )
 }
 
-function WebSearchKeys(props: SettingsProps) {
-  const tools = useBuiltInTools(props)
-  const [configured, setConfigured] = useState<Record<WebService, boolean>>({ exa: false, parallel: false })
-  const [removing, setRemoving] = useState<WebService | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let current = true
-    void window.mousse.webTools.getCredentialStatus().then((status) => { if (current) setConfigured(status) }).catch(() => {})
-    return () => { current = false }
-  }, [])
+function formatDestinations(destinations: readonly string[]): string {
+  return destinations.map((origin) => origin.replace(/^https?:\/\//, '')).join(', ')
+}
 
-  const remove = async (service: WebService) => {
-    setRemoving(service); setError(null)
+function WebSearchSettings(props: SettingsProps) {
+  const tools = useBuiltInTools(props)
+  const searchSettings = useExtensionsStore((s) => s.searchSettings)
+  const loadSearchSettings = useExtensionsStore((s) => s.loadSearchSettings)
+  const selectSearchProvider = useExtensionsStore((s) => s.selectSearchProvider)
+  const migrateLegacySearchKey = useExtensionsStore((s) => s.migrateLegacySearchKey)
+  const openMarketplace = useExtensionsStore((s) => s.openMarketplace)
+  const openExtensionSettings = useExtensionsStore((s) => s.openExtensionSettings)
+
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    void loadSearchSettings().catch(() => undefined)
+  }, [loadSearchSettings])
+
+  const selection = searchSettings?.selection ?? { mode: 'legacy' as const }
+  const providers = searchSettings?.providers ?? []
+  const legacyKeys = searchSettings?.legacyKeys ?? []
+  const migrationOffers = searchSettings?.migrationOffers ?? []
+  const freeDestinations = searchSettings?.freeDestinations ?? ['mcp.exa.ai', 'search.parallel.ai']
+  const routeStatus = searchSettings?.routeStatus
+
+  const selectedExtensionProvider =
+    selection.mode === 'extension'
+      ? providers.find((item) => item.extensionId === selection.extensionId && item.providerId === selection.providerId)
+      : undefined
+
+  const currentSelectValue =
+    selection.mode === 'extension' && selection.extensionId && selection.providerId
+      ? `ext:${selection.extensionId}:${selection.providerId}`
+      : selection.mode === 'legacy' && legacyKeys.length > 0
+        ? 'legacy'
+        : 'free'
+
+  const providerOptions = [
+    ...(selection.mode === 'legacy' && legacyKeys.length > 0
+      ? [{ value: 'legacy', label: `Saved key (${legacyKeys.map((s) => (s === 'exa' ? 'Exa' : 'Parallel')).join(', ')})` }]
+      : []),
+    { value: 'free', label: 'Default (free)' },
+    ...providers.map((item) => ({
+      value: `ext:${item.extensionId}:${item.providerId}`,
+      label: item.available ? item.name : `${item.name} (off)`
+    }))
+  ]
+
+  const onProviderChange = async (value: string) => {
+    setBusy(true)
+    setError(null)
     try {
-      await window.mousse.webTools.clearApiKey(service)
-      setConfigured((value) => ({ ...value, [service]: false }))
+      if (value === 'free') {
+        await selectSearchProvider({ mode: 'free' })
+      } else if (value === 'legacy') {
+        await selectSearchProvider({ mode: 'legacy' })
+      } else if (value.startsWith('ext:')) {
+        const [, extensionId, providerId] = value.split(':')
+        if (extensionId && providerId) {
+          const picked = providers.find((item) => item.extensionId === extensionId && item.providerId === providerId)
+          await selectSearchProvider({
+            mode: 'extension',
+            extensionId,
+            providerId,
+            fallbackToFree: picked ? !picked.local : true
+          })
+        }
+      }
     } catch (cause) {
       setError(errorText(cause))
-    } finally { setRemoving(null) }
+    } finally {
+      setBusy(false)
+    }
   }
 
+  const onFallbackToggle = async (next: boolean) => {
+    if (selection.mode !== 'extension' || !selection.extensionId || !selection.providerId) return
+    setBusy(true)
+    setError(null)
+    try {
+      await selectSearchProvider({
+        mode: 'extension',
+        extensionId: selection.extensionId,
+        providerId: selection.providerId,
+        fallbackToFree: next
+      })
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onMigrate = async (service: WebService, extensionId: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await migrateLegacySearchKey({ service, extensionId })
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onRemoveLegacyKey = async (service: WebService) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await window.mousse.webTools.clearApiKey(service)
+      await loadSearchSettings()
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const browseSearchExtensions = () => {
+    openMarketplace('Search')
+    void openRailPage('extensions')
+  }
+
+  const openSelectedKeys = () => {
+    if (!selection.extensionId) return
+    openExtensionSettings(selection.extensionId)
+    void openRailPage('extensions')
+  }
+
+  const providerDescription = (() => {
+    if (selection.mode === 'extension') {
+      if (routeStatus?.usingFreeFallback) {
+        return (
+          <span className="settings-status-warn">
+            Using free search{routeStatus.lastEngine ? ` (${routeStatus.lastEngine.replace(/^free:/, '')})` : ''}
+            {routeStatus.reason ? ` · ${routeStatus.reason}` : ''}
+          </span>
+        )
+      }
+      if (selectedExtensionProvider) {
+        const dests = selectedExtensionProvider.destinations.length > 0
+          ? `Sends queries to ${formatDestinations(selectedExtensionProvider.destinations)}.`
+          : undefined
+        return dests ?? 'Managed by this extension.'
+      }
+      return 'Selected search extension is currently unavailable.'
+    }
+    return `Uses built-in keyless search (${freeDestinations.join(', ')}).`
+  })()
+
+  const fallbackChecked =
+    selection.mode === 'extension'
+      ? selection.fallbackToFree ?? !(selectedExtensionProvider?.local === true)
+      : true
+
+  // Legacy keys without a verified installed extension offer still get a quiet remove control so users are never stuck.
+  const unmatchedLegacyKeys = legacyKeys.filter(
+    (service) => !migrationOffers.some((offer) => offer.service === service)
+  )
+
   return (
-    <SettingsGroup anchor="integrations-web-search" title="Web search" icon={Globe} description="Optional API keys that let agents search the web, kept in the secure credential store.">
-      {WEB_SERVICES.map(({ id, label, anchor }) => (
-        <SecretRow
-          key={id}
-          anchor={anchor}
-          title={label}
-          inputId={`web-search-key-${id}`}
-          fieldLabel={`${label} API key`}
-          placeholder={configured[id] ? 'New API key' : 'API key'}
-          configured={configured[id]}
-          description={configured[id] ? <span className="settings-status-ok"><CircleCheck size={14} className="settings-status-glyph" />Connected</span> : 'Not connected'}
-          onSave={async (key) => {
-            await window.mousse.webTools.setApiKey(id, key)
-            setConfigured((value) => ({ ...value, [id]: true }))
-          }}
-          busy={removing !== null}
-          actions={<ConfirmRemoveButton label="Remove key" disabled={removing !== null} onRemove={() => void remove(id)} />}
-        />
-      ))}
+    <SettingsGroup anchor="integrations-web-search" title="Web search" icon={Globe}>
       {WEB_TOOLS.map(({ id, anchor }) => {
         const tool = MOUSSE_BUILTIN_TOOLS.find((item) => item.id === id)
         return tool ? <ToolRow key={id} tool={tool} anchor={anchor} {...tools} /> : null
       })}
+      <SettingsRow
+        anchor="integrations-web-provider"
+        title="Search provider"
+        description={providerDescription}
+        control={
+          <span className="skills-mcp-search-controls">
+            {selection.mode === 'extension' && selection.extensionId && (
+              <button type="button" className="settings-btn" data-action="manage-search-keys" onClick={openSelectedKeys}>
+                Manage keys
+              </button>
+            )}
+            <Select
+              ariaLabel="Search provider"
+              value={currentSelectValue}
+              disabled={busy}
+              options={providerOptions}
+              onChange={(next) => void onProviderChange(next)}
+            />
+          </span>
+        }
+      />
+      {selection.mode === 'extension' && (
+        <SettingsRow
+          anchor="integrations-web-fallback"
+          title="Fallback to free search"
+          htmlFor="web-search-fallback-free"
+          description={`Uses built-in keyless search (${freeDestinations.join(', ')}) when configured keys run out or fail.`}
+          control={
+            <Switch
+              id="web-search-fallback-free"
+              label="Fallback to free search"
+              disabled={busy}
+              checked={fallbackChecked}
+              onChange={(next) => void onFallbackToggle(next)}
+            />
+          }
+        />
+      )}
+      {migrationOffers.map((offer) => {
+        const serviceLabel = offer.service === 'exa' ? 'Exa' : 'Parallel'
+        return (
+          <SettingsRow
+            key={`${offer.service}:${offer.extensionId}`}
+            title={`Move saved ${serviceLabel} key to ${offer.extensionName}`}
+            description="Copies your existing key into the extension, selects it, and removes the old copy."
+            control={
+              <button
+                type="button"
+                className="settings-btn"
+                data-action="migrate-legacy-key"
+                disabled={busy}
+                onClick={() => void onMigrate(offer.service, offer.extensionId)}
+              >
+                Move key
+              </button>
+            }
+          />
+        )
+      })}
+      {unmatchedLegacyKeys.map((service) => {
+        const label = service === 'exa' ? 'Exa' : 'Parallel'
+        return (
+          <SettingsRow
+            key={`legacy-${service}`}
+            title={`Saved ${label} key`}
+            description={`Used until you install the ${label} search extension or switch to Default (free).`}
+            control={<ConfirmRemoveButton label={`Remove saved ${label} key`} disabled={busy} onRemove={() => void onRemoveLegacyKey(service)} />}
+          />
+        )
+      })}
+      <SettingsRow
+        anchor="integrations-web-browse"
+        title="More search providers"
+        description="Browse search extensions with multiple API keys or custom backends."
+        control={
+          <button type="button" className="settings-btn" data-action="browse-search-extensions" onClick={browseSearchExtensions}>
+            Browse search extensions
+          </button>
+        }
+      />
       {error ? <p className="skills-mcp-error" role="alert">{error}</p> : null}
     </SettingsGroup>
   )

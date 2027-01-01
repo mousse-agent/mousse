@@ -8,6 +8,7 @@ import type {
   ExtensionConnectionsView,
   ExtensionGoogleSignInStartRequest,
   ExtensionInstallRequest,
+  ExtensionKeyPoolView,
   ExtensionManifest,
   ExtensionMediaRequest,
   ExtensionMediaResponse,
@@ -28,7 +29,9 @@ import type {
   ExtensionsChangedEventData,
   ExtensionSummary,
   ExtensionUninstallRequest,
-  ExtensionUpdateRequest
+  ExtensionUpdateRequest,
+  SearchProviderSelection,
+  SearchSettingsView
 } from '../../shared/extensions/types'
 import { ipcErrorLine } from '../lib/errorText'
 
@@ -81,8 +84,9 @@ export function catalogSyncFailures(result: unknown): ExtensionCatalogSyncError[
       : [])
 }
 
-/** The key of one `accounts` setting in `ExtensionsState.accounts`. */
+/** The key of one `accounts` or `secretPool` setting in `ExtensionsState`. */
 export const accountsKey = (extensionId: string, key: string): string => `${extensionId}:${key}`
+export const keyPoolKey = (extensionId: string, key: string): string => `${extensionId}:${key}`
 
 /** The key of one panel owner in `activePanelSessionByOwner`: `thread:<id>` or `bot:<id>`. */
 export const panelOwnerKey = (kind: ExtensionPanelOwnerKind, id: string): string => `${kind}:${id}`
@@ -113,6 +117,10 @@ export interface ExtensionsManagement {
   settings: Record<string, ExtensionSettingsView>
   /** `accounts` settings by `accountsKey(extensionId, key)`: emails and status, never a token. */
   accounts: Record<string, ExtensionAccountsView>
+  /** `secretPool` settings by `keyPoolKey(extensionId, key)`: metadata and health only, never raw secrets. */
+  keyPools: Record<string, ExtensionKeyPoolView>
+  /** Search provider selection, route status, and consented legacy key migration offers. */
+  searchSettings: SearchSettingsView | null
   media: Record<string, ExtensionMediaResponse>
 
   refresh: () => Promise<void>
@@ -148,6 +156,16 @@ export interface ExtensionsManagement {
   cancelConnect: (extensionId: string, attemptId: string) => Promise<void>
   setDefaultAccount: (extensionId: string, key: string, email: string) => Promise<void>
   removeAccount: (extensionId: string, key: string, email: string) => Promise<void>
+  loadKeyPool: (extensionId: string, key: string) => Promise<ExtensionKeyPoolView>
+  addPoolKey: (extensionId: string, key: string, input: { label: string; secret: string }) => Promise<ExtensionKeyPoolView>
+  replacePoolKey: (extensionId: string, key: string, keyId: string, input: { secret: string; label?: string }) => Promise<ExtensionKeyPoolView>
+  updatePoolKey: (extensionId: string, key: string, keyId: string, patch: { label?: string; disabled?: boolean }) => Promise<ExtensionKeyPoolView>
+  reorderPoolKeys: (extensionId: string, key: string, orderedIds: string[]) => Promise<ExtensionKeyPoolView>
+  removePoolKey: (extensionId: string, key: string, keyId: string) => Promise<ExtensionKeyPoolView>
+  checkPoolKeyAgain: (extensionId: string, key: string, keyId: string) => Promise<ExtensionKeyPoolView>
+  loadSearchSettings: () => Promise<SearchSettingsView>
+  selectSearchProvider: (selection: SearchProviderSelection) => Promise<SearchSettingsView>
+  migrateLegacySearchKey: (request: { service: 'exa' | 'parallel'; extensionId: string; label?: string }) => Promise<SearchSettingsView>
 }
 
 /** This computer's extensions, the one the page has open, and the side panels of this window. */
@@ -159,9 +177,14 @@ export interface ExtensionsState extends ExtensionsManagement {
   connectionEpoch: number
   /** The extension the page shows, on whichever computer it is looked at. */
   selectedExtensionId: string | null
+  /** One-shot request from Settings (e.g. Browse search extensions) to open Marketplace on a category or an extension's Settings tab. */
+  pendingPlace: { tab?: 'installed' | 'marketplace'; category?: string | null; extensionId?: string | null; pageTab?: 'overview' | 'settings' } | null
   openSessions: ExtensionPanelSessionSnapshot[]
   activePanelSessionByOwner: Record<string, string>
   selectExtension: (extensionId: string | null) => void
+  openMarketplace: (category?: string | null) => void
+  openExtensionSettings: (extensionId: string) => void
+  consumePendingPlace: () => void
   refreshPanelSessions: () => Promise<void>
   openPanel: (request: ExtensionPanelOpenRequest) => Promise<void>
   closePanel: (sessionKey: string) => Promise<void>
@@ -176,7 +199,7 @@ const api = () => window.mousse.extensions
 type ExtensionsApi = Window['mousse']['extensions']
 /** The calls of the page, for this computer or another one. */
 type ManagementApi = Pick<ExtensionsApi, 'list' | 'catalog' | 'media' | 'syncCatalog' | 'inspectLocal' | 'install' | 'update' | 'setEnabled' | 'rollback' | 'uninstall'
-  | 'addRegistry' | 'removeRegistry' | 'connections' | 'setConnection' | 'settings' | 'updateSettings' | 'setSecret' | 'deleteSecret' | 'accounts'>
+  | 'addRegistry' | 'removeRegistry' | 'connections' | 'setConnection' | 'settings' | 'updateSettings' | 'setSecret' | 'deleteSecret' | 'accounts' | 'keyPool' | 'search'>
 
 /** The same calls, sent to `node`. A key goes there in its call and is kept nowhere here. */
 function remoteApi(node: string): ManagementApi & { changes(): Promise<ExtensionRevisions> } {
@@ -215,6 +238,20 @@ function remoteApi(node: string): ManagementApi & { changes(): Promise<Extension
       cancelConnect: call('accounts.cancelConnect'),
       setDefault: call('accounts.setDefault'),
       remove: call('accounts.remove')
+    },
+    keyPool: {
+      list: call('keyPool.list'),
+      add: call('keyPool.add'),
+      replace: call('keyPool.replace'),
+      update: call('keyPool.update'),
+      reorder: call('keyPool.reorder'),
+      remove: call('keyPool.remove'),
+      checkAgain: call('keyPool.checkAgain')
+    },
+    search: {
+      status: call('search.status'),
+      select: call('search.select'),
+      migrateLegacyKey: call('search.migrateLegacyKey')
     }
   }
 }
@@ -241,7 +278,7 @@ function withoutOwnersOf(active: Record<string, string>, sessionKeys: ReadonlySe
 
 const NOTHING_READ = {
   installed: [], registries: [], catalogListings: [], staleRegistryIds: [], loaded: false, readError: null, loading: false, catalogLoading: false, catalogLoaded: false,
-  catalogError: null, syncing: false, syncErrors: [], error: null, connections: {}, settings: {}, accounts: {}, media: {}
+  catalogError: null, syncing: false, syncErrors: [], error: null, connections: {}, settings: {}, accounts: {}, keyPools: {}, searchSettings: null, media: {}
 }
 
 type SetManagement = (next: Partial<ExtensionsManagement> | ((state: ExtensionsManagement) => Partial<ExtensionsManagement>)) => void
@@ -433,7 +470,61 @@ function manage(api: () => ManagementApi) {
       connectAppPassword: async (request) => { await showAccounts(api().accounts.connectAppPassword(request)) },
       cancelConnect: async (extensionId, attemptId) => { await api().accounts.cancelConnect({ extensionId, attemptId }) },
       setDefaultAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.setDefault({ extensionId, key, email })) },
-      removeAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.remove({ extensionId, key, email })) }
+      removeAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.remove({ extensionId, key, email })) },
+      loadKeyPool: async (extensionId, key) => {
+        const view = await api().keyPool.list({ extensionId, key })
+        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
+        return view
+      },
+      addPoolKey: async (extensionId, key, input) => {
+        const view = await api().keyPool.add({ extensionId, key, ...input })
+        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
+        await get().refresh()
+        return view
+      },
+      replacePoolKey: async (extensionId, key, keyId, input) => {
+        const view = await api().keyPool.replace({ extensionId, key, keyId, ...input })
+        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
+        await get().refresh()
+        return view
+      },
+      updatePoolKey: async (extensionId, key, keyId, patch) => {
+        const view = await api().keyPool.update({ extensionId, key, keyId, ...patch })
+        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
+        return view
+      },
+      reorderPoolKeys: async (extensionId, key, orderedIds) => {
+        const view = await api().keyPool.reorder({ extensionId, key, orderedIds })
+        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
+        return view
+      },
+      removePoolKey: async (extensionId, key, keyId) => {
+        const view = await api().keyPool.remove({ extensionId, key, keyId })
+        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
+        await get().refresh()
+        return view
+      },
+      checkPoolKeyAgain: async (extensionId, key, keyId) => {
+        const view = await api().keyPool.checkAgain({ extensionId, key, keyId })
+        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
+        return view
+      },
+      loadSearchSettings: async () => {
+        const view = await api().search.status()
+        set({ searchSettings: view })
+        return view
+      },
+      selectSearchProvider: async (selection) => {
+        const view = await api().search.select(selection)
+        set({ searchSettings: view })
+        return view
+      },
+      migrateLegacySearchKey: async (request) => {
+        const view = await api().search.migrateLegacyKey(request)
+        set({ searchSettings: view })
+        await get().refresh()
+        return view
+      }
     }
   }
 
@@ -456,6 +547,12 @@ function manage(api: () => ManagementApi) {
       for (const view of Object.values(state.accounts)) {
         if (event.extensionIds.includes(view.extensionId)) void state.loadAccounts(view.extensionId, view.key).catch(() => undefined)
       }
+      for (const view of Object.values(state.keyPools)) {
+        if (event.extensionIds.includes(view.extensionId)) void state.loadKeyPool(view.extensionId, view.key).catch(() => undefined)
+      }
+    }
+    if (state.searchSettings !== null) {
+      void state.loadSearchSettings().catch(() => undefined)
     }
   }
 
@@ -479,6 +576,7 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
     ...management,
     connectionEpoch: 0,
     selectedExtensionId: null,
+    pendingPlace: null,
     openSessions: [],
     activePanelSessionByOwner: {},
 
@@ -488,6 +586,9 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       return result
     },
     selectExtension: (selectedExtensionId) => set({ selectedExtensionId }),
+    openMarketplace: (category = null) => set({ selectedExtensionId: null, pendingPlace: { tab: 'marketplace', category } }),
+    openExtensionSettings: (extensionId) => set({ selectedExtensionId: extensionId, pendingPlace: { extensionId, pageTab: 'settings' } }),
+    consumePendingPlace: () => set({ pendingPlace: null }),
 
     refreshPanelSessions: async () => {
       const seq = ++sessionsSeq

@@ -11,6 +11,7 @@ import type {
   EffectiveAuthority,
   ExtensionConnectionsView,
   ExtensionInstallRequest,
+  ExtensionKeyPoolView,
   ExtensionListResponse,
   ExtensionMediaResponse,
   ExtensionPreviewScreenshot,
@@ -20,15 +21,22 @@ import type {
   ExtensionsChangedEventData,
   ExtensionSummary,
   ExtensionThreadPolicy,
-  InstalledExtensionRecord
+  InstalledExtensionRecord,
+  SearchProviderOptionView,
+  SearchProviderSelection,
+  SearchSettingsView
 } from '../../shared/extensions/types'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
 import { ExtensionAccountError, type ExtensionAccounts, type GoogleSignInCallback } from './extensionAccounts'
 import { ExtensionCatalogError, readPackageImageDataUrl, type ExtensionCatalogService } from './ExtensionCatalogService'
-import { ExtensionInstallError, type ExtensionInstallerService } from './ExtensionInstallerService'
+import { ExtensionInstallError, isRecordRunning, type ExtensionInstallerService } from './ExtensionInstallerService'
+import { ExtensionKeyPoolError, type ExtensionKeyPool } from './ExtensionKeyPool'
 import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
 import { allowedAccounts, ExtensionStoreError, withAccountChoice, type ExtensionStateStore } from './ExtensionStateStore'
+import { searchProviderKey, type SearchAvailabilityStore } from './SearchAvailabilityStore'
+import type { SearchFailoverRouter } from './SearchFailoverRouter'
+import { SearchMigrationError, type SearchKeyMigration } from './SearchKeyMigration'
 import { ExtensionTrustError, OFFICIAL_REGISTRY_ID } from './trust'
 import { isBotId } from '../../shared/bots/personal/remoteFiles'
 import { KEYS, type MethodRefs } from '../../shared/bridge/refDeclarations'
@@ -46,6 +54,14 @@ export interface ExtensionDomainServices {
   revisions(): ExtensionRevisions
   /** `accounts` settings: Sign in with Google, app passwords, the default account. */
   accounts?: ExtensionAccounts
+  /** `secretPool` settings: ordered named API keys. */
+  keyPool?: ExtensionKeyPool
+  /** Persistent per-profile key availability and search route status. */
+  searchAvailability?: SearchAvailabilityStore
+  /** Search provider selection and ordered failover router. */
+  searchFailover?: SearchFailoverRouter
+  /** Locked legacy `web-tool:*` key migration into verified search extensions. */
+  searchMigration?: SearchKeyMigration
   /** Refreshes integrations for these extensions and emits `extensions.changed`. */
   changed(reason: ExtensionsChangedEventData['reason'], extensionIds: string[]): Promise<void>
   /** A bot, or without one every thread, may use other accounts now: what was kept from the earlier ones ends. */
@@ -77,7 +93,9 @@ function refusal(error: unknown): never {
     error instanceof ExtensionTrustError ||
     error instanceof ExtensionStoreError ||
     error instanceof ExtensionSecretError ||
-    error instanceof ExtensionAccountError
+    error instanceof ExtensionAccountError ||
+    error instanceof ExtensionKeyPoolError ||
+    error instanceof SearchMigrationError
   ) {
     throw new DomainRpcError(error.code, error.message)
   }
@@ -172,6 +190,70 @@ function signInCallback(value: unknown): GoogleSignInCallback {
 function accountsOf(services: ExtensionDomainServices): ExtensionAccounts {
   if (!services.accounts) throw new DomainRpcError('not_supported', 'Accounts can\'t be changed here.')
   return services.accounts
+}
+
+function keyPoolOf(services: ExtensionDomainServices): ExtensionKeyPool {
+  if (!services.keyPool) throw new DomainRpcError('not_supported', 'Key pools can\'t be changed here.')
+  return services.keyPool
+}
+
+function searchProviderKeysForSlot(record: InstalledExtensionRecord, slot: string): string[] {
+  return (record.manifest.contributes?.searchProviders ?? [])
+    .filter((provider) => provider.keyPool === slot)
+    .map((provider) => searchProviderKey(record.extensionId, provider.id))
+}
+
+function keyPoolView(services: ExtensionDomainServices, record: InstalledExtensionRecord, slot: string): ExtensionKeyPoolView {
+  const pool = keyPoolOf(services)
+  const providerKey = searchProviderKeysForSlot(record, slot)[0]
+  const keys = pool.list(record, slot).map((entry) => ({
+    ...entry,
+    availability:
+      providerKey && services.searchAvailability
+        ? services.searchAvailability.getKeyView(providerKey, entry.id, entry.revision)
+        : { keyId: entry.id, revision: entry.revision, state: 'available' as const, updatedAt: entry.updatedAt }
+  }))
+  return { extensionId: record.extensionId, key: slot, keys }
+}
+
+function searchStatusView(services: ExtensionDomainServices): SearchSettingsView {
+  const selection: SearchProviderSelection = services.searchFailover?.getSelection() ?? { mode: 'legacy' }
+  const providers: SearchProviderOptionView[] = []
+  for (const record of services.store.listInstalled()) {
+    const available = isRecordRunning(record) && services.installer.isGenerationActive(record.extensionId, record.generation)
+    for (const provider of record.manifest.contributes?.searchProviders ?? []) {
+      const enabledKeyCount =
+        provider.keyPool && services.keyPool
+          ? services.keyPool.snapshotEligibleKeys(record, provider.keyPool).length
+          : 0
+      providers.push({
+        extensionId: record.extensionId,
+        extensionName: record.manifest.name,
+        providerId: provider.id,
+        name: provider.name ?? record.manifest.name,
+        local: provider.local === true,
+        destinations: [...(provider.destinations ?? [])],
+        ...(provider.keyPool ? { keyPool: provider.keyPool } : {}),
+        enabledKeyCount,
+        available
+      })
+    }
+  }
+  const routeKey =
+    selection.mode === 'extension' && selection.extensionId && selection.providerId
+      ? searchProviderKey(selection.extensionId, selection.providerId)
+      : selection.mode === 'free'
+        ? 'free'
+        : undefined
+  const routeStatus = routeKey ? services.searchAvailability?.getRouteStatus(routeKey) : undefined
+  return {
+    selection,
+    providers,
+    ...(routeStatus ? { routeStatus } : {}),
+    legacyKeys: services.searchMigration?.listLegacyKeys() ?? [],
+    migrationOffers: services.searchMigration?.listOffers() ?? [],
+    freeDestinations: ['mcp.exa.ai', 'search.parallel.ai']
+  }
 }
 
 /** Checks one non-secret value against its declared kind. */
@@ -755,5 +837,204 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
       return { extensionId: id, key, email: text(p.email, 'email', { max: 320 })! }
     },
     handle: (services, params) => accountsOf(services).remove(requireRecord(services, params.extensionId), params.key, params.email)
+  })
+  // ---- `secretPool` settings (named ordered API keys) ----------------------------------------------------------------
+  const keyPoolTarget = (params: unknown, extra: string[] = []) => {
+    const p = domainObject(params, ['profileId', 'extensionId', 'key', ...extra])
+    return { p, extensionId: extensionId(p.extensionId), key: settingKey(p.key) }
+  }
+  register({
+    method: 'extensions.keyPool.list',
+    refs: ROUTED_METHODS['extensions.keyPool.list'].refs,
+    validate: (params) => keyPoolTarget(params),
+    handle: async (services, params) => keyPoolView(services, requireRecord(services, params.extensionId), params.key)
+  })
+  register({
+    method: 'extensions.keyPool.add',
+    refs: ROUTED_METHODS['extensions.keyPool.add'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = keyPoolTarget(params, ['label', 'secret'])
+      return { extensionId: id, key, label: text(p.label, 'label', { max: 80 })!, secret: text(p.secret, 'secret', { max: MAX_SECRET })! }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      keyPoolOf(services).addKey(record, params.key, { label: params.label, secret: params.secret })
+      if (record.status === 'failed') {
+        await services.installer.setEnabled({ extensionId: record.extensionId, expectedGeneration: record.generation, enabled: true })
+      } else {
+        await services.changed('settings', [record.extensionId])
+      }
+      return keyPoolView(services, services.store.getInstalled(record.extensionId) ?? record, params.key)
+    }
+  })
+  register({
+    method: 'extensions.keyPool.replace',
+    refs: ROUTED_METHODS['extensions.keyPool.replace'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = keyPoolTarget(params, ['keyId', 'secret', 'label'])
+      return {
+        extensionId: id,
+        key,
+        keyId: text(p.keyId, 'keyId', { max: 128 })!,
+        secret: text(p.secret, 'secret', { max: MAX_SECRET })!,
+        label: text(p.label, 'label', { optional: true, max: 80 })
+      }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      keyPoolOf(services).replaceKey(record, params.key, params.keyId, {
+        secret: params.secret,
+        ...(params.label !== undefined ? { label: params.label } : {})
+      })
+      if (record.status === 'failed') {
+        await services.installer.setEnabled({ extensionId: record.extensionId, expectedGeneration: record.generation, enabled: true })
+      } else {
+        await services.changed('settings', [record.extensionId])
+      }
+      return keyPoolView(services, services.store.getInstalled(record.extensionId) ?? record, params.key)
+    }
+  })
+  register({
+    method: 'extensions.keyPool.update',
+    refs: ROUTED_METHODS['extensions.keyPool.update'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = keyPoolTarget(params, ['keyId', 'label', 'disabled'])
+      return {
+        extensionId: id,
+        key,
+        keyId: text(p.keyId, 'keyId', { max: 128 })!,
+        label: text(p.label, 'label', { optional: true, max: 80 }),
+        disabled: p.disabled === undefined ? undefined : bool(p.disabled, 'disabled')
+      }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      keyPoolOf(services).updateKey(record, params.key, params.keyId, {
+        ...(params.label !== undefined ? { label: params.label } : {}),
+        ...(params.disabled !== undefined ? { disabled: params.disabled } : {})
+      })
+      await services.changed('settings', [record.extensionId])
+      return keyPoolView(services, record, params.key)
+    }
+  })
+  register({
+    method: 'extensions.keyPool.reorder',
+    refs: ROUTED_METHODS['extensions.keyPool.reorder'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = keyPoolTarget(params, ['orderedIds'])
+      if (!Array.isArray(p.orderedIds) || p.orderedIds.length > 64) {
+        throw new DomainRpcError('invalid_params', 'orderedIds must be a list of key ids')
+      }
+      const orderedIds = p.orderedIds.map((item) => text(item, 'orderedIds', { max: 128 })!)
+      return { extensionId: id, key, orderedIds }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      keyPoolOf(services).reorderKeys(record, params.key, params.orderedIds)
+      await services.changed('settings', [record.extensionId])
+      return keyPoolView(services, record, params.key)
+    }
+  })
+  register({
+    method: 'extensions.keyPool.remove',
+    refs: ROUTED_METHODS['extensions.keyPool.remove'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = keyPoolTarget(params, ['keyId'])
+      return { extensionId: id, key, keyId: text(p.keyId, 'keyId', { max: 128 })! }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      keyPoolOf(services).removeKey(record, params.key, params.keyId)
+      for (const providerKey of searchProviderKeysForSlot(record, params.key)) {
+        await services.searchAvailability?.removeKey(providerKey, params.keyId)
+      }
+      await services.changed('settings', [record.extensionId])
+      return keyPoolView(services, record, params.key)
+    }
+  })
+  register({
+    method: 'extensions.keyPool.checkAgain',
+    refs: ROUTED_METHODS['extensions.keyPool.checkAgain'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = keyPoolTarget(params, ['keyId'])
+      return { extensionId: id, key, keyId: text(p.keyId, 'keyId', { max: 128 })! }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      const revision = keyPoolOf(services).getKeyRevision(record, params.key, params.keyId)
+      if (revision === undefined) throw new DomainRpcError('key_not_found', 'That key is no longer in the pool.')
+      for (const providerKey of searchProviderKeysForSlot(record, params.key)) {
+        await services.searchAvailability?.requestProbe(providerKey, params.keyId, revision)
+      }
+      await services.changed('settings', [record.extensionId])
+      return keyPoolView(services, record, params.key)
+    }
+  })
+  // ---- Search provider selection & legacy key migration --------------------------------------------------------------
+  register({
+    method: 'extensions.search.status',
+    refs: ROUTED_METHODS['extensions.search.status'].refs,
+    validate: (params) => domainObject(params ?? {}, ['profileId']),
+    handle: async (services) => searchStatusView(services)
+  })
+  register({
+    method: 'extensions.search.select',
+    refs: ROUTED_METHODS['extensions.search.select'].refs,
+    write: true,
+    validate: (params): SearchProviderSelection => {
+      const p = domainObject(params, ['profileId', 'mode', 'extensionId', 'providerId', 'fallbackToFree'])
+      const mode = p.mode
+      if (mode !== 'legacy' && mode !== 'free' && mode !== 'extension') {
+        throw new DomainRpcError('invalid_params', 'mode must be legacy, free, or extension')
+      }
+      if (mode === 'extension') {
+        return {
+          mode,
+          extensionId: extensionId(p.extensionId),
+          providerId: text(p.providerId, 'providerId', { max: 64 })!,
+          ...(p.fallbackToFree !== undefined ? { fallbackToFree: bool(p.fallbackToFree, 'fallbackToFree') } : {})
+        }
+      }
+      return { mode }
+    },
+    handle: async (services, params) => {
+      if (!services.searchFailover) throw new DomainRpcError('not_supported', 'Search routing is not available here.')
+      if (params.mode === 'extension') {
+        const record = requireRecord(services, params.extensionId!)
+        const declared = (record.manifest.contributes?.searchProviders ?? []).some((item) => item.id === params.providerId)
+        if (!declared) throw new DomainRpcError('invalid_params', `${params.extensionId} does not provide search provider '${params.providerId}'.`)
+      }
+      await services.searchFailover.setSelection(params)
+      await services.changed('settings', params.extensionId ? [params.extensionId] : [])
+      return searchStatusView(services)
+    }
+  })
+  register({
+    method: 'extensions.search.migrateLegacyKey',
+    refs: ROUTED_METHODS['extensions.search.migrateLegacyKey'].refs,
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'service', 'extensionId', 'label'])
+      if (p.service !== 'exa' && p.service !== 'parallel') {
+        throw new DomainRpcError('invalid_params', 'service must be exa or parallel')
+      }
+      return {
+        service: p.service as 'exa' | 'parallel',
+        extensionId: extensionId(p.extensionId),
+        label: text(p.label, 'label', { optional: true, max: 80 })
+      }
+    },
+    handle: async (services, params) => {
+      if (!services.searchMigration) throw new DomainRpcError('not_supported', 'Search key migration is not available here.')
+      await services.searchMigration.migrate(params)
+      await services.changed('settings', [params.extensionId])
+      return searchStatusView(services)
+    }
   })
 }
