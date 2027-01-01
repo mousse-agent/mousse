@@ -131,8 +131,8 @@ if (toolsShown) {
   if (toolsShown === 'readers') sampleTools.state.readerIds = ['ana', 'sam']
   if (toolsShown === 'refused') sampleTools.state.confirms = false
 }
-// `reporting=…` or `creator=1` in settings: enough bots of this person for everyone's place.
-if (mode === 'settings' && (params.has('reporting') || params.has('creator')))
+// `creator=1` in settings: several bots of this person, one of which made the Group.
+if (mode === 'settings' && params.has('creator'))
   ['Atlas', 'Iris', 'Otto', 'Nova'].forEach((name, i) => api.group.bots.push({ botId: 'own-' + i, name, ownerMemberId: 'mina', online: true }))
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
@@ -187,7 +187,6 @@ Object.assign(window, {
         if (method === 'groups.handoffs.read') return { routes: [], requests: [] }
         if (method === 'groups.creator.read') return { account: 'sample', ...(params.has('creator') ? { creator: { botId: api.group.bots.find((bot) => bot.ownerMemberId === 'mina')?.botId, since: 0 } } : {}) }
         if (method === 'groups.setup.list') return { setups: mode === 'setup' ? [sampleSetup(params.get('state') === 'stopped' ? 'stopped' : 'ask')] : [] }
-        if (method === 'groups.reporting.read') return params.has('reporting') ? sampleReporting(params.get('reporting')) : {}
         if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
@@ -197,24 +196,6 @@ Object.assign(window, {
     }
   }
 })
-
-/** With `reporting=lines`, or `removed`: who reports to whom among the bots of `bots-group`. */
-function sampleReporting(which: string | null) {
-  const [a, b, c, d] = api.group.bots.filter((bot) => bot.ownerMemberId === 'mina').map(({ botId }) => botId)
-  if (which === 'removed') return { account: 'sample', held: [a, b, c, d] }
-  return {
-    account: 'sample',
-    lines: {
-      groupId: 'atlas', memberId: 'mina', version: 1,
-      seats: [
-        { botId: a, channelId: 'general', powers: ['delegate', 'schedule'] },
-        { botId: b, channelId: 'design', reportsTo: a, powers: 'inherit' },
-        { botId: c, channelId: 'general', reportsTo: b, powers: ['schedule'] },
-        { botId: d, channelId: 'general', reportsTo: a, powers: [] }
-      ]
-    }
-  }
-}
 
 const panels: Record<string, Panel> = {
   create: 'create',

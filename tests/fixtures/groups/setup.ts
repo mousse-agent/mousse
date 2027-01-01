@@ -15,10 +15,6 @@ export function sampleSetup(state: 'ask' | 'stopped'): GroupSetup {
         { text: 'What it is told it is for there: Keeps the launch on track.' },
         { text: 'Iris joins #design and answers there. Only you can ask it.', grants: true },
         { text: 'What it is told it is for there: Leads design.' }
-      ] },
-      { title: 'Who reports to whom', lines: [
-        { text: 'Atlas reports to you. Without asking you, it may give work to the bots that report to it.', grants: true },
-        { text: 'Iris reports to Atlas. It does nothing without asking.' }
       ] }
     ],
     steps: [
@@ -29,8 +25,7 @@ export function sampleSetup(state: 'ask' | 'stopped'): GroupSetup {
       stopped
         ? { id: 'bot:atlas', text: 'Add Atlas to #exec', state: 'refused', reason: 'bot_cannot_answer' }
         : step('bot:atlas', 'Add Atlas to #exec', false),
-      step('bot:iris', 'Add Iris to #design', false),
-      step('reporting:lines', 'Set who reports to whom', false)
+      step('bot:iris', 'Add Iris to #design', false)
     ]
   }
 }
