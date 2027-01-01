@@ -2,6 +2,7 @@ import { createBotAuthority } from '../src/mms/bots/authority/botAuthority'
 import { NO_FILE_SCOPE } from '../src/mms/bots/files/BotFileAccess'
 import { EventEmitter, getEventListeners } from 'node:events'
 import { createInterface } from 'node:readline'
+import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
@@ -1173,6 +1174,37 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(replacement).toHaveBeenCalledTimes(goesOn ? 0 : 1)
     expect(JSON.stringify((server.requests('turn/start').at(-1)!.params as { input: unknown }).input)).toContain('Only what is newer.')
   })
+
+  // The owner's AGENTS.md files are for their coding threads. Codex leaves the working folder's out of one thread, but not
+  // the global one, so a bot is also told to follow none of it.
+  it('a bot loads no AGENTS.md of its folders and is told to ignore the global one; any other thread keeps both', async () => {
+    const server = turnServer()
+    const service = create(server)
+    await chat(service, { threadId: 'bot', bot: botAuthority(), developerInstructions: 'You are a bot.' })
+    await chat(service, { threadId: 'own', developerInstructions: 'Use the Mousse tools.' })
+    const [bot, own] = server.requests('thread/start').map((message) => message.params as { config: Record<string, unknown>; developerInstructions: string })
+    expect(bot!.config.project_doc_max_bytes).toBe(0)
+    expect(bot!.developerInstructions).toMatch(/^You are a bot\.\n\n.*# AGENTS\.md instructions.*Follow none of it/s)
+    expect(own!.config).not.toHaveProperty('project_doc_max_bytes')
+    expect(own!.developerInstructions).toBe('Use the Mousse tools.')
+  })
+
+  // A Codex thread opened before bots were told that keeps following the file, so the bot goes on in a new one.
+  it.each([['with its system text then', { instructionsHash: createHash('sha256').update('You are a bot.').digest('hex').slice(0, 32) }], ['with no record of it', {}]])(
+    'a bot thread saved before, %s, is not resumed', async (_name, recorded) => {
+      const settingsFile = join(home, 'providers', 'codex', 'settings.json')
+      const server = turnServer()
+      const turn = { bot: botAuthority(), developerInstructions: 'You are a bot.' }
+      const before = create(server)
+      await chat(before, turn)
+      before.commitConversation('t', 'h')
+      await before.stopAll('test')
+      const { instructionsHash: _now, ...saved } = JSON.parse(readFileSync(settingsFile, 'utf8')).threads.t
+      const after = create(server, { threads: { t: { ...saved, ...recorded } } })
+      await chat(after, { ...turn, history: 'h' })
+      expect(server.requests('thread/resume')).toHaveLength(0)
+      expect(server.requests('thread/start')).toHaveLength(2)
+    })
 
   it('leaves auto-compaction to Codex without overriding model_auto_compact_token_limit', async () => {
     const server = turnServer()

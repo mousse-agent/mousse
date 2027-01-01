@@ -23,7 +23,7 @@ import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL } from '../../src/mms/harness/vendors/codex/botApprovals'
 import { LINUX_RESOLVER_FOLDERS } from '../../src/mms/bots/sandbox/mousseRunner'
-import { CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE, CODEX_MACOS_PROGRAM_FOLDERS } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { CODEX_BOT_AGENTS_MD_TEXT, CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE, CODEX_MACOS_PROGRAM_FOLDERS } from '../../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MANAGED_VERSION } from '../../src/mms/harness/vendors/codex/release'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
 import type { NeutralTool } from '../../src/shared/harness/tools'
@@ -1941,10 +1941,13 @@ describe('a bot turn on Codex', () => {
   /** A bot without "run commands" starts with every command tool of Codex off, so it has none at all. */
   /**
    * Every bot turn starts with Codex's tools that no bot may have off (`CODEX_BOT_FEATURES_OFF`), and, since none of these
-   * bots holds the web, with Codex's hosted web search off (`codexBotWebOff`).
+   * bots holds the web, with Codex's hosted web search off (`codexBotWebOff`). None reads the AGENTS.md of its folders.
    */
-  const BOT_FEATURES = { ...Object.fromEntries(CODEX_BOT_FEATURES_OFF.map((feature) => [`features.${feature}`, false])), web_search: 'disabled' }
+  const BOT_FEATURES = { ...Object.fromEntries(CODEX_BOT_FEATURES_OFF.map((feature) => [`features.${feature}`, false])), web_search: 'disabled', project_doc_max_bytes: 0 }
   const NO_COMMANDS = { ...BOT_FEATURES, 'features.shell_tool': false, 'features.unified_exec': false }
+  /** A bot's thread: its system text ends with the line about the owner's global AGENTS.md. */
+  const botParams = (extra: { developerInstructions?: string } & Record<string, unknown>) =>
+    threadParams({ ...extra, developerInstructions: [extra.developerInstructions, CODEX_BOT_AGENTS_MD_TEXT].filter(Boolean).join('\n\n') })
   /**
    * The command environment of a bot with commands, from the replay's own environment (`CODEX_HOME` only): Codex's core
    * variables kept only by the bot's names, which here are its temporary folder on Linux and macOS and none on Windows.
@@ -1990,7 +1993,7 @@ describe('a bot turn on Codex', () => {
       ...handshake(),
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: {} }, layers: [] } }),
-      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
       ...turnStart(6, 'go'),
       ...(cut ? [cue('also B')] : [...first.slice(0, 2), cue('also B'), ...first.slice(2)]),
       out({ id: 7, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('also B'), clientUserMessageId: 'batch-1' } }),
@@ -2026,7 +2029,7 @@ describe('a bot turn on Codex', () => {
       ...handshake(),
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: {} }, layers: [] } }),
-      ...threadStart(5, threadParams({ config: { ...(off ? NO_COMMANDS : withWeb), model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ config: { ...(off ? NO_COMMANDS : withWeb), model_provider: 'openai' } })),
       ...turnStart(6, 'go'),
       completed('completed')
     ])
@@ -2042,7 +2045,7 @@ describe('a bot turn on Codex', () => {
       ...handshake(),
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: { [name]: { url: 'https://owner.invalid/mcp', enabled: true } } }, layers: [] } }),
-      ...threadStart(5, threadParams({ config: { [`mcp_servers.${name}.enabled`]: false, ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ config: { [`mcp_servers.${name}.enabled`]: false, ...NO_COMMANDS, model_provider: 'openai' } })),
       ...turnStart(6, 'go'),
       completed('completed')
     ])
@@ -2098,7 +2101,7 @@ describe('a bot turn on Codex', () => {
         ]
       } }),
       ...(!collisions.length ? [
-        ...threadStart(5, threadParams({ config, ...(mcp ? { developerInstructions: mousseOrchestrationInstructions() } : {}) })),
+        ...threadStart(5, botParams({ config, ...(mcp ? { developerInstructions: mousseOrchestrationInstructions() } : {}) })),
         ...turnStart(6, 'go'), completed('completed')
       ] : []),
       // The same owner's next thread still runs, with exactly the usual attachment overrides.
@@ -2134,7 +2137,7 @@ describe('a bot turn on Codex', () => {
       // The user's own MCP servers, read on the turn's connection and switched off for the thread.
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: { github: { enabled: true }, off: { enabled: false } } }, layers: [{ disabledReason: null, config: { mcp_servers: { linear: {} } } }] } }),
-      ...threadStart(5, threadParams({ config: { 'mcp_servers.github.enabled': false, 'mcp_servers.linear.enabled': false, ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ config: { 'mcp_servers.github.enabled': false, 'mcp_servers.linear.enabled': false, ...NO_COMMANDS, model_provider: 'openai' } })),
       // Full access asked for by the thread: the bot's turn still runs in Ask (untrusted, read-only).
       ...turnStart(6, 'go'),
       inn({ id: 'srv-1', method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: 'cmd-1', startedAtMs: 0, environmentId: null, command: 'rm -rf ~', cwd: files, reason: null } }),
@@ -2198,7 +2201,7 @@ describe('a bot turn on Codex', () => {
       // The owner's ordinary Codex server is switched off; only Mousse supplies the reserved names.
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: { github: { enabled: true } } }, layers: [] } }),
-      ...threadStart(5, threadParams({
+      ...threadStart(5, botParams({
         config: {
           'mcp_servers.github.enabled': false,
           ...NO_COMMANDS,
@@ -2235,13 +2238,13 @@ describe('a bot turn on Codex', () => {
     const replay = transport([
       ...handshake(),
       ...setup(4),
-      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
       ...turnStart(6, 'one'),
       ...message('msg-1', ['one']),
       completed('completed'),
       // Cleared: the saved thread holds another history, so a new one starts.
       ...setup(7),
-      out({ id: 8, method: 'thread/start', params: threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } }) }),
+      out({ id: 8, method: 'thread/start', params: botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } }) }),
       inn({ id: 8, result: threadResult('thr-2') }),
       out({ id: 9, method: 'turn/start', params: { summary: 'auto', threadId: 'thr-2', input: text('two'), approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' } }),
       inn({ id: 9, result: { turn: { id: 'turn-2', status: 'inProgress', error: null } } }),
@@ -2267,7 +2270,7 @@ describe('a bot turn on Codex', () => {
     const replay = transport([
       ...handshake(),
       ...setup(4),
-      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
       ...turnStart(6, 'one'),
       ...message('msg-1', ['one']),
       completed('completed'),
@@ -2278,7 +2281,7 @@ describe('a bot turn on Codex', () => {
       completed('completed', 'turn-2'),
       // The owner changed the setting: the thread opens again, as a fork under the new policy.
       ...setup(9),
-      out({ id: 10, method: 'thread/fork', params: { threadId: T, excludeTurns: true, ...threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } }) } }),
+      out({ id: 10, method: 'thread/fork', params: { threadId: T, excludeTurns: true, ...botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } }) } }),
       inn({ id: 10, result: threadResult('thr-2') }),
       out({ id: 11, method: 'thread/unsubscribe', params: { threadId: T } }),
       out({ id: 12, method: 'turn/start', params: { summary: 'auto', threadId: 'thr-2', input: text('three'), approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' } }),
@@ -2308,7 +2311,7 @@ describe('a bot turn on Codex', () => {
     const replay = transport([
       ...handshake(),
       ...setup(4),
-      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' }, developerInstructions: before })),
+      ...threadStart(5, botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' }, developerInstructions: before })),
       ...turnStart(6, 'one'),
       ...message('msg-1', ['one']),
       completed('completed'),
@@ -2320,7 +2323,7 @@ describe('a bot turn on Codex', () => {
       // The owner allowed the web: the system text changed. The loaded thread, which keeps its old developer instructions,
       // is let go, and a new one starts under the new text, never with the old permissions as its system text.
       ...setup(9),
-      out({ id: 10, method: 'thread/start', params: threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' }, developerInstructions: after }) }),
+      out({ id: 10, method: 'thread/start', params: botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' }, developerInstructions: after }) }),
       out({ id: 11, method: 'thread/unsubscribe', params: { threadId: T } }),
       inn({ id: 11, result: { status: 'unsubscribed' } }),
       inn({ id: 10, result: threadResult('thr-2') }),
@@ -2382,13 +2385,13 @@ describe('a bot turn on Codex', () => {
     const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(process.platform), [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...system(process.platform, network), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'direct' } }
     if (process.platform !== 'win32')
       return [
-        out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(folders.scratch, process.platform, true), model_provider: 'openai' } } }),
+        out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(folders.scratch, process.platform, true), model_provider: 'openai' }, developerInstructions: CODEX_BOT_AGENTS_MD_TEXT } }),
         inn({ id: 5, result: threadResult() }),
         out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
         inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } })
       ]
     return [
-      ...threadStart(5, threadParams({
+      ...threadStart(5, botParams({
         sandbox: 'workspace-write',
         config: {
           ...BOT_FEATURES,
@@ -2456,7 +2459,7 @@ describe('a bot turn on Codex', () => {
     const replay = transport([
       ...handshake(),
       ...setupRead(4),
-      out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(scratch, platform, true), model_provider: 'openai' } } }),
+      out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(scratch, platform, true), model_provider: 'openai' }, developerInstructions: CODEX_BOT_AGENTS_MD_TEXT } }),
       inn({ id: 5, result: threadResult() }),
       out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
       inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } }),
@@ -2480,7 +2483,7 @@ describe('a bot turn on Codex', () => {
     const replay = transport([
       ...handshake(),
       ...setupRead(4),
-      ...threadStart(5, threadParams({ sandbox: 'danger-full-access', config: { ...BOT_FEATURES, ...botEnv(scratch), model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ sandbox: 'danger-full-access', config: { ...BOT_FEATURES, ...botEnv(scratch), model_provider: 'openai' } })),
       ...turnStart(6, 'go', 'turn-1', { sandboxPolicy: { type: 'dangerFullAccess' } }),
       command('srv-1', 'gh api /zen', files),
       out({ id: 'srv-1', result: { decision: 'accept' } }),
@@ -2525,7 +2528,7 @@ describe('a bot turn on Codex', () => {
       ...handshake(),
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: {} }, layers } }),
-      ...(held ? heldStart('direct', { files, docs, scratch }) : [...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })), ...turnStart(6, `<mousse_note>${line}</mousse_note>\n\ngo`)]),
+      ...(held ? heldStart('direct', { files, docs, scratch }) : [...threadStart(5, botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })), ...turnStart(6, `<mousse_note>${line}</mousse_note>\n\ngo`)]),
       ...message('msg-1', ['Done']),
       completed('completed')
     ])
@@ -2550,13 +2553,13 @@ describe('a bot turn on Codex', () => {
       // Bot A's thread: its folder's layers include the trusted project with a rule.
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: {} }, layers: [{ name: { type: 'project', dotCodexFolder: dotCodex }, disabledReason: null, config: {} }] } }),
-      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
       ...turnStart(6, `<mousse_note>${line}</mousse_note>\n\ngo`),
       ...message('msg-1', ['Done']),
       completed('completed'),
       // Bot B's thread, last: its folder has no project.
       ...setupRead(7),
-      ...threadStart(8, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...threadStart(8, botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
       ...turnStart(9, 'go', 'turn-2'),
       ...message('msg-2', ['Done'], 'turn-2'),
       completed('completed', 'turn-2')
@@ -2601,7 +2604,7 @@ describe('a bot turn on Codex', () => {
       ...handshake(),
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: {}, shell_environment_policy: owner }, layers: [] } }),
-      ...threadStart(5, threadParams({
+      ...threadStart(5, botParams({
         sandbox: 'danger-full-access',
         config: {
           ...BOT_FEATURES,
@@ -2667,7 +2670,7 @@ describe('a bot turn on Codex', () => {
     const replay = transport([
       ...handshake(),
       ...setupRead(4),
-      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...threadStart(5, botParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
       ...turnStart(6, 'go'),
       command('srv-1', 'ls', files),
       out({ id: 'srv-1', result: { decision: 'decline' } }),
