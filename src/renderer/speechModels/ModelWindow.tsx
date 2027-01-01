@@ -111,7 +111,7 @@ function Browse({ kind, computer, catalogue, read, at, leaving, onPick, onClose,
   const rows = shown.flatMap(({ sections }) => sections.flatMap((section) => section.rows))
   // One tab stop in the list: the row last focused, else the first.
   const stop = rows.some((row) => row.key === focusedKey) ? focusedKey : rows[0]?.key
-  const failed = (find ? places : [place]).flatMap((entry) => entry.rows).find((row) => row.state?.status === 'error')
+  const failed = rows.find((row) => row.state?.status === 'error')
   const online = [...places.filter((entry) => entry.kind === 'online'), ...(places.includes(place) ? [] : [place])]
   // What this computer asks another one for is its own choice; that computer goes on with the one it made itself.
   const note = place.note ?? (place.kind === 'computer' && !computer ? `${whatIsSent(kind)} is sent to ${place.name}. Its own choice stays as it is.` : undefined)

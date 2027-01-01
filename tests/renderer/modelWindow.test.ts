@@ -316,6 +316,8 @@ describe('Browse all models', () => {
     expect(names()).toEqual(['TinyASR Tamil'])
     await pickModel('TinyASR Tamil')
     expect(fakes.download.mock.calls).toEqual([['tinyasr-ta']])
+    await act(async () => fakes.status({ modelId: 'tinyasr-ta', state: { status: 'error', message: 'The disk is full.' } }))
+    expect(dialog()!.querySelector('[role=alert]')!.textContent).toBe('TinyASR Tamil: The disk is full.')
     await type(search(), 'tinyasr english')
     expect(cells(model('TinyASR English')!).at(-1)).toBe('In use')
   })

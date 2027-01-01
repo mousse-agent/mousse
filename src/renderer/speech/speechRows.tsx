@@ -2,6 +2,7 @@ import { useId, useState } from 'react'
 import { COHERE_LANGUAGES } from '../../shared/dictation'
 import { SettingsRow } from '../components/settings/SettingsRow'
 import { Select } from '../components/ui/Select'
+import { Download } from '../lib/icons'
 import { sizeText } from '../speechModels/modelColumns'
 import { FILTER_AFTER } from '../speechModels/ModelSelect'
 import type { LanguagePack } from '../speechModels/languagePacks'
@@ -35,6 +36,14 @@ export function LanguageRow({ language, disabled, onChange }: { language: string
   )
 }
 
+/** A language and, while it is not there, what downloading it takes. */
+const PackName = ({ pack: { language, state, bytes } }: { pack: LanguagePack }) => (
+  <span className="sp-pack">
+    <span>{language}</span>
+    {state.status !== 'downloaded' && bytes > 0 && <span className="sp-get"><Download size={12} aria-label="Download" />{sizeText(bytes)}</span>}
+  </span>
+)
+
 /** The language of a model that comes as a download per language; one that is not there yet is downloaded first. */
 export function PackLanguageRow({ current, anchor, disabled, onSwitch }: { current: CurrentModel | null; anchor: string; disabled?: boolean; onSwitch(row: ModelRow, pack: LanguagePack): void }) {
   const id = useId()
@@ -66,7 +75,8 @@ export function PackLanguageRow({ current, anchor, disabled, onSwitch }: { curre
           filterAfter={FILTER_AFTER}
           disabled={disabled}
           value={modelId}
-          options={[...packs].sort((a, b) => a.language.localeCompare(b.language)).map((pack) => ({ value: pack.id, label: pack.language, ...(pack.state.status === 'downloaded' || !pack.bytes ? {} : { description: `Downloads ${sizeText(pack.bytes)}` }) }))}
+          options={[...packs].sort((a, b) => a.language.localeCompare(b.language)).map((pack) => ({ value: pack.id, label: <PackName pack={pack} />, textValue: pack.language }))}
+          renderValue={() => packs.find((pack) => pack.id === modelId)?.language}
           onChange={(packId) => {
             const pack = packs.find((entry) => entry.id === packId)
             if (!pack) return
