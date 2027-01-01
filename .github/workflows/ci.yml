@@ -172,8 +172,10 @@ jobs:
           # As in the full suite below.
           RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
         run: |
+          # Named for most of what is in them; the rest evens out how long they take.
           checks=tests/netEngine/checks
           adding="$checks/sshAddApp.test.ts
+            $checks/waysOffJourneys.test.ts
             tests/netEngine/confirmedLink.test.ts
             tests/netEngine/deviceNames.test.ts
             tests/netEngine/deviceOffOn.test.ts
@@ -183,8 +185,7 @@ jobs:
             tests/netEngine/linkTries.test.ts
             tests/netEngine/startOverRoutes.test.ts
             tests/net/bridge/routed/connectWait.test.ts"
-          pairing="$(echo $checks/{linkApp,linkJourneys,pairBothWays,pairOffline,pathSwitch,sharedComputer,waysOffJourneys}.test.ts)"
-          # The last four are no bots: they even out the parts.
+          pairing="$(echo $checks/{linkApp,linkJourneys,pairBothWays,pairOffline,pathSwitch}.test.ts)"
           bots="$(echo $checks/{bot*,remoteBot*,onceOrUnknown,reconnect,removal,voiceTools}.test.ts)"
           # Every check that no other part names.
           using="$(ls $checks/*.test.ts | grep -vxFf <(printf '%s\n' $adding $pairing $bots))"
