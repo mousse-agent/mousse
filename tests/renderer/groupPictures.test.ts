@@ -41,10 +41,11 @@ const face = (place: Element | null | undefined) => {
   return avatar && (avatar.querySelector('img')?.getAttribute('src')?.replace(url(''), '') ?? words(avatar))
 }
 const faces = () => ['one', 'two', 'mine'].map((id) => face(row(id)))
-const card = () => document.querySelector<HTMLElement>('.group-card')
-const actions = () => [...card()!.querySelectorAll('button')].map(words)
-const openCard = async (id = 'mine') => {
-  if (card()) await key(card()!, 'Escape')
+/** The details of whoever was pressed. */
+const details = () => document.querySelector<HTMLElement>('.group-agent')
+const actions = () => [...details()!.querySelectorAll('.bot-about button')].map(words)
+const openDetails = async (id = 'mine') => {
+  if (details()) await key(details()!, 'Escape')
   await click(row(id).querySelector('.group-row-side button'))
   await settle()
 }
@@ -147,9 +148,9 @@ it('has them wherever a person has a face', async () => {
   // Named in a message, under a message with replies, and in the replies.
   expect(face(row('two').querySelector('.bot-tag'))).toBe(CAT)
   expect(face(host.querySelector('.group-replies-faces'))).toBe(CAT)
-  await openCard('one')
-  expect(face(card())).toBe(CAT)
-  await key(card()!, 'Escape')
+  await openDetails('one')
+  expect(face(details())).toBe(CAT)
+  await key(details()!, 'Escape')
   // Whom `@` offers, and the name picked there.
   await type(box(), '@Sa')
   await until(() => expect(face(document.querySelector('.composer-suggestion-row'))).toBe(CAT))
@@ -159,17 +160,17 @@ it('has them wherever a person has a face', async () => {
   await until(() => expect(face(row('under', host.querySelector('.group-replies-panel')))).toBe(CAT))
 })
 
-it('offers another picture on my own card alone, and the way back only from another one', async () => {
+it('offers another picture in my own details alone, and the way back only from another one', async () => {
   const main = { mark: 'mark', data: ME }
   await open({ messages: TALK, prepare: () => (sample.pictures.main = main) })
-  // Known before the card opens: nothing comes into it later.
+  // Known before the details open: nothing comes into it later.
   sample.pictures.main = new Promise(() => {}) as never
-  await openCard()
+  await openDetails()
   expect(actions()).toEqual(['Add a picture for this Group'])
   sample.pictures.main = main
-  await openCard('one')
+  await openDetails('one')
   expect(actions()).toEqual([])
-  await openCard()
+  await openDetails()
   expect(actions()).toEqual(['Add a picture for this Group'])
   give({ jo: ME }, 'mark')
   await reread()
@@ -179,16 +180,16 @@ it('offers another picture on my own card alone, and the way back only from anot
   expect(actions()).toEqual(['Another picture for this Group', 'Back to my main picture'])
   // Without a picture of a Mousse ID.
   sample.pictures.main = { mark: null }
-  await openCard()
+  await openDetails()
   expect(actions()).toEqual(['Another picture for this Group', 'Remove picture'])
 })
 
 it('offers nothing where the client or the server is from before pictures', async () => {
   await open({ messages: TALK })
-  await openCard()
+  await openDetails()
   expect(actions()).toEqual([])
   sample.pictures.main = { mark: null }
-  await openCard()
+  await openDetails()
   expect(actions()).toEqual(['Add a picture for this Group'])
   // The channel's messages can't be read from its server.
   await act(async () => useGroupsStore.getState().chat!.store.setState({ read: undefined }))
@@ -204,7 +205,7 @@ async function pick(width: number, height: number, data = CAT, why?: Error) {
   })
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: (_: unknown, ...at: number[]) => void drawn.push(at) } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => url(data))
-  const field = card()!.querySelector<HTMLInputElement>('input[type="file"]')!
+  const field = details()!.querySelector<HTMLInputElement>('input[type="file"]')!
   Object.defineProperty(field, 'files', { configurable: true, value: [new File(['x'], 'x.png', { type: 'image/png' })] })
   // The window takes no value for it but an empty one.
   Object.defineProperty(field, 'value', { configurable: true, writable: true, value: '' })
@@ -215,13 +216,13 @@ async function pick(width: number, height: number, data = CAT, why?: Error) {
 
 it('takes the middle square of a file, and shows it everywhere before the Group has it', async () => {
   await open({ messages: TALK, prepare: () => ((sample.pictures.main = { mark: 'mark', data: ME }), give({ jo: ME }, 'mark')) })
-  await openCard()
+  await openDetails()
   sample.pictures.choosing = 'waits'
   expect(await pick(1200, 800)).toEqual([200, 0, 800, 800, 0, 0, 256, 256])
-  expect([face(row('mine')), face(card())]).toEqual([CAT, CAT])
+  expect([face(row('mine')), face(details())]).toEqual([CAT, CAT])
   expect(actions()).toEqual(['Another picture for this Group', 'Back to my main picture'])
   // Back at once: the first is still on its way, and does not come out on top.
-  await click(control('Back to my main picture', card()))
+  await click(control('Back to my main picture', details()))
   expect(face(row('mine'))).toBe(ME)
   expect(actions()).toEqual(['Another picture for this Group'])
   expect(words(document.activeElement)).toBe('Another picture for this Group')
@@ -241,8 +242,8 @@ it('takes the middle square of a file, and shows it everywhere before the Group 
 it('has the picture from before again when it could not be changed, and says why where that was', async () => {
   await open({ messages: TALK, prepare: () => ((sample.pictures.main = { mark: null }), give({ jo: DOG })) })
   await until(() => expect(face(row('mine'))).toBe(DOG))
-  await openCard()
-  const problem = () => words(card()?.querySelector('[role="alert"]'))
+  await openDetails()
+  const problem = () => words(details()?.querySelector('[role="alert"]'))
   await pick(10, 10, CAT, new Error('no picture'))
   expect(problem()).toBe('That file can’t be read as a picture. Choose a PNG, JPEG or WebP.')
   for (const [code, words] of [['limit', 'too large'], ['unavailable', 'could not be changed']] as const) {
@@ -254,11 +255,11 @@ it('has the picture from before again when it could not be changed, and says why
   const { promise, reject } = Promise.withResolvers<never>()
   const request = sample.request
   sample.request = (method, input) => (method === 'groups.pictures.choose' ? promise : request(method, input))
-  await click(control('Remove picture', card()))
+  await click(control('Remove picture', details()))
   expect([problem(), face(row('mine'))]).toEqual([undefined, 'J'])
-  // The card is closed before the answer.
-  await key(card()!, 'Escape')
+  // The details are closed before the answer.
+  await key(details()!, 'Escape')
   await act(async () => reject(Object.assign(new Error(), { code: 'unavailable' })))
   await until(() => expect(document.body.textContent).toContain('Your picture could not be changed. Try again.'))
-  expect([card(), face(row('mine'))]).toEqual([null, DOG])
+  expect([details(), face(row('mine'))]).toEqual([null, DOG])
 })

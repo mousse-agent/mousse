@@ -88,12 +88,7 @@
   align-items: stretch;
 }
 
-@container (max-width: 600px) {
-  .group-workspace .chat-conversation:has(+ .group-agent) {
-    display: none;
-  }
-  .group-agent {
-    width: 100%;
-    border: 0;
-  }
+/* What the details lie over is there again when they close. */
+.group-workspace > :is(.group-details, .group-settings)[hidden] {
+  display: none;
 }

@@ -7,8 +7,9 @@ import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 /**
  * Reads the replies to a message while they are open. Once read they are kept up to date with their channel. They are
  * read again when the channel starts over, or without live updates whenever it is. `unread`: how many of them were new.
+ * `hidden`: something else is in their place. Reading marks as read, so it waits until they show again.
  */
-export function useRepliesRead(chat: ProfileChat, view: GroupView, parentId: string): { failed?: string; unread: number; retry(): void } {
+export function useRepliesRead(chat: ProfileChat, view: GroupView, parentId: string, hidden: boolean): { failed?: string; unread: number; retry(): void } {
   const id = chat.key(view)
   const parentOf = () => chat.history.store.getState().channels.get(id)?.copy.messages.get(parentId)
   const [unread, setUnread] = useState(() => parentOf()?.replies?.unread)
@@ -31,7 +32,7 @@ export function useRepliesRead(chat: ProfileChat, view: GroupView, parentId: str
     return () => document.removeEventListener('visibilitychange', show)
   }, [])
   useEffect(() => {
-    if (reading.current || pageHidden() || (!needed && chat.history.live(id))) return
+    if (reading.current || hidden || pageHidden() || (!needed && chat.history.live(id))) return
     reading.current = true
     chat.history
       .open(view, parentId)
@@ -45,7 +46,7 @@ export function useRepliesRead(chat: ProfileChat, view: GroupView, parentId: str
       .finally(() => {
         reading.current = false
       })
-  }, [chat, view, id, parentId, needed, revision, words, asked])
+  }, [chat, view, id, parentId, needed, revision, words, asked, hidden])
   return {
     failed,
     unread: unread ?? 0,

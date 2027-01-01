@@ -1,0 +1,52 @@
+/* A person's details beside the messages: the panel of a bot's Agent settings (bots.css, group-agent.css). */
+.bot-about-head > .chat-avatar {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  font-size: 21px;
+}
+.group-person-message {
+  gap: 6px;
+  margin-top: var(--space-12);
+}
+/* What I do with my own picture there. */
+.group-person-picture {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  margin-top: var(--space-12);
+}
+.group-person-picture p {
+  margin: 0;
+  font-size: var(--settings-fs-small);
+  color: var(--danger);
+}
+.group-person-bots {
+  margin-inline: calc(-1 * var(--space-8));
+}
+.group-person-bots > button {
+  width: 100%;
+}
+
+/* A picture or a name that opens it: it looks as it does where it can't be pressed. */
+.group-who {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 4px;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  vertical-align: bottom;
+  cursor: pointer;
+}
+.group-who:not(.is-face):hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.group-who.is-face {
+  display: flex;
+  flex: none;
+  overflow: visible;
+  border-radius: 50%;
+}
