@@ -336,11 +336,14 @@ jobs:
               tests/net/ssh/bootstrapSetup.test.ts
               tests/net/ssh/knownHosts.test.ts
               tests/net/ssh/shellQuote.test.ts
+          # Tests of the process lane (tests/test-lanes.json) run after all others of their job, so they have their own.
           - part: processes
             tests: >-
               tests/gitSpawnWorker.test.ts
               tests/net/editor/endpointWindows.test.ts
               tests/net/editor/windowsShell.test.ts
+              tests/threadWorkspace.test.ts
+              tests/threadWorktreeToggle.test.ts
           - part: files
             tests: >-
               tests/bots/botWatchers.test.ts
@@ -358,8 +361,6 @@ jobs:
               tests/threadDbStore.test.ts
               tests/threadDbWorker.test.ts
               tests/threadSqliteStorage.test.ts
-              tests/threadWorkspace.test.ts
-              tests/threadWorktreeToggle.test.ts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
