@@ -181,11 +181,11 @@ describe('cards in the bot chat', () => {
 
 describe('reminder rows under a reply', () => {
   const T0 = new Date('2026-12-18T00:30:00').getTime()
-  const DERMA = 'Derma stamp time 🪡 Clean scalp, stamp, then no minoxidil tonight.'
+  const KITE = 'Kite flying time 🪁 Bring the long string, tape and lamps tonight.'
   /** As the bot names one from its words: the first 59 characters and an ellipsis. */
-  const CUT = `${DERMA.slice(0, 59).trimEnd()}…`
-  const AUTOMATION: BotChatCard = { type: 'automation', jobId: 'job-1', name: CUT, label: `Says “${DERMA}” · every Thursday · 21:00`, say: DERMA, time: 'every Thursday · 21:00' }
-  const run = (over: Partial<BotDetail['runs'][number]> = {}) => ({ id: 's1', label: AUTOMATION.type === 'automation' ? AUTOMATION.label : '', kind: 'schedule' as const, jobId: 'job-1', name: CUT, say: DERMA, when: { kind: 'cron' as const, expr: '0 21 * * 4' }, nextAt: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...over })
+  const CUT = `${KITE.slice(0, 59).trimEnd()}…`
+  const AUTOMATION: BotChatCard = { type: 'automation', jobId: 'job-1', name: CUT, label: `Says “${KITE}” · every Thursday · 21:00`, say: KITE, time: 'every Thursday · 21:00' }
+  const run = (over: Partial<BotDetail['runs'][number]> = {}) => ({ id: 's1', label: AUTOMATION.type === 'automation' ? AUTOMATION.label : '', kind: 'schedule' as const, jobId: 'job-1', name: CUT, say: KITE, when: { kind: 'cron' as const, expr: '0 21 * * 4' }, nextAt: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...over })
   const rows = () => [...bubbleOf('c1').querySelectorAll<HTMLElement>('[data-testid="bot-reminder-row"]')]
   const row = (index = 0) => rows()[index]!
   const button = (name: string, within: Element = row()) => [...within.querySelectorAll('button')].find((entry) => entry.getAttribute('aria-label')?.startsWith(name) || entry.textContent === name)
@@ -215,10 +215,10 @@ describe('reminder rows under a reply', () => {
     fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
     await openWithRows([carded(1, 'Set up.', [AUTOMATION])])
     const name = row().querySelector<HTMLButtonElement>('button.bot-reminder-name')!
-    expect(name.textContent).toMatch(/^Derma stamp time 🪡 .*…$/)
+    expect(name.textContent).toMatch(/^Kite flying time 🪁 .*…$/)
     expect(row().textContent).not.toContain('tonight')
     await act(async () => { name.click() })
-    expect([name.getAttribute('aria-expanded'), row().querySelector('.bot-reminder-detail')!.textContent]).toEqual(['true', DERMA])
+    expect([name.getAttribute('aria-expanded'), row().querySelector('.bot-reminder-detail')!.textContent]).toEqual(['true', KITE])
     expect(bubbleOf('c1').textContent).not.toContain('Says')
     expect(bubbleOf('c1').textContent).not.toContain('Automation')
     expect(restOf(row())).toMatch(/^Thu /)
@@ -239,7 +239,7 @@ describe('reminder rows under a reply', () => {
     await openFaked([carded(1, 'Set up.', [AUTOMATION])])
     await act(async () => { button('Cancel')!.click() })
     const undo = row().querySelector('[role="status"]')!
-    expect(undo.textContent).toMatch(/^Cancelled Derma stamp time/)
+    expect(undo.textContent).toMatch(/^Cancelled Kite flying time/)
     expect(called('setSchedulePaused')).toEqual([['shop', 's1', true]])
     await act(async () => { button('Undo', undo)!.click() })
     await pass(0)
@@ -301,8 +301,8 @@ describe('reminder rows under a reply', () => {
   it('Cancel cancels a reminder at once, so it is not said meanwhile; Undo brings it back', async () => {
     fakeTime()
     const dueAt = new Date(T0 + 30 * 60_000).toISOString()
-    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch' }] }
-    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch', dueAt }])])
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Library' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Library', dueAt }])])
     await act(async () => { button('Cancel')!.click() })
     expect(called('cancelReminder')).toEqual([['shop', 'rem_1']])
     await act(async () => { button('Undo')!.click() })
@@ -344,8 +344,8 @@ describe('reminder rows under a reply', () => {
     fakeTime()
     const dueAt = new Date(T0 + 95_000).toISOString()
     const later = new Date(T0 + 2 * 3_600_000).toISOString()
-    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch 🧘' }, { id: 'rem_2', dueAt: later, text: 'Water the plants' }] }
-    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch 🧘', dueAt }, { type: 'reminder', reminderId: 'rem_2', text: 'Water the plants', dueAt: later }])])
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Library 📚' }, { id: 'rem_2', dueAt: later, text: 'Water the plants' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Library 📚', dueAt }, { type: 'reminder', reminderId: 'rem_2', text: 'Water the plants', dueAt: later }])])
     expect(restOf(row(0))).toBe('in 1:35')
     expect(row(0).dataset.soon).toBeDefined()
     expect(row(0).querySelector('.bot-reminder-time-hover')!.textContent).toMatch(/^Today /)
@@ -362,8 +362,8 @@ describe('reminder rows under a reply', () => {
   it('a one-off reminder has Cancel and no Pause; once said, it fades with nothing to press', async () => {
     fakeTime()
     const dueAt = new Date(T0 + 30 * 60_000).toISOString()
-    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch' }] }
-    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch', dueAt }])])
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Library' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Library', dueAt }])])
     expect(button('Pause')).toBeUndefined()
     expect(button('Cancel')).toBeDefined()
     fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [] }
@@ -392,7 +392,7 @@ describe('reminder rows under a reply', () => {
 
   it('says what it did to each when that differs; one it removed still opens its instructions, and has no Cancel', async () => {
     fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
-    const old: BotChatCard = { type: 'automation', jobId: 'job-old', name: CUT, label: 'every Monday · 08:00', say: DERMA, when: { kind: 'cron', expr: '0 8 * * 1' }, did: 'removed' }
+    const old: BotChatCard = { type: 'automation', jobId: 'job-old', name: CUT, label: 'every Monday · 08:00', say: KITE, when: { kind: 'cron', expr: '0 8 * * 1' }, did: 'removed' }
     await openWithRows([carded(1, 'Done.', [old, { type: 'reminder', reminderId: 'rem_gone', text: 'Call mum', dueAt: new Date(Date.now() + 7_200_000).toISOString(), did: 'removed' },
       { type: 'automation', jobId: 'job-plants', name: 'Plant check', label: 'every day · 08:00', does: 'Plant check\nRead garden.md, then name the driest one.', when: { kind: 'cron', expr: '0 8 * * *' }, did: 'removed' }, { ...AUTOMATION, did: 'set' } as BotChatCard])])
     expect(line().textContent).toBe('3 reminder changes')
@@ -402,16 +402,16 @@ describe('reminder rows under a reply', () => {
   })
 
   it('a reply that lists them shows every one as a row of one list, live', async () => {
-    fake.details.shop = { summary: shop, permissions: [], runs: [run(), run({ id: 's2', jobId: 'job-2', name: 'Minoxidil time 💧', say: 'Minoxidil time 💧', when: { kind: 'cron', expr: '0 9 * * *' }, paused: true, nextAt: undefined })], reminders: [] }
+    fake.details.shop = { summary: shop, permissions: [], runs: [run(), run({ id: 's2', jobId: 'job-2', name: 'Fish tank time 🐠', say: 'Fish tank time 🐠', when: { kind: 'cron', expr: '0 9 * * *' }, paused: true, nextAt: undefined })], reminders: [] }
     await openWithRows([carded(1, 'You have three.', [
       AUTOMATION,
-      { type: 'automation', jobId: 'job-2', name: 'Minoxidil time 💧', label: 'Says “Minoxidil time 💧” · every day · 09:00' },
+      { type: 'automation', jobId: 'job-2', name: 'Fish tank time 🐠', label: 'Says “Fish tank time 🐠” · every day · 09:00' },
       { type: 'reminder', reminderId: 'rem_gone', text: 'Call mum', dueAt: new Date(Date.now() + 3_600_000).toISOString() }
     ])])
     const lists = bubbleOf('c1').querySelectorAll('ul[aria-label="Reminders"]')
     expect(lists).toHaveLength(1)
     expect(line().textContent).toBe('3 reminders')
-    expect(rows().map((item) => [item.querySelector('.bot-reminder-name')!.textContent!.slice(0, 16), item.dataset.state])).toEqual([[DERMA.slice(0, 16), 'on'], ['Minoxidil time 💧'.slice(0, 16), 'paused'], ['Call mum', 'gone']])
+    expect(rows().map((item) => [item.querySelector('.bot-reminder-name')!.textContent!.slice(0, 16), item.dataset.state])).toEqual([[KITE.slice(0, 16), 'on'], ['Fish tank time 🐠'.slice(0, 16), 'paused'], ['Call mum', 'gone']])
     expect(restOf(row(1))).toBe('paused')
     expect(row(1).querySelector('.bot-reminder-time-hover')!.textContent).toMatch(/^Daily /)
     expect(restOf(row(2))).toBe('cancelled')

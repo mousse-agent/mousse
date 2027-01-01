@@ -98,11 +98,11 @@ describe('an automation the bot creates', () => {
 
 describe('a fixed-line automation card', () => {
   it.each([undefined, '2030-11-21'])('shows the said line and end %s in the card and About', async (until) => {
-    const turn = await chatTurn('Tell me to take my pills every hour.', 'm1')
-    const added = await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills', ...(until ? { until } : {}) })
+    const turn = await chatTurn('Tell me to wind the clock every hour.', 'm1')
+    const added = await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Wind the clock', ...(until ? { until } : {}) })
     expect(added.isError, added.text).toBeFalsy()
     await finish(f, turn.payload, 'completed', { text: 'Every hour.' })
-    const expected = `Says “Take your pills” · every hour${until ? ' · until Thu 21 Nov' : ''}`
+    const expected = `Says “Wind the clock” · every hour${until ? ' · until Thu 21 Nov' : ''}`
     const reply = chatOf(f, botId).filter((row) => row.activationId === turn.activation.id && row.author === 'bot').at(-1)!
     expect(reply.cards).toEqual([expect.objectContaining({ type: 'automation', label: expected })])
     expect(f.bots.service.get(botId).runs[0]!.label).toBe(expected)
@@ -113,21 +113,21 @@ describe('reminders as rows on the reply', () => {
   const replyOf = (activationId: string) => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').at(-1)!
 
   it('a reminder the bot sets shows as a row on its reply, in place of a chip, and reads as text elsewhere', async () => {
-    const turn = await chatTurn('Remind me to stretch in 30 minutes.', 'm1')
-    const set = await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch your hamstrings 🧘', inMinutes: 30 })
+    const turn = await chatTurn('Remind me to return the book in 30 minutes.', 'm1')
+    const set = await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Return the library book 📚', inMinutes: 30 })
     expect(set.isError, set.text).toBeFalsy()
     const { reminderId, dueAt } = JSON.parse(set.text) as { reminderId: string; dueAt: string }
     await finish(f, turn.payload, 'completed', { text: 'I will remind you.' })
     const reply = replyOf(turn.activation.id)
-    expect(reply.cards).toEqual([{ type: 'reminder', reminderId, text: 'Stretch your hamstrings 🧘', dueAt, did: 'set' }])
+    expect(reply.cards).toEqual([{ type: 'reminder', reminderId, text: 'Return the library book 📚', dueAt, did: 'set' }])
     expect(reply.chips.map((chip) => chip.text)).not.toContain('reminder')
-    expect(reply.text.slice(reply.plainFrom)).toContain('Reminder: Stretch your hamstrings 🧘')
+    expect(reply.text.slice(reply.plainFrom)).toContain('Reminder: Return the library book 📚')
   })
 
   it('listing its schedules and reminders in the chat shows each once as a row, a wake not among them', async () => {
-    const first = await chatTurn('Remind me to stretch in 30 minutes, and to take my pills every hour.', 'm1')
-    const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Stretch', inMinutes: 30 })).text) as { reminderId: string; dueAt: string }
-    expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' })).isError).toBeFalsy()
+    const first = await chatTurn('Remind me to return the book in 30 minutes, and to wind the clock every hour.', 'm1')
+    const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Library', inMinutes: 30 })).text) as { reminderId: string; dueAt: string }
+    expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Wind the clock' })).isError).toBeFalsy()
     expect((await tool('wake', first.prepared, first.payload.threadId, { brief: 'Check the build.', inMinutes: 90 })).isError).toBeFalsy()
     await finish(f, first.payload, 'completed', { text: 'Set.' })
     const [entry] = f.book.list(botId)
@@ -142,34 +142,34 @@ describe('reminders as rows on the reply', () => {
     }
     await finish(f, second.payload, 'completed', { text: 'You have two.' })
     expect(replyOf(second.activation.id).cards).toEqual([
-      { type: 'automation', jobId: entry!.jobId, name: entry!.name, label: entry!.label, say: 'Take your pills', time: 'every hour', when: { kind: 'interval', minutes: 60 } },
-      { type: 'reminder', reminderId: set.reminderId, text: 'Stretch', dueAt: set.dueAt }
+      { type: 'automation', jobId: entry!.jobId, name: entry!.name, label: entry!.label, say: 'Wind the clock', time: 'every hour', when: { kind: 'interval', minutes: 60 } },
+      { type: 'reminder', reminderId: set.reminderId, text: 'Library', dueAt: set.dueAt }
     ])
   })
 })
 
 describe('what the bot removed', () => {
   it('shows as removed on that reply, listed first or not; one it set and removed in the same turn shows nothing', async () => {
-    const first = await chatTurn('Remind me of my pills every hour, and to stretch in 30 minutes.', 'm1')
-    const pills = JSON.parse((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' })).text) as { scheduleId: string }
-    const stretch = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Stretch', inMinutes: 30 })).text) as { reminderId: string }
+    const first = await chatTurn('Remind me of the clock every hour, and to return the book in 30 minutes.', 'm1')
+    const clock = JSON.parse((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Wind the clock' })).text) as { scheduleId: string }
+    const library = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Library', inMinutes: 30 })).text) as { reminderId: string }
     await finish(f, first.payload, 'completed', { text: 'Set.' })
 
     const second = await chatTurn('Drop both, and remind me of tea in an hour. No, never mind the tea.', 'm2')
     const call = async (name: string, args: Record<string, unknown>) => { const answer = await tool(name, second.prepared, second.payload.threadId, args); expect(answer.isError, answer.text).toBeFalsy(); return JSON.parse(answer.text) as Record<string, unknown> }
     await call('bot_schedule_list', {})
-    await call('bot_schedule_remove', { scheduleId: pills.scheduleId })
-    await call('reminder_cancel', { reminderId: stretch.reminderId })
+    await call('bot_schedule_remove', { scheduleId: clock.scheduleId })
+    await call('reminder_cancel', { reminderId: library.reminderId })
     const tea = await call('remind', { text: 'Tea', inMinutes: 60 })
     await call('reminder_cancel', { reminderId: tea.reminderId })
     await finish(f, second.payload, 'completed', { text: 'Done.' })
     const reply = chatOf(f, botId).filter((row) => row.activationId === second.activation.id && row.author === 'bot').at(-1)!
     expect(reply.cards).toEqual([
-      expect.objectContaining({ type: 'automation', say: 'Take your pills', when: { kind: 'interval', minutes: 60 }, did: 'removed' }),
-      expect.objectContaining({ type: 'reminder', reminderId: stretch.reminderId, text: 'Stretch', did: 'removed' })
+      expect.objectContaining({ type: 'automation', say: 'Wind the clock', when: { kind: 'interval', minutes: 60 }, did: 'removed' }),
+      expect.objectContaining({ type: 'reminder', reminderId: library.reminderId, text: 'Library', did: 'removed' })
     ])
     // Where cards aren't drawn, its text never reads as a reminder that is on.
-    expect(reply.text.slice(reply.plainFrom)).toMatch(/Removed automation: .*Take your pills[^]*Removed reminder: Stretch/)
+    expect(reply.text.slice(reply.plainFrom)).toMatch(/Removed automation: .*Wind the clock[^]*Removed reminder: Library/)
   })
 
   it('keeps the instructions of one that ran a prompt, a password the bot remembers hidden; one the owner made in Automations is not shown', async () => {
@@ -195,9 +195,9 @@ describe('reminder rows: whose they are, Cancel and Undo, their own budget', () 
   it('a list shows only the bot\'s own: not an automation the owner made in Automations, nor a reminder the owner snoozed', async () => {
     await f.bots.service.addSchedule(botId, { kind: 'interval', minutes: 60 }, 'Check the plants')
     f.store.insertReminder({ starter: 'local', id: 'rem_snoozed', botId, dueAt: new Date(f.clock.now + 3_600_000).toISOString(), text: 'Tea', work: null, replyTo: null, createdAt: f.store.now(), snoozedFrom: 'rem_first', ownerSet: true })
-    const first = await chatTurn('Remind me to stretch in 30 minutes, and to take my pills every hour.', 'm1')
-    const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Stretch', inMinutes: 30 })).text) as { reminderId: string }
-    expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' })).isError).toBeFalsy()
+    const first = await chatTurn('Remind me to return the book in 30 minutes, and to wind the clock every hour.', 'm1')
+    const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Library', inMinutes: 30 })).text) as { reminderId: string }
+    expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Wind the clock' })).isError).toBeFalsy()
     await finish(f, first.payload, 'completed', { text: 'Set.' })
     const own = f.book.list(botId).find((entry) => entry.createdBy === 'bot')!
 
@@ -210,35 +210,35 @@ describe('reminder rows: whose they are, Cancel and Undo, their own budget', () 
   })
 
   it('Cancel from a row cancels a reminder at once, so it is never said meanwhile; Undo brings it back, said at its time; later, no Undo', async () => {
-    const turn = await chatTurn('Remind me to stretch in 5 minutes, and to drink water in 10.', 'm1')
-    const stretch = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch', inMinutes: 5 })).text) as { reminderId: string; dueAt: string }
-    const water = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Drink water', inMinutes: 10 })).text) as { reminderId: string }
+    const turn = await chatTurn('Remind me to return the book in 5 minutes, and to close the blinds in 10.', 'm1')
+    const library = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Library', inMinutes: 5 })).text) as { reminderId: string; dueAt: string }
+    const blinds = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Close the blinds', inMinutes: 10 })).text) as { reminderId: string }
     await finish(f, turn.payload, 'completed', { text: 'Set.' })
     await f.bots.reconcileOnStartup()
     const saidOf = (id: string) => chatOf(f, botId).some((row) => row.id === `bm_${id}`)
 
-    f.clock.now = Date.parse(stretch.dueAt) - 30_000
-    f.bots.service.reminderCancel(botId, stretch.reminderId)
+    f.clock.now = Date.parse(library.dueAt) - 30_000
+    f.bots.service.reminderCancel(botId, library.reminderId)
     f.clock.now += 45_000
     await f.bots.deliverDueReminders()
-    expect(saidOf(stretch.reminderId)).toBe(false)
+    expect(saidOf(library.reminderId)).toBe(false)
     // Undo a moment later (its time passed meanwhile): it waits again, and is said now.
-    expect(f.bots.service.reminderRestore(botId, stretch.reminderId).reminders?.map((item) => item.id)).toContain(stretch.reminderId)
+    expect(f.bots.service.reminderRestore(botId, library.reminderId).reminders?.map((item) => item.id)).toContain(library.reminderId)
     await f.bots.deliverDueReminders()
-    expect(saidOf(stretch.reminderId)).toBe(true)
+    expect(saidOf(library.reminderId)).toBe(true)
     // Undo only once, and not for a reminder that was said.
-    expect(() => f.bots.service.reminderRestore(botId, stretch.reminderId)).toThrow('can no longer be brought back')
+    expect(() => f.bots.service.reminderRestore(botId, library.reminderId)).toThrow('can no longer be brought back')
 
-    f.bots.service.reminderCancel(botId, water.reminderId)
+    f.bots.service.reminderCancel(botId, blinds.reminderId)
     f.clock.now += 10 * 60_000
-    expect(() => f.bots.service.reminderRestore(botId, water.reminderId)).toThrow('can no longer be brought back')
+    expect(() => f.bots.service.reminderRestore(botId, blinds.reminderId)).toThrow('can no longer be brought back')
     await f.bots.deliverDueReminders()
-    expect(saidOf(water.reminderId)).toBe(false)
+    expect(saidOf(blinds.reminderId)).toBe(false)
   })
 
   it('a reminder the bot cancelled itself is no Undo of the owner\'s', async () => {
-    const turn = await chatTurn('Remind me to stretch in 5 minutes.', 'm1')
-    const set = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch', inMinutes: 5 })).text) as { reminderId: string }
+    const turn = await chatTurn('Remind me to return the book in 5 minutes.', 'm1')
+    const set = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Library', inMinutes: 5 })).text) as { reminderId: string }
     expect((await tool('reminder_cancel', turn.prepared, turn.payload.threadId, { reminderId: set.reminderId })).isError).toBeFalsy()
     await finish(f, turn.payload, 'completed', { text: 'Cancelled.' })
     expect(() => f.bots.service.reminderRestore(botId, set.reminderId)).toThrow('can no longer be brought back')
@@ -246,7 +246,7 @@ describe('reminder rows: whose they are, Cancel and Undo, their own budget', () 
 
   it('a new automation\'s card keeps its said line whole and its time apart, however long the line', async () => {
     const turn = await chatTurn('Remind me every hour.', 'm1')
-    const say = `Derma stamp time 🪡 ${'Clean scalp, stamp, then no minoxidil tonight. '.repeat(4).trim()}`
+    const say = `Kite flying time 🪁 ${'Bring the long string, tape and lamps tonight. '.repeat(4).trim()}`
     expect((await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say })).isError).toBeFalsy()
     await finish(f, turn.payload, 'completed', { text: 'Set.' })
     const card = replyOf(turn.activation.id).cards!.at(-1)!

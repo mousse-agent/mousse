@@ -12,7 +12,7 @@ it.each([false, true])('an unfinished scheduler claim retried after the stale cu
   const { MousseConfigStore } = await import('../../src/mms/config/MousseConfigStore')
   const { ScheduledJobService } = await import('../../src/mms/scheduled/ScheduledJobService')
   const { join } = await import('node:path')
-  const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' }, 'owner')
+  const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: 'Wind the clock' }, 'owner')
   await f.bots.reconcileOnStartup()
   recordTickerHeartbeat(false, join(f.base, 'mousse-home'), new Date(T0))
   const store = new ScheduledJobStore(MousseConfigStore.loadProfile(join(f.base, 'mousse-home')))
@@ -31,7 +31,7 @@ it.each([false, true])('an unfinished scheduler claim retried after the stale cu
     store.releaseClaim(entry.jobId, claim.token)
     f.clock.now = T0 + (wipe ? 80 : 160) * MIN
     await scheduler.tickNow()
-    expect(chatOf(f, botId).filter((row) => row.text.includes('Take your pills'))).toHaveLength(wipe ? 0 : 1)
+    expect(chatOf(f, botId).filter((row) => row.text.includes('Wind the clock'))).toHaveLength(wipe ? 0 : 1)
     expect(store.getJob(entry.jobId)).toMatchObject({ lastRunAt: new Date(T0 + 60 * MIN).toISOString(), lastStatus: 'ok' })
     expect(store.getJob(entry.jobId)!.botSkip).toBeUndefined()
     expect(f.store.listActivations(botId).filter((row) => row.lane === 'run')).toEqual([])
@@ -39,17 +39,17 @@ it.each([false, true])('an unfinished scheduler claim retried after the stale cu
 })
 
 it('a failed message transaction leaves no occurrence record and can be retried', async () => {
-  const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' }, 'owner')
+  const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: 'Wind the clock' }, 'owner')
   await f.bots.reconcileOnStartup()
   const occurrenceAt = new Date(T0 + 60 * MIN).toISOString()
-  const input = { botId, scheduleId: entry.scheduleId, prompt: 'Say exactly: Take your pills', say: 'Take your pills', occurrenceAt }
+  const input = { botId, scheduleId: entry.scheduleId, prompt: 'Say exactly: Wind the clock', say: 'Wind the clock', occurrenceAt }
   f.journalFails.append = true
   expect(() => f.bots.runScheduledOccurrence(input)).toThrow()
   expect(f.bots.findScheduledOccurrence({ botId, scheduleId: entry.scheduleId, occurrenceKey: occurrenceAt })).toBeUndefined()
-  expect(chatOf(f, botId).filter((row) => row.text === 'Take your pills')).toEqual([])
+  expect(chatOf(f, botId).filter((row) => row.text === 'Wind the clock')).toEqual([])
   f.journalFails.append = false
   expect(f.bots.runScheduledOccurrence(input).kind).toBe('said')
-  expect(chatOf(f, botId).filter((row) => row.text === 'Take your pills')).toHaveLength(1)
+  expect(chatOf(f, botId).filter((row) => row.text === 'Wind the clock')).toHaveLength(1)
 })
 
 it('keeps the owner’s fixed line and provenance in the scheduled job', async () => {
