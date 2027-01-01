@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowUp, Pause, Play } from '../../lib/icons'
 import type { FileStart } from '../../../shared/fileStart'
 import { formatBytes } from '../../../shared/storage'
@@ -111,7 +111,7 @@ function videoBox(preview: DrawnPreview | 'failed' | undefined): CSSProperties {
 }
 
 /** A file as it shows: its place here (empty for one of another computer until a copy is here), what is known of it, and how it opens. */
-type Shown = { path: string; size?: number; start?: FileStart; stamp: Stamp; /** Read, or not to be: what the card has is all there is. */ known: boolean; open?: () => void; /** Copies it here, to play it. */ copy?: () => void }
+type Shown = { path: string; size?: number; start?: FileStart; stamp: Stamp; /** Read, or not to be: what the card has is all there is. */ known: boolean; open?: () => void; /** Copies it here, to play it; whether it is here then. */ copy?: () => Promise<boolean> }
 
 /** A PDF or video of another computer's bot this small is copied here on its own, to draw it. */
 const COPIED_UP_TO = 10 * 1024 * 1024
@@ -160,7 +160,7 @@ function useShownFile(file: BotShownFile, kind: BotFileKind, near: boolean, mess
     ...(about ? { size: about.size } : {}),
     ...(about?.start ? { start: about.start } : {}),
     open: ref ? () => { void read().then(host.open, failed) } : () => host.open(file.path),
-    ...(ref ? { copy: () => { void read().catch(failed) } } : {})
+    ...(ref ? { copy: () => read().then(() => true, (error: unknown) => { failed(error); return false }) } : {})
   }
 }
 
@@ -176,10 +176,10 @@ function FileName({ name }: { name: string }) {
 }
 
 /** How a file starts, in small type: a table's first rows, else its heading and first lines. */
-function StartWords({ start }: { start: FileStart }) {
+function StartWords({ id, start }: { id: string; start: FileStart }) {
   const lines = start.text.split('\n')
-  if (start.text.includes('\t')) return <span className="bot-file-card-words is-table">{lines.map((line, row) => <span key={row}>{line.split('\t').map((cell, column) => <span key={column}>{cell}</span>)}</span>)}</span>
-  return <span className={`bot-file-card-words${start.code ? ' is-code' : ''}`}>
+  if (start.text.includes('\t')) return <span id={id} className="bot-file-card-words is-table">{lines.map((line, row) => <span key={row}>{line.split('\t').map((cell, column) => <span key={column}>{cell}</span>)}</span>)}</span>
+  return <span id={id} className={`bot-file-card-words${start.code ? ' is-code' : ''}`}>
     {start.title && <strong>{start.title}</strong>}
     {lines.map((line, at) => <span key={at}>{line}</span>)}
   </span>
@@ -188,6 +188,7 @@ function StartWords({ start }: { start: FileStart }) {
 /** One file as a small card; a click opens it in the Files pane. */
 function FileCard({ file, messageId }: { file: BotShownFile; messageId?: string }) {
   const kind = shownFileKind(file)
+  const words = useId()
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const shown = useShownFile(file, kind, near, messageId)
@@ -198,10 +199,10 @@ function FileCard({ file, messageId }: { file: BotShownFile; messageId?: string 
   const pages = drawn?.pages
   const details = [pages ? `${pages} ${pages === 1 ? 'page' : 'pages'}` : undefined, shown.size === undefined ? undefined : formatBytes(shown.size)].filter(Boolean).join(' · ')
   return <Framed target={targetOf(file, kind, shown)} fileKey={botFileKey(file)} className="bot-file-card" boxRef={setBox}>
-    <button type="button" className="bot-file-card-open" aria-label={`Open ${file.name}`} title={file.remote ?? (file.path || undefined)} onClick={shown.open} disabled={!shown.open}>
+    <button type="button" className="bot-file-card-open" aria-label={`Open ${file.name}`} aria-describedby={!drawn && shown.start ? words : undefined} title={file.remote ?? (file.path || undefined)} onClick={shown.open} disabled={!shown.open}>
       <span className="bot-file-card-face">
         {drawn ? <img src={drawn.url} alt="" draggable={false} />
-          : shown.start ? <StartWords start={shown.start} />
+          : shown.start ? <StartWords id={words} start={shown.start} />
           : !waits && kind !== 'audio' && kind !== 'video' && <FileExtIcon filename={file.name} className="bot-file-card-type" />}
         {kind === 'video' && <span className="bot-file-video-play" aria-hidden><Play size={16} /></span>}
       </span>
@@ -218,7 +219,7 @@ function FileCard({ file, messageId }: { file: BotShownFile; messageId?: string 
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 
 /** A sound's player over its card's face: Play, then Pause with how far it is, which also moves it. */
-function SoundPlayer({ name, path, copy }: { name: string; path: string; copy?: () => void }) {
+function SoundPlayer({ name, path, copy }: { name: string; path: string; copy?: () => Promise<boolean> }) {
   const sound = useRef<HTMLAudioElement>(null)
   // Each press of Play after one that failed opens the stream again.
   const [asked, setAsked] = useState(0)
@@ -233,7 +234,8 @@ function SoundPlayer({ name, path, copy }: { name: string; path: string; copy?: 
   const press = () => {
     if (!asked || broken) {
       setAsked(asked + 1)
-      if (!path) copy?.()
+      // Not copied: the chat says why, and Play asks again.
+      if (!path) void copy?.().then((here) => { if (!here) setAsked(0) })
     } else if (now.playing) sound.current?.pause()
     else void sound.current?.play().catch(() => undefined)
   }
@@ -270,7 +272,7 @@ function VideoInline({ file, messageId }: { file: BotShownFile; messageId?: stri
       ? <p className="bot-file-video-failed" role="status">This video can't be played here.</p>
       : playing && url
       ? <video ref={player} src={url} poster={frame} crossOrigin="anonymous" controls autoPlay playsInline preload="metadata" aria-label={file.name} onError={() => setFailed(true)} />
-      : <button type="button" className="bot-file-video-poster" aria-label={`Play ${file.name}`} aria-busy={playing || undefined} onClick={() => { setPlaying(true); if (!shown.path) shown.copy?.() }}>
+      : <button type="button" className="bot-file-video-poster" aria-label={`Play ${file.name}`} aria-busy={playing || undefined} onClick={() => { setPlaying(true); if (!shown.path) void shown.copy?.().then((here) => { if (!here) setPlaying(false) }) }}>
         {frame && <img src={frame} alt="" draggable={false} />}
         <span className="bot-file-video-play" aria-hidden><Play size={18} /></span>
       </button>}

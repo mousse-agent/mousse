@@ -38,14 +38,23 @@ describe('how a file starts', () => {
     ['bank.xlsx', office({
       'xl/sharedStrings.xml': '<sst><si><t>Date</t></si><si><t>Paid</t></si></sst>',
       'xl/styles.xml': '<numFmts><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs>',
-      'xl/worksheets/sheet1.xml': '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" s="1" t="n"><v>46357</v></c><c r="B2"><v>0.30000000000000004</v></c></row>'
-    }), { text: 'Date\tPaid\n2026-12-01\t0.3' }]
+      'xl/worksheets/sheet1.xml': '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" s="1" t="n"><v>46357</v></c><c r="B2"><v>0.30000000000000004</v></c></row><row r="3"><c r="B3"><v>0.001</v></c></row>'
+    }), { text: 'Date\tPaid\n2026-12-01\t0.3\n\t0.001' }]
   ])('%s', async (name, bytes, expected) => {
     expect(await startOf(name, bytes)).toEqual(expected)
   })
 
   it('has no words for a file nobody reads as text, or one that is damaged', async () => {
-    for (const [name, bytes] of [['app.bin', Buffer.from([1, 0, 2])], ['empty.txt', ''], ['form.pdf', '%PDF-1.7 words'], ['broken.docx', 'not a zip']] as const)
+    for (const [name, bytes] of [['app.bin', Buffer.from([1, 0, 2])], ['empty.txt', ''], ['form.pdf', '%PDF-1.7 words'], ['broken.docx', 'not a zip'], ['shot.png', 'words']] as const)
       expect(await startOf(name, bytes), name).toBeUndefined()
+    expect(await startOf('odd.constructor', 'Hi')).toEqual({ text: 'Hi', code: true })
+  })
+
+  it('takes no longer for a file made to be slow: one that unpacks to very much, or whose marks never end', async () => {
+    expect(await startOf('bomb.docx', zipSync({ 'word/document.xml': new Uint8Array(50e6) }))).toBeUndefined()
+    expect(await startOf('open.docx', office({ 'word/document.xml': '<w:p>'.repeat(200_000) }))).toBeUndefined()
+    const code = '['.repeat(500_000)
+    expect(await startOf('styles.xlsx', office({ 'xl/styles.xml': `<numFmt formatCode="${code}"/>`, 'xl/worksheets/sheet1.xml': '<row><c><v>1</v></c></row>' }))).toEqual({ text: '1' })
+    expect(await startOf('marks.md', '['.repeat(64_000))).toEqual({ text: '['.repeat(240) })
   })
 })

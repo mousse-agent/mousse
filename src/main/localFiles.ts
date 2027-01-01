@@ -6,6 +6,7 @@ import { dialog, shell, type BrowserWindow } from 'electron'
 import { FILES_REMOVED_MARK, THREAD_SENT_FILES_FOLDER } from '../shared/bridge/threadFiles'
 import type { LocalFilePreview } from '../shared/filePreview'
 import type { FileStart } from '../shared/fileStart'
+import { browsedRootRefusal } from '../mms/files/browsedRoot'
 import { fileStart } from '../mms/files/fileStart'
 
 /**
@@ -76,12 +77,15 @@ export async function saveFileCopy(path: unknown, window: BrowserWindow | null, 
   return picked.filePath
 }
 
-/** A file's size and write time, for a preview that is read again only when the file changed; asked, also how it starts. */
+/**
+ * A file's size and write time, for a preview that is read again only when the file changed; asked, also how it starts,
+ * where the Files panel may read it too (on Windows never over a network path).
+ */
 export async function localFileStamp(path: unknown, start: unknown = false): Promise<{ size: number; mtimeMs: number; start?: FileStart }> {
   const file = await assertLocalFile(path)
   const info = await stat(file)
   const stamp = { size: info.size, mtimeMs: info.mtimeMs }
-  if (start !== true) return stamp
+  if (start !== true || browsedRootRefusal(file)) return stamp
   const handle = await open(file, 'r')
   try {
     const words = await fileStart(handle, basename(file), info.size)

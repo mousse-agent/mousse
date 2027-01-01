@@ -118,6 +118,18 @@ describe('a bot message\'s file cards', () => {
     expect(remote.read).toHaveBeenLastCalledWith('bot-1', `sent/2026-12-04/${name}`, undefined, undefined, 'bm_2')
   })
 
+  it.each([['note.mp3'], ['tour.mp4']])('ask for %s again at the next Play once copying it here failed', async (name) => {
+    remote.info.mockResolvedValue({ size: 40 * 1024 * 1024 })
+    for (let times = 0; times < 2; times += 1) remote.read.mockRejectedValueOnce(new Error('Studio is offline.'))
+    await act(async () => show([{ name, path: '', remote: `out/${name}` }], true))
+    const play = () => host.querySelector<HTMLButtonElement>(`button[aria-label="Play ${name}"]`)!
+    await act(async () => { play().click() })
+    expect(failed).toHaveBeenCalledTimes(1)
+    expect(play().getAttribute('aria-busy')).toBeNull()
+    await act(async () => { play().click() })
+    expect(failed).toHaveBeenCalledTimes(2)
+  })
+
   it('read a file again once when its copy here is gone', async () => {
     const file = { name: 'report.csv', path: '', remote: 'sent/2026-12-04/report.csv' }
     show([file], true)

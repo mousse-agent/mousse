@@ -1,23 +1,25 @@
 import type { FileHandle } from 'node:fs/promises'
-import { strFromU8, unzipSync } from 'fflate'
 import { FILE_START_LINE_LENGTH, FILE_START_LINES, type FileStart } from '../../shared/fileStart'
+import { zipParts } from './zipParts'
 
 /**
  * How a file starts (`FileStart`), read from the file itself: the first lines of any text, Markdown and web pages as the
  * words they show, tables as rows of cells, and the words of a Word, Excel or PowerPoint file. Only its first bytes are
- * read, except an Office file, a ZIP whose list of parts is at its end. Undefined for a file with no words to show.
+ * read, or those of an Office file's parts. It runs for files anyone may have made: every pattern here goes over the
+ * text once. Undefined for a file with no words to show.
  */
 
 /** How much of a text file is read. */
 const HEAD_BYTES = 64 * 1024
-/** The largest Office file opened for its words, and the largest part unpacked of one. */
-const OFFICE_BYTES = 10 * 1024 * 1024
-const PART_BYTES = 4 * 1024 * 1024
+/** How much of a part of an Office file is read. */
+const PART_BYTES = 1024 * 1024
+/** How much of a line of Markdown is looked at for its marks. */
+const MARKED_LENGTH = 4 * FILE_START_LINE_LENGTH
 /** The columns a card has room for. */
 const COLUMNS = 6
 
-/** Text only to a program: what a reader sees of these is not their bytes. */
-const UNREAD = new Set(['pdf', 'rtf', 'svg', 'ps', 'eps'])
+/** What a reader sees of these is not their bytes as text, whatever those are. */
+const UNREAD = new Set(['pdf', 'rtf', 'svg', 'ps', 'eps', 'png', 'jpg', 'jpeg', 'gif', 'webp'])
 /** Text written as words; any other text with a type is code, or data written like it. */
 const WORDS = new Set(['', 'txt', 'text'])
 
@@ -65,7 +67,8 @@ const unmarked = (line: string): string => line
 function markdownStart(text: string): FileStart | undefined {
   const lines: string[] = []
   let title: string | undefined
-  for (const line of text.replace(/^---\r?\n[\s\S]*?\n---\r?\n/, '').split(/\r?\n/)) {
+  for (const whole of text.replace(/^---\r?\n[\s\S]*?\n---\r?\n/, '').split(/\r?\n/)) {
+    const line = whole.slice(0, MARKED_LENGTH)
     // A code fence, a rule, the line under a table's head, or nothing.
     if (/^\s*(?:```|~~~)|^[\s|:*_-]*$/.test(line)) continue
     const heading = /^#{1,6}\s+(.+?)\s*#*$/.exec(line)?.[1]
@@ -85,11 +88,11 @@ function markdownStart(text: string): FileStart | undefined {
 /** A web page's title and the words of its body. */
 function pageStart(text: string): FileStart | undefined {
   const line = (words: string) => unescaped(words).replace(/\s+/g, ' ').trim()
-  const title = line(/<title[^>]*>([^<]*)/i.exec(text)?.[1] ?? '')
+  const title = line(/<title[^<>]*>([^<]*)/i.exec(text)?.[1] ?? '')
   const body = text
     .replace(/<(head|script|style|svg|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<!--[\s\S]*?(?:-->|$)/gi, ' ')
     .replace(/\s+/g, ' ')
-    .replace(/<\/?(?:p|div|h[1-6]|li|ul|ol|tr|br|hr|section|article|header|footer|main|nav|table|button)\b[^>]*>/gi, '\n')
+    .replace(/<\/?(?:p|div|h[1-6]|li|ul|ol|tr|br|hr|section|article|header|footer|main|nav|table|button)\b[^<>]*>/gi, '\n')
     .replace(/<[^>]*(?:>|$)/g, ' ')
   return startOf(body.split('\n').map(line), { ...(title ? { title } : {}) })
 }
@@ -120,73 +123,107 @@ function csvStart(text: string): FileStart | undefined {
   return tableStart(lines.map((line) => cellsOf(line, separator)))
 }
 
-/** The parts of an Office file named, as text. */
-function partsOf(file: Uint8Array, names: readonly string[]): Record<string, string | undefined> {
-  const parts = unzipSync(file, { filter: (part) => names.includes(part.name) && part.originalSize <= PART_BYTES })
-  return Object.fromEntries(Object.entries(parts).map(([name, bytes]) => [name, strFromU8(bytes)]))
+/** The `tag` elements of some XML, each as its attributes and what is in it. At one that never ends, as in a part cut off, it stops. */
+function* elements(xml: string, tag: string): Generator<[about: string, inside: string]> {
+  const opening = new RegExp(`<${tag}(\\s[^<>]*)?>`, 'g')
+  for (let found = opening.exec(xml); found; found = opening.exec(xml)) {
+    const about = found[1] ?? ''
+    if (about.endsWith('/')) {
+      yield [about, '']
+      continue
+    }
+    const end = xml.indexOf(`</${tag}>`, opening.lastIndex)
+    if (end < 0) return
+    yield [about, xml.slice(opening.lastIndex, end)]
+    opening.lastIndex = end + tag.length + 3
+  }
 }
 
+const attribute = (about: string, name: string): string | undefined => new RegExp(`\\s${name}="([^"]*)"`).exec(about)?.[1]
+
 /** The words in the `tag` elements of some XML, put together. */
-const wordsIn = (xml: string, tag: string): string => unescaped([...xml.matchAll(new RegExp(`<${tag}(?: [^>]*)?>([^<]*)</${tag}>`, 'g'))].map((run) => run[1]).join(''))
+const wordsIn = (xml: string, tag: string): string => unescaped(Array.from(elements(xml, tag), ([, words]) => words).join(''))
+
+type Parts = Partial<Record<string, string>>
 
 /** The first paragraphs of a Word file: its heading, its list items with a bullet. */
-function wordStart(file: Uint8Array): FileStart | undefined {
+function wordStart(parts: Parts): FileStart | undefined {
   const lines: string[] = []
   let title: string | undefined
-  for (const [, paragraph] of (partsOf(file, ['word/document.xml'])['word/document.xml'] ?? '').matchAll(/<w:p[ >]([\s\S]*?)<\/w:p>/g)) {
-    const words = wordsIn(paragraph!.replace(/<w:(?:tab|br)\/>/g, '<w:t> </w:t>'), 'w:t').trim()
+  for (const [, paragraph] of elements(parts['word/document.xml'] ?? '', 'w:p')) {
+    const words = wordsIn(paragraph.replace(/<w:(?:tab|br)\/>/g, '<w:t> </w:t>'), 'w:t').trim()
     if (!words) continue
-    const style = /<w:pStyle w:val="([^"]*)"/.exec(paragraph!)?.[1] ?? ''
+    const style = /<w:pStyle w:val="([^"]*)"/.exec(paragraph)?.[1] ?? ''
     if (!title && !lines.length && /^(?:title|heading)/i.test(style)) title = words
-    else lines.push(/<w:numPr>/.test(paragraph!) || /^list/i.test(style) ? `• ${words}` : words)
+    else lines.push(/<w:numPr>/.test(paragraph) || /^list/i.test(style) ? `• ${words}` : words)
     if (lines.length === FILE_START_LINES) break
   }
   return startOf(lines, { ...(title ? { title } : {}) })
 }
 
 /** The words of a PowerPoint file's first slide, its first line the title. */
-function slidesStart(file: Uint8Array): FileStart | undefined {
-  const slide = partsOf(file, ['ppt/slides/slide1.xml'])['ppt/slides/slide1.xml'] ?? ''
-  const [title, ...lines] = [...slide.matchAll(/<a:p[ >]([\s\S]*?)<\/a:p>/g)].map(([, paragraph]) => wordsIn(paragraph!, 'a:t').trim()).filter(Boolean)
+function slidesStart(parts: Parts): FileStart | undefined {
+  const [title, ...lines] = Array.from(elements(parts['ppt/slides/slide1.xml'] ?? '', 'a:p'), ([, paragraph]) => wordsIn(paragraph, 'a:t').trim()).filter(Boolean)
   return startOf(lines, { ...(title ? { title } : {}) })
 }
 
-/** The first rows of an Excel file's first sheet, as the sheet shows them: a date is a number only its style tells. */
-function sheetStart(file: Uint8Array): FileStart | undefined {
-  const parts = partsOf(file, ['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml', 'xl/styles.xml'])
-  const shared = [...(parts['xl/sharedStrings.xml'] ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map(([, words]) => wordsIn(words!, 't'))
+/** The place of a cell in its row, by its name: 2 for `C7`. */
+const columnOf = (cell: string): number => [.../^[A-Z]{1,3}/.exec(cell)?.[0] ?? ''].reduce((column, letter) => column * 26 + letter.charCodeAt(0) - 64, 0) - 1
+
+/** The first rows of an Excel file's first sheet. A date there is a number that only its style tells. */
+function sheetStart(parts: Parts): FileStart | undefined {
+  const shared = Array.from(elements(parts['xl/sharedStrings.xml'] ?? '', 'si'), ([, words]) => wordsIn(words, 't'))
   const styles = parts['xl/styles.xml'] ?? ''
-  const written = new Map([...styles.matchAll(/<numFmt\b[^>]*?numFmtId="(\d+)"[^>]*?formatCode="([^"]*)"/g)].map(([, id, code]) => [id!, unescaped(code!).replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')]))
-  const dates = [...(/<cellXfs[\s\S]*?<\/cellXfs>/.exec(styles)?.[0] ?? '').matchAll(/<xf\b[^>]*?numFmtId="(\d+)"/g)]
-    .map(([, id]) => (Number(id) >= 14 && Number(id) <= 22) || /[yd]/i.test(written.get(id!) ?? ''))
+  const written = new Map(Array.from(elements(styles, 'numFmt'), ([about]) => [attribute(about, 'numFmtId'), unescaped(attribute(about, 'formatCode')?.slice(0, FILE_START_LINE_LENGTH) ?? '').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')]))
+  const [, formats] = elements(styles, 'cellXfs').next().value ?? []
+  const dates = Array.from(elements(formats ?? '', 'xf'), ([about]) => {
+    const id = attribute(about, 'numFmtId')
+    return (Number(id) >= 14 && Number(id) <= 22) || /[yd]/i.test(written.get(id) ?? '')
+  })
   const shown = (about: string, inside: string): string => {
-    const kind = /\bt="(\w+)"/.exec(about)?.[1]
+    const kind = attribute(about, 't')
     if (kind === 'inlineStr') return wordsIn(inside, 't')
-    const value = unescaped(/<v>([^<]*)<\/v>/.exec(inside)?.[1] ?? '')
+    const value = wordsIn(inside, 'v')
     if (kind === 's') return shared[Number(value)] ?? ''
-    if ((kind && kind !== 'n') || !value || !Number.isFinite(Number(value))) return value
-    if (dates[Number(/\bs="(\d+)"/.exec(about)?.[1] ?? 0)]) return new Date(Date.UTC(1899, 11, 30) + Number(value) * 86_400_000).toISOString().slice(0, 10)
-    return String(Math.round(Number(value) * 100) / 100)
+    const number = Number(value)
+    if ((kind && kind !== 'n') || !value || !Number.isFinite(number)) return value
+    if (dates[Number(attribute(about, 's') ?? 0)]) return new Date(Date.UTC(1899, 11, 30) + number * 86_400_000).toISOString().slice(0, 10)
+    // The 15 digits Excel itself works with: 0.1 + 0.2 is 0.3.
+    return String(Number(number.toPrecision(15)))
   }
   return tableStart((function* () {
-    for (const [, row] of (parts['xl/worksheets/sheet1.xml'] ?? '').matchAll(/<row\b[^>]*?[^/]>([\s\S]*?)<\/row>/g)) {
-      yield [...row!.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)].map(([, about, inside]) => shown(about!, inside ?? ''))
+    for (const [, row] of elements(parts['xl/worksheets/sheet1.xml'] ?? '', 'row')) {
+      const cells: string[] = []
+      for (const [about, inside] of elements(row, 'c')) {
+        // An empty cell may not be there at all.
+        const column = columnOf(attribute(about, 'r') ?? '')
+        const at = column < 0 ? cells.length : column
+        if (at >= COLUMNS) break
+        while (cells.length < at) cells.push('')
+        cells[at] = shown(about, inside)
+      }
+      yield cells
     }
   })())
 }
 
-const OFFICE: Record<string, ((file: Uint8Array) => FileStart | undefined) | undefined> = { docx: wordStart, xlsx: sheetStart, pptx: slidesStart }
+/** How a file of each Office kind starts, and the parts of it that tell. */
+const OFFICE = new Map<string, { start(parts: Parts): FileStart | undefined; parts: readonly string[] }>([
+  ['docx', { start: wordStart, parts: ['word/document.xml'] }],
+  ['xlsx', { start: sheetStart, parts: ['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml', 'xl/styles.xml'] }],
+  ['pptx', { start: slidesStart, parts: ['ppt/slides/slide1.xml'] }]
+])
 
 /** How the open file `name` of `size` bytes starts. One that can't be read says nothing: the card still names it. */
 export async function fileStart(file: FileHandle, name: string, size: number): Promise<FileStart | undefined> {
   const type = /\.([a-z0-9]+)$/i.exec(name.trim())?.[1]?.toLowerCase() ?? ''
-  const office = OFFICE[type]
-  if (!size || UNREAD.has(type) || (office && size > OFFICE_BYTES)) return undefined
+  const office = OFFICE.get(type)
+  if (!size || UNREAD.has(type)) return undefined
   try {
-    const bytes = Buffer.alloc(office ? size : Math.min(size, HEAD_BYTES))
+    if (office) return office.start(await zipParts(file, size, office.parts, PART_BYTES))
+    const bytes = Buffer.alloc(Math.min(size, HEAD_BYTES))
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
     const read = bytes.subarray(0, bytesRead)
-    if (office) return office(read)
     const unicode = bytesAsText(read)
     // An older program's file, in the letters of Western Europe.
     const text = unicode.slice(0, 2000).includes('\ufffd') ? read.toString('latin1') : unicode
