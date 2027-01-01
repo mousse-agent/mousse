@@ -2309,7 +2309,7 @@ export class MmsProfileServices {
       mostAsked: (groupId) => groupMentionLimit(this.groups.limitsFor(groupId)),
       handoffs: this.channelHandoffs,
       // A question of a schedule can be held for it.
-      listens: () => this.scheduled.channels.ready(),
+      listens: (groupId) => this.scheduled.channels.ready(groupId),
       suggested: () => botModels.suggested(),
       changed: (groupId) => {
         this.events.emit({

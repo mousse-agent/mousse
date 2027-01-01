@@ -341,6 +341,28 @@ describe("a run whose bot's rights can't be read", () => {
     expect(group.messages.size).toBe(1)
   })
 
+  it('word of another Group that comes while it runs is none for it, and uses up no try', async () => {
+    scheduler.start()
+    await due()
+    let reads = 0
+    let fail = true
+    group.readRights = () => {
+      if (!fail) return
+      reads++
+      scheduler.channels.ready(hex(99))
+      throw no('cannot_check')
+    }
+    await scheduler.tickNow()
+    await scheduler.tickNow()
+    const before = reads
+    await scheduler.tickNow()
+    expect(reads).toBe(before)
+    expect(waited()).toEqual([{ code: 'cannot_check' }])
+    fail = false
+    scheduler.channels.ready(GROUP)
+    await vi.waitFor(() => expect(group.messages.size).toBe(1))
+  })
+
   it('is given up after a few such words, and says so', async () => {
     await due()
     failing('withdrawn')

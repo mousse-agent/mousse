@@ -309,7 +309,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const hold: { at: string; over: boolean; timer?: NodeJS.Timeout } = { at, over: false }
     hold.timer = setTimeout(() => {
       hold.over = true
-      this.deps.jobs.ready()
+      this.deps.jobs.ready(this.deps.jobs.list().find((job) => job.id === jobId)?.channel?.groupId)
     }, HOLD_MS)
     hold.timer.unref()
     this.held.set(jobId, hold)
