@@ -16,6 +16,12 @@ import { BOT_THREADS_PERMISSION } from '../../../src/shared/bots/personal/manife
 import { callTool, type Mcp } from '../../run/appToolVendorFixture'
 import { cleanupAll, cleanups, linked } from '../../net/bridge/routed/routerFixture'
 
+// The thread there is read again this long after an answer that was not its last; the app waits 15 seconds.
+vi.mock('../../../src/mms/bots/remoteWakeThreads', async (original) => ({
+  ...(await original<typeof import('../../../src/mms/bots/remoteWakeThreads')>()),
+  DEFAULT_IDLE_MS: 500
+}))
+
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 })
 afterEach(cleanupAll)
 
