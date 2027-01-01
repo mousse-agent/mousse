@@ -515,7 +515,7 @@ describe('the bot that makes a Group', () => {
   let holds = true
   beforeEach(() => {
     given.length = 0
-    creators = { give: (input) => void given.push(input), check: async (_group, botId) => (botId === MADE ? { version: 1, still: () => holds } : undefined) }
+    creators = { give: (input) => void given.push(input), check: async (_group, botId) => (botId === MADE ? { version: 1, still: () => holds } : undefined), carriedOut: () => false }
     holds = true
     start()
   })
@@ -571,12 +571,24 @@ describe('what the Groups client can’t do yet', () => {
   let did: string[]
   let given: { reads?: boolean; work?: boolean }[]
   let refuse: boolean
+  /** The operations that were carried out, and the kind whose answer is lost once it is kept, as when Mousse ends right then. */
+  let ops: Set<string>, lost: string
+  const carried = (kind: string, opId: string, what: () => unknown) => {
+    if (ops.has(opId)) return
+    ops.add(opId)
+    what()
+    if (lost === kind) { lost = ''; throw no('unavailable') }
+  }
   beforeEach(() => {
     did = []
     refuse = false
+    ops = new Set()
+    lost = ''
     given = []
     sections = setupSections({
-      access: createChannelAccessSection({ groups: world.groups as never, reads: { approve: async () => void did.push('reads') }, creators: { made: async () => undefined, giveReads: async () => undefined } }),
+      access: createChannelAccessSection({ groups: world.groups as never, reads: {
+        approve: async ({ opId }) => carried('reads', opId, () => did.push('reads')), carriedOut: (_account, _group, opId) => ops.has(opId)
+      }, creators: { made: async () => undefined, giveReads: async () => undefined, carriedOut: () => false } }),
       checkins: createCheckinsSection({ schedules: {
         save: async () => (did.push('checkin'), { id: 'a' }), saveRollup: async () => {
           if (refuse) throw no('access_denied')
@@ -585,7 +597,7 @@ describe('what the Groups client can’t do yet', () => {
         }, modelName: () => 'Chat model'
       } })
     })
-    creators = { give: (input) => void given.push(input), check: async () => undefined }
+    creators = { give: (input) => carried('creator', input.opId, () => given.push(input)), check: async () => undefined, carriedOut: (_account, _group, opId) => ops.has(opId) }
     const { call } = world.groups
     world.groups.call = async (method: string, input: any) => method !== 'groups.list' ? call(method, input)
       : { groups: [{ groupId: GROUP, name: 'Acme', role: 'owner', membersCanAddChannels: true, channels: [] }] }
@@ -715,6 +727,29 @@ describe('what the Groups client can’t do yet', () => {
     await idle()
     expect(did).toEqual(['reads'])
     expect(words()).toContain('Left out: no summary of #design')
+  })
+
+  it.each(['creator', 'reads'])('what was given right before Mousse ended is not called left out, and no later yes calls it that: %s', async (kind) => {
+    offers = can
+    lost = kind
+    await setups.propose('lead', plan({ sections: reading }))
+    const { digest } = await agree()
+    await setups.stop()
+    offers = can_t
+    start().ready()
+    await idle()
+    if (kind === 'reads') expect(one()).toMatchObject({ state: 'done', digest })
+    else {
+      // The bots' reads were not given yet, so they need another yes.
+      expect(one().state).toBe('stopped')
+      expect(words()).toContain('Left out: Atlas can’t read #design')
+      expect((await agree()).state).toBe('done')
+    }
+    expect(words()).toContain(kind === 'reads' ? 'Atlas can read #design' : 'it reads every channel you can read')
+    expect(words()).toContain('right now')
+    if (kind === 'reads') expect(words()).not.toContain('Left out')
+    expect(given).toHaveLength(1)
+    expect(did).toEqual(kind === 'reads' ? ['reads'] : [])
   })
 
   it('a list that can’t be told while a setup runs changes nothing of it', async () => {
@@ -873,13 +908,14 @@ describe('the later card for reading every channel', () => {
     kept.give(step, () => true)
     creators = kept
     sections = setupSections({ access: createChannelAccessSection({
-      groups: world.groups as never, reads: { approve: async () => undefined },
+      groups: world.groups as never, reads: { approve: async () => undefined, carriedOut: () => false },
       creators: {
         made: (...at) => kept.made(...at),
         giveReads: async (...at) => {
           await kept.giveReads(...at)
           if (lose) { lose = false; throw no('unavailable') }
-        }
+        },
+        carriedOut: (...at) => kept.carriedOut(...at)
       }
     }) })
     offers = can
@@ -988,6 +1024,20 @@ describe('the later card for reading every channel', () => {
     undo()
     expect(one().state).toBe(_.startsWith('another') ? 'running' : 'stopped')
     expect(kept.shown(GROUP).creator ?? {}).not.toHaveProperty('reads')
+  })
+
+  it('given right before Mousse ended, it is shown as given at a start where it doesn’t work', async () => {
+    lose = true
+    await setups.propose('lead', every())
+    const { digest } = await agree()
+    await setups.stop()
+    offers = can_t
+    start().ready()
+    await idle()
+    expect(one()).toMatchObject({ state: 'done', digest })
+    expect(words()).not.toContain('Left out')
+    expect(words()).toContain('doesn’t read other channels right now')
+    expect(await reads()).toBe(true)
   })
 
   it.each([false, true])('a lost answer and a restart give it once, and bring back nothing that was ended meanwhile: %s', async (ended) => {

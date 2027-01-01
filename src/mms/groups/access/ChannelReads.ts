@@ -207,6 +207,11 @@ export class ChannelReads {
     this.deps.changed?.(groupId)
   }
 
+  /** Whether that setup step was carried out, also when nobody heard of it and when it was taken away since. Throws while it can't be read. */
+  carriedOut(account: string, groupId: string, opId: string): boolean {
+    return this.store.load(account, groupId).done.some((one) => one.opId === opId)
+  }
+
   /** Not known counts as no. */
   async reading(groupId: string): Promise<boolean> {
     return (await this.deps.reading?.(groupId).catch(() => false)) ?? false

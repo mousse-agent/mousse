@@ -345,7 +345,7 @@ describe('The bot that made the Group, asked by its owner', () => {
 })
 
 describe('The part of a setup plan', () => {
-  const section = (reads: Pick<ChannelReads, 'approve'> = open()) => createChannelAccessSection({ groups: at.groups, reads, creators: { made: async () => undefined, giveReads: async () => undefined } })
+  const section = (reads: Pick<ChannelReads, 'approve' | 'carriedOut'> = open()) => createChannelAccessSection({ groups: at.groups, reads, creators: { made: async () => undefined, giveReads: async () => undefined, carriedOut: () => false } })
   const plan: Pick<GroupSetupPlan, 'group' | 'channels' | 'bots'> = {
     group: { groupId: GROUP },
     channels: [{ key: 'hq', name: 'hq' }, { key: 'design', name: 'design' }, { key: 'growth', name: 'growth' }],
@@ -414,8 +414,10 @@ describe('The part of a setup plan', () => {
     const reads = open()
     const own = section(reads)
     const [step] = own.steps(own.read({ reads: [{ bot: 'lead', channels: 'all' }] }, plan), names)
+    expect(reads.carriedOut('local', GROUP, id('7'))).toBe(false)
     await step!.run(run())
     expect(await reads.readable(GROUP, LEAD)).toEqual([DESIGN, GROWTH])
+    expect(open().carriedOut('local', GROUP, id('7'))).toBe(true)
   })
 })
 

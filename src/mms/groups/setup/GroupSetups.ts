@@ -40,7 +40,7 @@ export interface GroupSetupsDeps {
    */
   offers?: (groupId: string | undefined, waits: boolean) => Promise<SetupOffers>
   /** Keeps that a bot made a Group for its owner (`GroupCreators.give`). Absent: no bot gets their say. */
-  creators?: Pick<GroupCreators, 'give' | 'check'>
+  creators?: Pick<GroupCreators, 'give' | 'check' | 'carriedOut'>
   /** A card or its progress changed. */
   changed: (mousseBotId: string) => void
   now?: () => number
@@ -54,7 +54,7 @@ const KEEP = 5
 const CHANGES = 4
 
 type Step = { id: string; text: string; run(at: Run): Promise<void> }
-type Reading = { plan: GroupSetupPlan; sections: readonly GroupSetupSection[]; offers: SetupOffers; asleep: Map<string, SetupLine[]>; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
+type Reading = { plan: GroupSetupPlan; sections: readonly GroupSetupSection[]; given: ReadonlySet<string>; offers: SetupOffers; asleep: Map<string, SetupLine[]>; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
 type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean }
 
 const NONE: SetupOffers = { reads: false, sums: false, work: false }
@@ -65,8 +65,8 @@ const both = (a: Partial<SetupOffers>, b: SetupOffers): SetupOffers => ({ reads:
 const cardOf = (kept: KeptSetup): SetupOffers => both(kept.offers ?? BEFORE, { reads: true, sums: true, work: true })
 /** Whether anything of a setup depends on what can be done now. Most have nothing of it, and then nobody is asked. */
 const needs = (kept: KeptSetup) => [cardOf(kept), kept.gave].some((one) => one && Object.values(one).includes(true))
-/** The finished steps of one part, by their IDs in it. */
-const doneIn = (kept: KeptSetup, section: string) => new Set(kept.done.flatMap((id) => (id.startsWith(`${section}:`) ? [id.slice(section.length + 1)] : [])))
+/** The steps of one part, by their IDs in it. */
+const ofPart = (ids: Iterable<string>, section: string) => new Set([...ids].flatMap((id) => (id.startsWith(`${section}:`) ? [id.slice(section.length + 1)] : [])))
 
 /** What failed while the Group could be reached, because it changed meanwhile. No word follows that it works again, so none is waited for. */
 const LIVE: ReadonlySet<string | undefined> = new Set(['cannot_check', 'withdrawn', 'stale_generation', 'busy'])
@@ -187,13 +187,13 @@ export class GroupSetups {
     return shown
   }
 
-  /** Why this bot may not have a part of the plan now. `kept`: what was agreed to or is about to be, without what is done. */
-  private async refused(plan: GroupSetupPlan, sections: readonly GroupSetupSection[], mousseBotId: string, kept?: KeptSetup): Promise<string | undefined> {
+  /** Why this bot may not have a part of the plan now. `given`: at the owner's yes, the steps that need no leave any more. */
+  private async refused(plan: GroupSetupPlan, sections: readonly GroupSetupSection[], mousseBotId: string, given?: ReadonlySet<string>): Promise<string | undefined> {
     if (!('groupId' in plan.group)) return undefined
     const { groupId } = plan.group
     for (const section of sections) {
       if (plan.sections[section.id] === undefined) continue
-      const why = await section.refusal?.(plan.sections[section.id], { groupId, mousseBotId }, !kept, kept ? doneIn(kept, section.id) : new Set())
+      const why = await section.refusal?.(plan.sections[section.id], { groupId, mousseBotId }, !given, ofPart(given ?? [], section.id))
       if (why) return why
     }
     return undefined
@@ -250,9 +250,9 @@ export class GroupSetups {
     if (kept.state === 'running' && this.runs.has(setupId)) return this.show(kept, await this.lookFor(kept))
     if (kept.state === 'done' || kept.state === 'ended') throw refusal('not_found')
     const now = await this.lookFor(kept)
-    const { plan, sections, offers, digest: shown } = this.read(kept, now)
+    const { plan, sections, given, offers, digest: shown } = this.read(kept, now)
     if (shown !== digest) throw refusal(SETUP_CHANGED)
-    if (await this.refused(plan, sections, kept.mousseBotId, kept)) throw refusal('access_denied')
+    if (await this.refused(plan, sections, kept.mousseBotId, given)) throw refusal('access_denied')
     // Renamed since the card was drawn: its owner agreed to another name.
     if ('groupId' in plan.group && !kept.approved) {
       const { groupName, names, there } = await this.existing(plan, plan.group.groupId).catch((error: unknown) => {
@@ -270,7 +270,7 @@ export class GroupSetups {
     const next: KeptSetup = {
       ...current, offers, state: 'running', approved: digest, tries: 0,
       // Kept from the card it was given by, before `offers` says what this yes covers.
-      ...(current.done.includes('creator') ? { gave: current.gave ?? cardOf(current) } : {})
+      ...(given.has('creator') ? { gave: current.gave ?? cardOf(current) } : {})
     }
     delete next.stopped
     this.keep(next)
@@ -432,9 +432,7 @@ export class GroupSetups {
   private read(kept: KeptSetup, now: SetupOffers): Reading {
     // Never more than its card was written with. What can't be done any more is left out, but for what was given already.
     const offers = both(cardOf(kept), now)
-    const sections = this.deps.sections.map((section) => section.offering?.(offers, false, doneIn(kept, section.id)) ?? section)
-    const gave = kept.done.includes('creator') ? kept.gave ?? cardOf(kept) : offers
-    const plan = readPlan(kept.asked, sections)
+    const plan = readPlan(kept.asked, this.deps.sections)
     const bots = new Map(this.deps.bots().map((bot) => [bot.id, bot.name]))
     const names: SetupNames = {
       channel: (key) => kept.names[key] ?? plan.channels.find((c) => c.key === key)?.name ?? unknown(key),
@@ -445,6 +443,9 @@ export class GroupSetups {
         return name
       }
     }
+    const given = this.given(kept, plan, names)
+    const sections = this.deps.sections.map((section) => section.offering?.(offers, false, ofPart(given, section.id)) ?? section)
+    const gave = given.has('creator') ? kept.gave ?? cardOf(kept) : offers
     const shown = { ...plan, channels: plan.channels.map((c) => ({ ...c, name: names.channel(c.key) })) }
     // Only the bot that proposed it, when it is in the Group it makes: never one that the plan names for it.
     const creator = this.deps.creators && 'name' in plan.group ? plan.bots.find((bot) => bot.mousseBotId === kept.mousseBotId)?.key : undefined
@@ -480,13 +481,26 @@ export class GroupSetups {
       ...sectionSteps(plan, names, sections).map((step): Step => ({ ...step, run: (run) => step.run(this.place(run, step.id)) }))
     ]
     const asleep = new Map<string, SetupLine[]>()
-    if (creator && kept.done.includes('creator')) asleep.set(CREATOR_TITLE, [
+    if (creator && given.has('creator')) asleep.set(CREATOR_TITLE, [
       ...(gave.reads && !now.reads ? [{ text: `${names.bot(creator)} can’t read your other channels right now. ${NOT_NOW}` }] : []),
       ...(gave.work && !now.work ? [{ text: `${names.bot(creator)} can’t give work to other channels right now. ${NOT_NOW}` }] : [])
     ])
     for (const section of sections)
-      if (plan.sections[section.id] !== undefined) asleep.set(section.title, section.asleep?.(plan.sections[section.id], names, now, doneIn(kept, section.id)) ?? [])
-    return { plan, sections, offers, asleep, names, lines, steps, digest: setupDigest(kept.setupId, kept.account, plan, lines) }
+      if (plan.sections[section.id] !== undefined) asleep.set(section.title, section.asleep?.(plan.sections[section.id], names, now, ofPart(given, section.id)) ?? [])
+    return { plan, sections, given, offers, asleep, names, lines, steps, digest: setupDigest(kept.setupId, kept.account, plan, lines) }
+  }
+
+  /** The steps that are done, with those whose grant was kept right before Mousse ended, so that this setup never heard of it. */
+  private given(kept: KeptSetup, plan: GroupSetupPlan, names: SetupNames): ReadonlySet<string> {
+    const given = new Set(kept.done)
+    const groupId = this.groupOf(kept)
+    if (!groupId || !kept.approved) return given
+    const op = (stepId: string) => setupOperation(kept.setupId, stepId)
+    if (!given.has('creator') && this.deps.creators?.carriedOut(kept.account, groupId, op('creator'))) given.add('creator')
+    for (const section of this.deps.sections)
+      for (const { id } of section.carriedOut ? sectionSteps(plan, names, [section]) : [])
+        if (!given.has(id) && section.carriedOut!({ account: kept.account, groupId, opId: op(id) })) given.add(id)
+    return given
   }
 
   private place(run: Run, stepId: string): SetupStepRun {

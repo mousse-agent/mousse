@@ -77,6 +77,11 @@ export class GroupCreators {
     return proof?.still() && this.load(this.mine(), groupId)?.creator?.work ? { ...proof, work: true } : undefined
   }
 
+  /** Whether that setup step was carried out, also when nobody heard of it and when it was ended since. Throws while it can't be read. */
+  carriedOut(account: string, groupId: string, opId: string): boolean {
+    return !!this.load(account, groupId)?.used.includes(opId)
+  }
+
   /** `check` for the personal bot that asks for more: whether it is the one that made that Group. */
   async made(groupId: string, mousseBotId: string): Promise<CreatorProof | undefined> {
     const creator = this.load(this.mine(), groupId)?.creator
@@ -98,7 +103,7 @@ export class GroupCreators {
     if (!proof) throw refusal('access_denied')
     const kept = load()
     if (!proof.still() || !kept?.creator) throw refusal('withdrawn')
-    if (!kept.creator.reads) this.save({ ...kept, version: kept.version + 1, creator: { ...kept.creator, reads: true }, used: [...kept.used, opId] })
+    this.save({ ...kept, version: kept.version + 1, creator: { ...kept.creator, reads: true }, used: [...kept.used, opId] })
   }
 
   /** Whether it is kept as that bot, for what a turn is offered. It allows nothing: `check` does. */

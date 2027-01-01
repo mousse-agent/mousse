@@ -76,6 +76,11 @@ export interface GroupSetupSection<T = unknown> {
    * card said it. Absent: nothing of this part depends on that.
    */
   offering?(offers: SetupOffers, fresh: boolean, done?: ReadonlySet<string>): GroupSetupSection<T>
+  /**
+   * Whether the step with that operation ID was carried out, from what is kept here. Mousse can end before the setup notes it,
+   * and then it is as given as what is in `done`. Absent: only `done` says so.
+   */
+  carriedOut?(at: Pick<SetupStepRun, 'account' | 'groupId' | 'opId'>): boolean
   /** What was given already and does nothing now. It is shown with the lines and is no part of a yes, as it gives nothing. */
   asleep?(part: T, names: SetupNames, now: SetupOffers, done: ReadonlySet<string>): SetupLine[]
 }

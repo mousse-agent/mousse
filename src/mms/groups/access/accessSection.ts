@@ -10,8 +10,8 @@ import { mustBe, type ChannelReads } from './ChannelReads'
 
 export interface ChannelAccessSectionDeps {
   groups: Pick<GroupService, 'call'>
-  reads: Pick<ChannelReads, 'approve'>
-  creators: Pick<GroupCreators, 'made' | 'giveReads'>
+  reads: Pick<ChannelReads, 'approve' | 'carriedOut'>
+  creators: Pick<GroupCreators, 'made' | 'giveReads' | 'carriedOut'>
 }
 
 const TRIES = 3
@@ -169,6 +169,7 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
         }] : [])
       ]
     },
+    carriedOut: ({ account, groupId, opId }) => deps.reads.carriedOut(account, groupId, opId) || deps.creators.carriedOut(account, groupId, opId),
     asleep: ({ reads, everyChannel }, names, now, done) => now.reads ? [] : [
       ...reads.filter(({ bot }) => done.has(`reads:${bot}`)).map(({ bot }) => ({
         text: `${names.bot(bot)} doesn’t read other channels right now. ${NOT_NOW} Channel info shows what you allowed, and Stop ends it.`
