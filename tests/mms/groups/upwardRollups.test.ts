@@ -26,6 +26,8 @@ let home: string, group: FakeGroup, now: number, mayRead: ChannelSchedulesDeps['
 let read: [string | undefined, string][][], write: () => string
 let scheduler: ScheduledJobService, schedules: ChannelSchedules
 const vault = osVault()
+/** Undefined: as the app has it. */
+let sumsOthers: boolean | undefined
 
 const change = (more: Partial<RollupScheduleChange> = {}): RollupScheduleChange => ({
   groupId: GROUP, channelId: LEAD, memberId: ME, account: 'local', opId: OP, instanceId: 'pi', model: 'chat', from: [DESIGN, SITE],
@@ -68,7 +70,8 @@ function start() {
     rights: async () => { throw new Error('a rollup asks no bot') },
     mayRead: async (at) => (await mayRead?.(at)) ?? false,
     rollups: new ScheduledRollups({ rollups, label: () => 'Chat model', root: join(home, 'rollups'), codec: () => vault }),
-    codec: () => vault
+    codec: () => vault,
+    ...(sumsOthers === undefined ? {} : { sumsOthers })
   })
   scheduler.setChannelRunner(schedules)
 }
@@ -80,6 +83,7 @@ beforeEach(() => {
   group.say(SITE, 'The page is live', BO)
   now = Date.now()
   mayRead = undefined
+  sumsOthers = true
   read = []
   // No two answers are the same, as with a real model.
   write = () => 'Summary ' + read.length
@@ -348,6 +352,20 @@ describe('the Group changes between the last check and the send', () => {
     expect((await only()).from).toBeUndefined()
     await schedules.remove(at)
     expect((await schedules.listRollups({ groupId: GROUP, channelId: LEAD, memberId: ME })).schedules).toEqual([])
+  })
+
+  it('stays off as the app has it, also where client and server could do it, and keeps what was saved', async () => {
+    await due()
+    const before = await only()
+    sumsOthers = undefined
+    start()
+    const list = await schedules.listRollups({ groupId: GROUP, channelId: LEAD, memberId: ME })
+    expect(list.others).toBeUndefined()
+    expect(await schedules.others(GROUP, true)).toBe(false)
+    await expect(schedules.saveRollup(change({ opId: hex(32) }))).rejects.toMatchObject({ code: 'schedule_refused' })
+    await scheduler.tickNow()
+    expect(read).toEqual([])
+    expect(await only()).toMatchObject({ id: before.id, from: before.from, paused: false, skipped: { reason: expect.stringContaining('don’t work') } })
   })
 
   it('does not ask a Group again that can’t promise it', async () => {

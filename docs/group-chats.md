@@ -385,7 +385,8 @@ copies the complete format is left out. This only prevents loops: it proves noth
 or takes no right.
 
 **Channels to sum up** in the same dialog names up to 16 other channels, and the summary of them is posted in this one. So
-a team's channel can report to the one above it. This needs a Groups client and a server that can hold a post to who was
+a team's channel can report to the one above it. This is off (`SUMS_OTHERS_ON` in `ChannelSchedules.ts`), whatever client and
+server can do. It also needs a Groups client and a server that can hold a post to who was
 checked (`groups.send.guarded`). Without that client no other channel can be added, a schedule that has some posts nothing and
 says why, and a setup can't have such a summary:
 

@@ -29,11 +29,19 @@ export interface ChannelSchedulesDeps {
    * can't tell, only a channel's own people may.
    */
   mayRead?: (at: { groupId: string; channelId: string; memberId: string }) => Promise<boolean>
+  /** `SUMS_OTHERS_ON`, but for tests. */
+  sumsOthers?: boolean
   /** Whether a bot of this computer listens there (`GroupResponders.listensAt`). `no`: also one that another computer runs. */
   listens?: (groupId: string, seat: { botId: string; channelId: string }) => 'yes' | 'no' | 'later'
   codec?: () => SecretCodec
   now?: () => number
 }
+
+/**
+ * Summaries of other channels are off. A client and a server that could hold them to their readers turn nothing on by
+ * themselves. What was saved stays, posts nothing and says so.
+ */
+const SUMS_OTHERS_ON: boolean = false
 
 /** What the OS vault keeps closed (`ScheduledJobChannel.sealed`). */
 type Kept = { v: 1 | 2; channelId: string; memberId: string } & (Asks | Posts)
@@ -172,9 +180,10 @@ export class ChannelSchedules implements ScheduledChannelRunner {
 
   /**
    * Whether a summary of other channels can be posted in that Group only to who was checked. Rejects while that can't be told;
-   * `waits`: a run or a setup's step then goes on at the next word that it may.
+   * `waits`: a run or a setup's step then goes on at the next word that it may. Without a Group none can.
    */
-  private async others(groupId: string, waits: boolean): Promise<boolean> {
+  async others(groupId: string | undefined, waits: boolean): Promise<boolean> {
+    if (!(this.deps.sumsOthers ?? SUMS_OTHERS_ON)) return false
     return this.deps.groups.offersIn(groupId, 'groups.send.guarded', waits)
   }
 
@@ -302,14 +311,14 @@ export class ChannelSchedules implements ScheduledChannelRunner {
   // ---------- a run ----------
 
   /** Whether an occurrence still waits for its bot. `GroupResponders` tells when that bot listens. Only the timer ends the wait: the clock can be set back or forward meanwhile. */
-  private holds(jobId: string, at: string): boolean {
+  private holds(jobId: string, groupId: string, at: string): boolean {
     const before = this.held.get(jobId)
     if (before?.at === at) return !before.over
     this.unhold(jobId)
     const hold: { at: string; over: boolean; timer?: NodeJS.Timeout } = { at, over: false }
     hold.timer = setTimeout(() => {
       hold.over = true
-      this.deps.jobs.ready(this.deps.jobs.list().find((job) => job.id === jobId)?.channel?.groupId)
+      this.deps.jobs.ready(groupId)
     }, HOLD_MS)
     hold.timer.unref()
     this.held.set(jobId, hold)
@@ -331,7 +340,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const { groupId } = channel
     const { channelId, botId } = kept
     const listens = () => (botId ? this.deps.listens?.(groupId, { botId, channelId }) : undefined)
-    if (listens() === 'later' && this.holds(jobId, at)) return this.waits('bot_not_listening')
+    if (listens() === 'later' && this.holds(jobId, groupId, at)) return this.waits('bot_not_listening')
     try {
       const place = { ...kept, groupId }
       const capabilities = await this.deps.groups.capabilities()

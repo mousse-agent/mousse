@@ -2420,7 +2420,7 @@ export class MmsProfileServices {
         responders: this.groupResponders,
         waits: (groupId, error) => this.groups.waitsFor(groupId, error),
         offers: async (groupId, waits) => ({
-          reads: await reading(groupId, waits), sums: await this.groups.offersIn(groupId, 'groups.send.guarded', waits), work: HANDOFFS_ON
+          reads: await reading(groupId, waits), sums: await this.channelSchedules.others(groupId, waits), work: HANDOFFS_ON
         }),
         sections: setupSections({
           settings: createSettingsSection({ groups: this.groups }),
