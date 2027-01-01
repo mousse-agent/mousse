@@ -62,28 +62,41 @@ function readErrorMessage(body) {
 
 function readErrorCode(body) {
   if (!body) return undefined
-  const direct = readStringField(body, 'code', 'tag', 'type')
-  if (direct) return direct.toUpperCase()
   if (body.error && typeof body.error === 'object') {
     const nested = readStringField(body.error, 'code', 'type', 'tag')
-    if (nested) return nested.toUpperCase()
+    if (nested && nested.toUpperCase() !== 'ERROR') return nested.toUpperCase()
   }
+  const direct = readStringField(body, 'code', 'tag')
+  if (direct) return direct.toUpperCase()
+  const topType = readStringField(body, 'type')
+  if (topType && topType.toUpperCase() !== 'ERROR') return topType.toUpperCase()
   return undefined
+}
+
+function safeIso(ms) {
+  if (!Number.isFinite(ms)) return undefined
+  const d = new Date(ms)
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
 
 function readResetAt(body, headers) {
   const fromBody =
     readStringField(body, 'resetAt', 'reset_at') ??
     (body?.error && typeof body.error === 'object' ? readStringField(body.error, 'resetAt', 'reset_at') : undefined)
-  if (fromBody && Number.isFinite(Date.parse(fromBody))) return new Date(Date.parse(fromBody)).toISOString()
+  if (fromBody) {
+    const iso = safeIso(Date.parse(fromBody))
+    if (iso) return iso
+  }
   const header = headers?.get?.('x-ratelimit-reset') ?? headers?.get?.('x-budget-reset')
   if (typeof header === 'string' && header.trim()) {
     if (/^\d+$/.test(header.trim())) {
       const epoch = Number(header.trim())
       const ms = epoch > 1e12 ? epoch : epoch * 1000
-      if (Number.isFinite(ms)) return new Date(ms).toISOString()
-    } else if (Number.isFinite(Date.parse(header.trim()))) {
-      return new Date(Date.parse(header.trim())).toISOString()
+      const iso = safeIso(ms)
+      if (iso) return iso
+    } else {
+      const iso = safeIso(Date.parse(header.trim()))
+      if (iso) return iso
     }
   }
   return undefined
@@ -279,7 +292,7 @@ export async function executeParallelSearch(params, options = {}) {
 
   const numResults = Math.max(1, Math.min(20, Math.floor(Number(params.numResults)) || 8))
   const timeoutMs = Math.max(1, Math.min(60_000, Math.floor(Number(params.timeoutMs)) || 25_000))
-  const mode = params.type === 'fast' ? 'fast' : params.type === 'deep' ? 'advanced' : 'basic'
+  const mode = params.type === 'deep' ? 'advanced' : 'fast'
 
   const requestBody = {
     objective: query,

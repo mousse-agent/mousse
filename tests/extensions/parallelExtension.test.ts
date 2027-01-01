@@ -236,10 +236,10 @@ describe('standalone mousse.parallel package and REST error mapping', () => {
       advanced_settings: { max_results: 5 }
     })
 
-    // 200 empty results counts as ok
+    // 200 empty results counts as ok (default `auto` mode uses cost-efficient `fast` mode)
     nextReply = { status: 200, body: { results: [] } }
     const emptyOk = await executeParallelSearch(
-      { query: 'nothing', numResults: 4, maxChars: 4000, type: 'fast', credential: { secret: 'p-key-1' } },
+      { query: 'nothing', numResults: 4, maxChars: 4000, type: 'auto', credential: { secret: 'p-key-1' } },
       { fetchImpl, now }
     )
     expect(emptyOk).toEqual({ status: 'ok', engine: 'parallel', results: [] })
@@ -262,11 +262,11 @@ describe('standalone mousse.parallel package and REST error mapping', () => {
         expected: { status: 'error', kind: 'key_exhausted', resetAt: '2027-02-01T00:00:00.000Z' }
       },
       {
-        name: '402 verified org credit exhaustion with org_id',
+        name: '402 verified org credit exhaustion with type:error envelope and org_id',
         reply: {
           status: 402,
-          headers: { 'x-parallel-org-id': 'org_42' },
-          body: { error: { code: 'INSUFFICIENT_CREDITS', message: 'Workspace credits depleted' } }
+          headers: { 'x-parallel-org-id': 'org_42', 'x-ratelimit-reset': '99999999999999999999' },
+          body: { type: 'error', error: { code: 'INSUFFICIENT_CREDITS', message: 'Workspace credits depleted' } }
         },
         expected: { status: 'error', kind: 'scope_exhausted', scopeId: 'org_42' }
       },
@@ -529,5 +529,6 @@ describe('Parallel end-to-end lifecycle alongside Exa with zero core branches', 
     expect(store.getInstalled(PARALLEL_EXT_ID)).toBeUndefined()
     expect(router.getSelection()).toEqual({ mode: 'free' })
     expect(availability.getRouteStatus(PARALLEL_PROVIDER_KEY)).toBeUndefined()
+    expect(secrets.readPool(PARALLEL_EXT_ID, 'apiKeys')).toBeUndefined()
   })
 })
