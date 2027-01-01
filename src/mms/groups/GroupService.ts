@@ -2243,6 +2243,14 @@ export class GroupService {
     this.relist()
   }
 
+  /**
+   * Whoever does more than one request waits for that Group after `error`, and goes on at the next word (`mayWorkNow`). Not every
+   * request keeps its own failure, and one that is kept already changes nothing here.
+   */
+  waitsFor(groupId: string | undefined, error: unknown) {
+    this.failedOnce(this.session, { groupId }, error)
+  }
+
   private failedOnce(session: Session | undefined, input: unknown, error: unknown) {
     const code = error instanceof DomainRpcError ? error.code : session ? '' : 'unavailable'
     if (this.disposed || !CAN_PASS.has(code)) return

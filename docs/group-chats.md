@@ -462,6 +462,7 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
 - Each write is kept before it is sent, closed by the OS vault. After a lost answer or a restart the same one is sent again,
   so nothing is made twice. A step that nobody refused goes on by itself when the Groups can be reached again, five times at
   most. After that, and after a refusal, the card says where it stopped, and **Try again** does only what is left.
+  It is there too while a setup waits, as no word may ever come that the Group works again.
 - **Stop here** takes nothing back: what was made stays, and is changed or removed in the Group as usual.
 - Work that a bot hands to another channel is not part of a plan yet (`SECTIONS_OFF` in `src/mms/groups/setup/sections.ts`).
 

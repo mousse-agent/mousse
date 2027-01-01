@@ -2414,6 +2414,7 @@ export class MmsProfileServices {
         creators: this.groupCreators,
         models: () => responderModels(harness).list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
         responders: this.groupResponders,
+        waits: (groupId, error) => this.groups.waitsFor(groupId, error),
         offers: async (groupId, waits) => ({
           reads: await reading(groupId, waits), sums: await this.groups.offersIn(groupId, 'groups.send.guarded', waits), work: HANDOFFS_ON
         }),

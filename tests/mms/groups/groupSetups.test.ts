@@ -181,6 +181,7 @@ const plan = (more: Record<string, unknown> = {}) => ({
 })
 
 let root: string, world: FakeWorld, setups: GroupSetups, sections: GroupSetupSection[], names: Record<string, string>, creators: GroupSetupsDeps['creators']
+let waits: GroupSetupsDeps['waits']
 /** What the Groups client and the Group's server can do. Undefined: that can't be told now. */
 let offers: SetupOffers | undefined
 /** Asked instead of `offers`. */
@@ -199,7 +200,7 @@ function start(): GroupSetups {
       if (!offers) throw no('unavailable')
       return offers
     },
-    models: () => [{ instanceId: 'claude', model: 'small', label: 'Small' }], responders: world.responders, changed: () => undefined
+    models: () => [{ instanceId: 'claude', model: 'small', label: 'Small' }], responders: world.responders, changed: () => undefined, waits: (groupId, error) => waits?.(groupId, error)
   } satisfies GroupSetupsDeps)
   open.push(setups)
   return setups
@@ -225,6 +226,7 @@ beforeEach(() => {
   world = new FakeWorld()
   sections = []
   creators = undefined
+  waits = undefined
   offers = { reads: false, sums: false, work: false }
   asks = undefined
   names = { lead: 'Atlas', design: 'Iris' }
@@ -389,6 +391,57 @@ describe('what goes wrong on the way', () => {
     }
     expect(asked).toBe(5)
     expect(one().state).toBe('stopped')
+  })
+
+  it.each(['pass_expired', 'rate_limited', 'unavailable'])('when no word comes after %s, its card says that it waits, and Try again goes on, making nothing twice', async (code) => {
+    await setups.propose('lead', plan())
+    let fail = true, asked = 0
+    const heard: unknown[] = []
+    waits = (groupId, error) => void heard.push([groupId, (error as { code?: string }).code])
+    world.before = (m) => { if (m === 'groups.personal.add') { asked++; if (fail) throw no(code) } }
+    await agree()
+    await vi.waitFor(() => expect(one()).toMatchObject({ state: 'running', waits: true }))
+    // The failure is told on, so that what brings word can.
+    expect(heard).toEqual([[GROUP, code]])
+    expect(one().steps.find((step) => step.id === 'bot:lead')).toMatchObject({ state: 'uncertain', reason: code })
+    // Any number of presses while it fails: one try each, and it never uses up its tries.
+    for (let n = 2; n < 9; n++) {
+      await setups.approve({ setupId: one().setupId, digest: one().digest })
+      await vi.waitFor(() => expect([asked, one().waits]).toEqual([n, true]))
+    }
+    fail = false
+    await setups.approve({ setupId: one().setupId, digest: one().digest })
+    await vi.waitFor(() => expect(one().state).toBe('done'))
+    expect(one().waits).toBeUndefined()
+    expect(world.writes.filter((m) => m === 'groups.create' || m === 'groups.channels.create')).toHaveLength(3)
+    expect(world.bots.map((b) => b.mousseBotId)).toEqual(['lead', 'design'])
+  })
+
+  it('Try again of one that waits gives no yes: what changed since stops it, to be read first', async () => {
+    await setups.propose('lead', plan())
+    world.before = (m) => { if (m === 'groups.personal.add') throw no('unavailable') }
+    await agree()
+    await vi.waitFor(() => expect(one().waits).toBe(true))
+    names.design = 'Somebody else'
+    world.before = () => undefined
+    const { setupId, digest } = one()
+    await setups.approve({ setupId, digest })
+    await vi.waitFor(() => expect(one().state).toBe('stopped'))
+    expect(world.bots).toEqual([])
+  })
+
+  it('goes on when Plus was linked again before the run from before had ended', async () => {
+    await setups.propose('lead', plan())
+    let fail = true
+    world.before = (m) => { if (m === 'groups.personal.add' && fail) throw no('pass_expired') }
+    await agree()
+    await vi.waitFor(() => expect(one().waits).toBe(true))
+    fail = false
+    const ended = setups.stop()
+    setups.ready()
+    await ended
+    await vi.waitFor(() => expect(one().state).toBe('done'))
+    expect(world.bots.map((b) => b.mousseBotId)).toEqual(['lead', 'design'])
   })
 
   it('goes on after word that came while it was still running, and is not told again', async () => {
@@ -751,6 +804,27 @@ describe('what the Groups client can’t do yet', () => {
     expect(did).toEqual(kind === 'reads' ? ['reads'] : [])
   })
 
+  it.each(['stale_generation', 'cannot_check'])('a question that only came too late (%s) is asked again at once, with no word, and a few times at most', async (code) => {
+    offers = can
+    const { setupId, digest } = await setups.propose('lead', plan({ sections: summing }))
+    let asked = 0, late = 1
+    asks = async () => {
+      if (++asked > 1 && late-- > 0) throw no(code)
+      return can
+    }
+    await setups.approve({ setupId, digest })
+    await vi.waitFor(() => expect(one().state).toBe('done'))
+
+    late = Infinity
+    asked = 0
+    const next = await setups.propose('lead', plan({ group: { name: 'Next' }, sections: summing }))
+    asked = 0
+    await setups.approve({ setupId: next.setupId, digest: next.digest })
+    const state = () => setups.list('lead').find((each) => each.setupId === next.setupId)!.state
+    await vi.waitFor(() => expect(state()).toBe('stopped'))
+    expect(asked).toBeLessThanOrEqual(8)
+  })
+
   it('a list that can’t be told while a setup runs changes nothing of it', async () => {
     offers = can
     const { setupId, digest } = await setups.propose('lead', plan({ sections: reading }))
@@ -877,6 +951,28 @@ describe('what the Groups client can’t do yet', () => {
       expect(state()).toBe('done')
       expect(did).toEqual(['reads'])
       expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a step whose own request keeps no failure still hears when the way is good again, and stops after a few tries', async () => {
+      waits = (groupId, error) => service.waitsFor(groupId, error)
+      let tried = 0, fail = true
+      // As `groups.personal.add` or the rights of a bot do.
+      atStep = async () => { tried++; if (fail) throw no('unavailable') }
+      await agreed(() => undefined)
+      await minutes(1)
+      // The client made the watch again and said so: no help, and no timer.
+      expect(tried).toBeGreaterThan(1)
+      expect(tried).toBeLessThanOrEqual(5)
+      const before = tried
+      await minutes(10)
+      expect(tried).toBe(before)
+      expect(vi.getTimerCount()).toBe(0)
+      fail = false
+      const { setupId, digest } = setups.list('lead', { get: () => can })[0]!
+      await setups.approve({ setupId, digest })
+      await minutes(1)
+      expect(state()).toBe('done')
+      expect(did).toEqual(['reads'])
     })
 
     it('a watch that ends during that wait leads back to making the connection, and on from there', async () => {
@@ -1088,6 +1184,27 @@ describe('the later card for reading every channel', () => {
     expect(await kept.toGiveWork(GROUP, LEAD)).toBeUndefined()
     expect(kept.shown(GROUP).creator).not.toHaveProperty('work')
     await expect(setups.propose('lead', every(), from)).rejects.toThrow('already')
+  })
+
+  it.each([['only another Group', false], ['this bot’s say', true]])('a change of %s while its owner’s yes is checked: a clear no alone ends the card', async (_, own) => {
+    await setups.propose('lead', every())
+    const OTHER = hex(77)
+    let once = true
+    world.before = (method) => {
+      if (method !== 'groups.info' || !once) return
+      once = false
+      if (own) kept.end({ groupId: GROUP, account: 'acc', botId: LEAD })
+      else kept.give({ ...step, groupId: OTHER, opId: 'elsewhere' }, () => true)
+    }
+    const { setupId, digest } = one()
+    if (own) {
+      await expect(setups.approve({ setupId, digest })).rejects.toMatchObject({ code: 'access_denied' })
+      expect(one().state).toBe('ended')
+      return
+    }
+    await setups.approve({ setupId, digest })
+    await vi.waitFor(() => expect(one().state).toBe('done'))
+    expect(await reads()).toBe(true)
   })
 
   it('can’t be had by another bot, in a new Group, or where it doesn’t work or that isn’t known', async () => {

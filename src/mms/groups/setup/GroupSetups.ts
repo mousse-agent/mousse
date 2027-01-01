@@ -42,6 +42,8 @@ export interface GroupSetupsDeps {
   offers?: (groupId: string | undefined, waits: boolean) => Promise<SetupOffers>
   /** Keeps that a bot made a Group for its owner (`GroupCreators.give`). Absent: no bot gets their say. */
   creators?: Pick<GroupCreators, 'give' | 'check' | 'carriedOut'>
+  /** A setup waits for word (`ready`) after that failure. Without this only what failed in a request that is kept brings any. */
+  waits?: (groupId: string | undefined, error: unknown) => void
   /** A card or its progress changed. */
   changed: (mousseBotId: string) => void
   now?: () => number
@@ -66,8 +68,8 @@ const nextEvent = () => {
     wait: async () => { if (!came) await new Promise<void>((resolve) => { go = resolve }); go = undefined }
   }
 }
-/** `watching`: the Group it has a live connection to. `retry`: only for making that. `event`: word that it may work, the connection's end, or its own. */
-type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean; retry: GroupRetry; event: ReturnType<typeof nextEvent>; watching?: string }
+/** `watching`: the Group it has a live connection to. `retry`: only for making that. `event`: word that it may work, the connection's end, its owner's Try again, or its own end. `waiting`: nothing is done until one of them. */
+type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean; retry: GroupRetry; event: ReturnType<typeof nextEvent>; waiting: boolean; watching?: string }
 
 const NONE: SetupOffers = { reads: false, sums: false, work: false }
 /** For a setup from before this was kept with it. Its card spoke of giving work while no bot could, so that counts as no. */
@@ -103,10 +105,11 @@ const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'can
  * - A step that nobody refused goes on by itself when there is word that the Groups may work again, or at once when the
  *   Group only changed meanwhile, `TRIES` times in all. After that, and after a refusal, it stops, says at what, and only
  *   its owner goes on. What was made stays.
+ * - Word may never come. So while one waits, its card says at what (`waits`), and its owner can have it tried again at once.
  */
 export class GroupSetups {
   private readonly store: SetupStore
-  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; tell(): void }>()
+  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; at: Run; tell(): void }>()
   private stopping = false
 
   constructor(private readonly deps: GroupSetupsDeps) {
@@ -266,7 +269,17 @@ export class GroupSetups {
   async approve({ setupId, digest }: { setupId: string; digest: string }): Promise<GroupSetup> {
     const account = this.mine()
     const kept = this.find(account, setupId)
-    if (kept.state === 'running' && this.runs.has(setupId)) return this.show(kept, await this.lookFor(kept))
+    if (kept.state === 'running') {
+      // It was agreed to already, and nothing is added: its owner only ends the wait. What changed since stops it, to be read.
+      const going = this.runs.get(setupId)
+      if (!going) this.start({ ...kept, tries: 0 })
+      else if (going.over.signal.aborted) void going.done.then(() => this.ready())
+      else if (going.at.waiting) {
+        this.note(going.at, { tries: 0 })
+        going.tell()
+      }
+      return this.show(this.find(account, setupId), await this.lookFor(kept))
+    }
     if (kept.state === 'done' || kept.state === 'ended') throw refusal('not_found')
     const now = await this.lookFor(kept)
     const { plan, sections, given, offers, digest: shown } = this.read(kept, now)
@@ -333,8 +346,10 @@ export class GroupSetups {
     for (const kept of waiting) {
       const run = this.runs.get(kept.setupId)
       // It can be about to wait for what is just told. Nobody tells it a second time.
-      if (run) run.tell()
-      else this.start(kept)
+      if (!run) this.start(kept)
+      // It is being ended, as when Plus was linked again at once: what is agreed to goes on right after.
+      else if (run.over.signal.aborted) void run.done.then(() => this.ready())
+      else run.tell()
     }
   }
 
@@ -370,9 +385,9 @@ export class GroupSetups {
       event.tell()
     }
     over.signal.addEventListener('abort', tell, { once: true })
-    const run = { over, done: Promise.resolve(), tell }
+    const at: Run = { kept, signal: over.signal, still, retry, event, waiting: false }
+    const run = { over, done: Promise.resolve(), at, tell }
     this.runs.set(setupId, run)
-    const at: Run = { kept, signal: over.signal, still, retry, event }
     run.done = this.go(at).catch((error: unknown) => {
       // The disk did not take how far it came. The kept writes make it safe to go on from what is there.
       console.warn('[groups] a setup paused', { code: codeOf(error) })
@@ -396,7 +411,7 @@ export class GroupSetups {
           } catch (error) {
             if (run.still()) this.failed(run, step.id, error)
             // The Group only changed: at once. Without its watch: back to making the connection.
-            if (!(await this.goesOn(run, LIVE.has(run.kept.stopped?.code) || this.cutOff(run)))) return
+            if (!(await this.goesOn(run, error, LIVE.has(run.kept.stopped?.code) || this.cutOff(run)))) return
             // Who its owner is there is read again.
             run.watching = undefined
             continue steps
@@ -414,8 +429,13 @@ export class GroupSetups {
   }
 
   /** After a failure: whether it is tried again. Not `atOnce`: after an event, and never on a timer. */
-  private async goesOn(run: Run, atOnce: boolean): Promise<boolean> {
-    if (run.kept.state === 'running' && run.still() && !atOnce) await run.event.wait()
+  private async goesOn(run: Run, error: unknown, atOnce: boolean): Promise<boolean> {
+    if (run.kept.state === 'running' && run.still() && !atOnce) {
+      this.deps.waits?.(this.groupOf(run.kept), error)
+      run.waiting = true
+      await run.event.wait()
+      run.waiting = false
+    }
     return run.kept.state === 'running' && run.still()
   }
 
@@ -436,7 +456,7 @@ export class GroupSetups {
       } catch (error) {
         // Not a broken way: the Group said no, or not now.
         if (run.still()) this.failed(run, next, error)
-        if (await this.goesOn(run, LIVE.has(run.kept.stopped?.code))) continue
+        if (await this.goesOn(run, error, LIVE.has(run.kept.stopped?.code))) continue
         return undefined
       }
       if (!run.still()) return undefined
@@ -454,13 +474,13 @@ export class GroupSetups {
       } catch (error) {
         // Another version of Mousse, or a renamed bot: its owner reads the card again.
         if (run.still()) this.failed(run, codeOf(error) === SETUP_CHANGED ? '' : next, error)
-        if (await this.goesOn(run, false)) continue
+        if (await this.goesOn(run, error, false)) continue
         return undefined
       }
       // Its card has more than what always works, and that can't be told yet, as while the client starts. The watch stays open
       // meanwhile: the client makes it again for such a failure and then says so, and its end leads back to making a connection.
       this.failed(run, next, unknown)
-      if (!(await this.goesOn(run, this.cutOff(run)))) return undefined
+      if (!(await this.goesOn(run, unknown, LIVE.has(codeOf(unknown)) || this.cutOff(run)))) return undefined
     }
   }
 
@@ -491,10 +511,16 @@ export class GroupSetups {
   private async connected(run: Run, stepId: string): Promise<void> {
     for (;;) {
       try {
-        return await this.connect(run)
+        await this.connect(run)
+        run.waiting = false
+        return
       } catch (error) {
         const code = codeOf(error)
-        if (!run.still() || !BROKEN.has(code)) throw error
+        if (!run.still() || !BROKEN.has(code)) {
+          run.waiting = false
+          throw error
+        }
+        run.waiting = true
         if (run.kept.stopped?.step !== stepId || run.kept.stopped.code !== code) this.note(run, { stopped: { step: stepId, code: String(code), passing: true } })
         await run.retry.wait()
         if (!run.still()) throw error
@@ -836,7 +862,9 @@ export class GroupSetups {
     })
     const next = steps.find((step) => step.state === 'waiting')
     if (next && kept.state === 'running' && !stopped) next.state = 'running'
-    return { ...base, state: kept.state, digest: reading.digest, steps,
+    // Without a run nothing is done either, as after a fault of the disk.
+    const waits = kept.state === 'running' && (this.runs.get(setupId)?.at.waiting ?? true)
+    return { ...base, state: kept.state, ...(waits ? { waits } : {}), digest: reading.digest, steps,
       lines: reading.lines.map(({ title, lines }) => ({ title, lines: [...lines, ...(reading.asleep.get(title) ?? [])] })) }
   }
 }

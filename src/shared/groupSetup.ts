@@ -63,6 +63,8 @@ export type GroupSetup = {
   mousseBotId: string
   botName: string
   state: GroupSetupState
+  /** While `running`: it does nothing until the Group can be reached or its owner presses Try again. */
+  waits?: true
   /** Covers the plan, every line shown and the account: a yes counts for exactly this. */
   digest: string
   groupName: string
@@ -78,7 +80,7 @@ export const SETUP_CHANGED = 'setup_changed'
 export type GroupSetupCalls = {
   /** Of one personal bot, newest first. */
   'groups.setup.list': [{ mousseBotId: string }, { setups: GroupSetup[] }]
-  /** The owner's yes to what `digest` covers. After `stopped` the same call goes on with what is left, never with more. */
+  /** The owner's yes to what `digest` covers. After `stopped`, or while it `waits`, the same call goes on with what is left, never with more. */
   'groups.setup.approve': [{ setupId: string; digest: string }, GroupSetup]
   'groups.setup.end': [{ setupId: string }, GroupSetup]
 }

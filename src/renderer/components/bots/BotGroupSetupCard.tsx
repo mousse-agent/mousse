@@ -100,7 +100,8 @@ export function BotGroupSetupCard({ botId, botName }: { botId: string; botName: 
 
   const going = setup?.state === 'running'
   const stopped = setup?.state === 'stopped'
-  const title = !setup ? '' : going ? `Setting up ${setup.groupName}` : stopped ? `${setup.groupName} isn’t finished` : `${botName} wants to set up ${setup.groupName}`
+  const again = stopped || !!setup?.waits
+  const title = !setup ? '' : setup.waits ? `${setup.groupName} isn’t finished yet` : going ? `Setting up ${setup.groupName}` : stopped ? `${setup.groupName} isn’t finished` : `${botName} wants to set up ${setup.groupName}`
   const progress = setup && (going || stopped)
   return (
     <NeedsYouItem itemKey={`group-setup:${setup?.setupId ?? ''}`} line={title}>
@@ -125,9 +126,9 @@ export function BotGroupSetupCard({ botId, botName }: { botId: string; botName: 
             <button type="button" className="composer-question-btn is-quiet" disabled={busy} onClick={() => void answer(false)}>
               {going || stopped ? 'Stop here' : 'Not now'}
             </button>
-            {!going && setup.digest ? (
+            {(!going || setup.waits) && setup.digest ? (
               <button type="button" className="composer-question-btn is-primary" disabled={busy} onClick={() => void answer(true)}>
-                {stopped ? 'Try again' : 'Allow once'}
+                {again ? 'Try again' : 'Allow once'}
               </button>
             ) : null}
           </div>
