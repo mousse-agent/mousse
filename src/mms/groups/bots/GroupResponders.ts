@@ -62,8 +62,8 @@ export interface GroupRespondersDeps {
   reads?: Pick<ChannelReads, 'pin' | 'words'>
   /** Which bot made a Group for its owner. Asked only for what its owner asks it in their own words. */
   creators?: Pick<GroupCreators, 'check'>
-  /** Whether the client posts only at the revision an answer was checked at. Without that nothing of other channels is read. */
-  guarded?: () => Promise<boolean>
+  /** Whether the client and that Group's server post only at the revision an answer was checked at. Without that nothing of other channels is read. */
+  guarded?: (groupId: string) => Promise<boolean>
   /** As many bots as one message can ask in that Group now. Undefined: any number. */
   mostAsked?: (groupId: string) => number | undefined
   /**
@@ -1576,7 +1576,7 @@ export class GroupResponders {
     if (!reads || (!permit.creator && !reads.pin(groupId, botId))) return undefined
     if (run.unread === messageId) return ELSEWHERE_UNREAD
     try {
-      if (apart || this.unguarded.has(groupId) || !(await this.deps.guarded?.())) return ELSEWHERE_UNREAD
+      if (apart || this.unguarded.has(groupId) || !(await this.deps.guarded?.(groupId))) return ELSEWHERE_UNREAD
       return await reads.words(groupId, botId, permit.info.revision, permit.still, permit.creator)
     } catch (error) {
       if (codeOf(error) === 'withdrawn' || !permit.still()) throw refusal('withdrawn')

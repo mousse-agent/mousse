@@ -2204,13 +2204,8 @@ export class MmsProfileServices {
       const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
       return current === owner ? owner : undefined
     }
-    /** What the Groups client offers now. A list that is empty means that it did not start. */
-    const clientOffers = async (op: string) => {
-      const listed = await this.groups.listed()
-      if (!listed.length) throw new DomainRpcError('unavailable', 'Group request could not be completed')
-      return listed.includes(op)
-    }
-    const reading = () => clientOffers('groups.bots.reply.guarded')
+    /** Bots' answers there reach only who was checked. Without that nothing of other channels is read. */
+    const reading = (groupId: string | undefined, waits = false) => this.groups.offersIn(groupId, 'groups.bots.reply.guarded', waits)
     this.channelReads = new ChannelReads({
       reading,
       groups: this.groups,
@@ -2293,7 +2288,7 @@ export class MmsProfileServices {
         // They only put a card before the owner, in their private chat.
         ...(this.groupCreators.is(groupId, botId) ? BOT_GROUP_SETUP_TOOLS : [])
       ],
-      guarded: async () => (await this.groups.listed()).includes('groups.bots.reply.guarded'),
+      guarded: reading,
       rights: groupId => this.groups.responderRights(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
@@ -2419,7 +2414,9 @@ export class MmsProfileServices {
         creators: this.groupCreators,
         models: () => responderModels(harness).list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
         responders: this.groupResponders,
-        offers: async () => ({ reads: await reading(), sums: await clientOffers('groups.send.guarded'), work: HANDOFFS_ON }),
+        offers: async (groupId, waits) => ({
+          reads: await reading(groupId, waits), sums: await this.groups.offersIn(groupId, 'groups.send.guarded', waits), work: HANDOFFS_ON
+        }),
         sections: setupSections({
           settings: createSettingsSection({ groups: this.groups }),
           access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),

@@ -2298,6 +2298,27 @@ export class GroupService {
     }
   }
 
+  /**
+   * Whether the client has this operation and the server of that Group answers for it now. Both can be another version by the
+   * next time, so it is asked each time. Without a Group there is no server that could say yes. Rejects while it can't be told;
+   * `waits`: whoever asks goes on with it, so that is kept as any failed request is, and they hear when it may work (`mayWorkNow`).
+   */
+  async offersIn(groupId: string | undefined, op: string, waits = false): Promise<boolean> {
+    if (this.disposed) throw failure()
+    let session: Session | undefined
+    try {
+      const asked = this.connect()
+      const caps = await asked.listed()
+      session = asked
+      if (!caps.includes(op) || !caps.includes('groups.features') || groupId === undefined) return false
+      const { methods, groupId: of = groupId } = await this.managed('groups.features', { groupId })
+      return of === groupId && Array.isArray(methods) && methods.includes(op)
+    } catch (error) {
+      if (waits) this.failedOnce(session && this.session === session ? session : undefined, { groupId }, error)
+      throw error
+    }
+  }
+
   /** Internal operations for hosting and bot identities. Their inputs and results never reach a window. */
   async managed(op: ManagedOp, input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
     return this.clientRequest(op, input, guard)

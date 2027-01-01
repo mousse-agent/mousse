@@ -19,8 +19,8 @@ export interface ChannelReadsDeps {
   codec: () => SecretCodec
   /** What a bot of that Group may read is another now: an answer under way is checked again. */
   changed?: (groupId: string) => void
-  /** Whether bots can read other channels here now. Rejects while that can't be told. */
-  reading?: () => Promise<boolean>
+  /** Whether bots can read other channels in that Group now. Rejects while that can't be told. */
+  reading?: (groupId: string) => Promise<boolean>
 }
 
 /** What the owner approved for one bot. `also`: people of its own channel who learn of these channels only through it. */
@@ -208,8 +208,8 @@ export class ChannelReads {
   }
 
   /** Not known counts as no. */
-  async reading(): Promise<boolean> {
-    return (await this.deps.reading?.().catch(() => false)) ?? false
+  async reading(groupId: string): Promise<boolean> {
+    return (await this.deps.reading?.(groupId).catch(() => false)) ?? false
   }
 
   list(groupId: string): GroupAccessCalls['groups.access.list'][1] {

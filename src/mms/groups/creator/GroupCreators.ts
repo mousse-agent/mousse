@@ -19,8 +19,8 @@ export interface GroupCreatorsDeps {
   /** Which personal bot this computer runs as that bot of that Group. */
   personal: (groupId: string, botId: string) => string | undefined
   changed: (groupId: string) => void
-  /** Whether bots can read other channels here now. Rejects while that can't be told. */
-  reading?: () => Promise<boolean>
+  /** Whether bots can read other channels in that Group now. Rejects while that can't be told. */
+  reading?: (groupId: string) => Promise<boolean>
   /** Whether bots can give work to other channels here now (`HANDOFFS_ON`). */
   working?: boolean
 }
@@ -102,8 +102,8 @@ export class GroupCreators {
   }
 
   /** Not known counts as no. */
-  async reading(): Promise<boolean> {
-    return (await this.deps.reading?.().catch(() => false)) ?? false
+  async reading(groupId: string): Promise<boolean> {
+    return (await this.deps.reading?.(groupId).catch(() => false)) ?? false
   }
 
   shown(groupId: string): GroupCreatorShown {

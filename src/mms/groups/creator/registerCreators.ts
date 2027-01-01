@@ -42,7 +42,7 @@ export function registerCreators(domains: DomainHandlerRegistry, resolve: (profi
   register('groups.creator.read',
     (params): params is GroupCreatorCalls['groups.creator.read'][0] => only(params, ['groupId']) && group(params.groupId),
     async (service, { groupId }) => {
-      const reading = await service.reading()
+      const reading = await service.reading(groupId)
       return { ...service.shown(groupId), ...(reading ? { reading } : {}), ...(service.working ? { working: true as const } : {}) }
     })
   register('groups.creator.end',

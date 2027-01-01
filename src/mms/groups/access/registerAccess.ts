@@ -46,7 +46,7 @@ export function registerAccess(domains: DomainHandlerRegistry, resolve: (profile
     })
   }
   register('groups.access.list', async (service, { groupId }) => {
-    const reading = await service.reading()
+    const reading = await service.reading(groupId)
     return { ...service.list(groupId), ...(reading ? { reading } : {}) }
   })
   register('groups.access.revoke', (service, params) => service.revoke(params))

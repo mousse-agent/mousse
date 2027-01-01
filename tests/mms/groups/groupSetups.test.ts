@@ -16,6 +16,8 @@ import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { SETUP_CHANGED } from '../../../src/shared/groupSetup'
 import { GROUP_CONSENT_METHODS, needsSystemConsent } from '../../../src/shared/groupPermissions'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { AnsweringClients } from './answeringClient'
 import { osVault } from './sealedFolder'
 
 /**
@@ -181,6 +183,8 @@ let root: string, world: FakeWorld, setups: GroupSetups, sections: GroupSetupSec
 let offers: SetupOffers | undefined
 /** Right after a setup that waits for it got its answer. */
 let meanwhile: (() => Promise<unknown>) | undefined
+/** Asked instead of `offers`. */
+let asks: GroupSetupsDeps['offers']
 const open: GroupSetups[] = []
 const vault = osVault()
 
@@ -190,7 +194,8 @@ function start(): GroupSetups {
     profileId: 'p1', root, codec: () => vault, owner: () => world.account,
     bots: () => Object.entries(names).map(([id, name]) => ({ id, name })),
     hosted: world.hosted, groups: world.groups as never, permissions: world.permissions,
-    joined: (_groupId, id) => world.bots.find((b) => b.mousseBotId === id), sections, creators, offers: async (_groupId, waits) => {
+    joined: (_groupId, id) => world.bots.find((b) => b.mousseBotId === id), sections, creators, offers: async (groupId, waits) => {
+      if (asks) return asks(groupId, waits)
       const now = offers
       const then = waits ? meanwhile : undefined
       if (then) meanwhile = undefined
@@ -226,6 +231,7 @@ beforeEach(() => {
   creators = undefined
   offers = { reads: false, sums: false, work: false }
   meanwhile = undefined
+  asks = undefined
   names = { lead: 'Atlas', design: 'Iris' }
   start()
 })
@@ -720,6 +726,48 @@ describe('what the Groups client can’t do yet', () => {
     expect((await agree()).state).toBe('done')
     expect(meanwhile).toBeUndefined()
     expect(did).toEqual(['reads'])
+  })
+
+  it.each([[1, 2_000], [2, 6_000]])('one whose client ends right after the yes and fails to start %s times goes on by the client’s own word, with no other help', async (failing, after) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const clients = new AnsweringClients()
+    // As `MmsProfileServices` wires it.
+    const service = new GroupService('studio', 'profile-root', (reason) => { if (reason === 'list') setups.ready() }, clients.start)
+    try {
+      let ended = false
+      asks = async (groupId, waits) => {
+        if (waits && !ended) {
+          ended = true
+          clients.failing = failing
+          clients.die()
+        }
+        return { reads: await service.offersIn(groupId, 'groups.bots.reply.guarded', waits), sums: false, work: false }
+      }
+      offers = can
+      world.exists = true
+      const shown = await setups.propose('lead', plan({ group: { groupId: GROUP }, sections: reading }))
+      await setups.approve({ setupId: shown.setupId, digest: shown.digest })
+      await idle()
+      expect(setups.list('lead')[0]!.state).toBe('running')
+      expect(world.writes).toEqual([])
+      await vi.advanceTimersByTimeAsync(after)
+      await idle()
+      expect(setups.list('lead')[0]!.state).toBe('done')
+      expect(did).toEqual(['reads'])
+    } finally {
+      vi.useRealTimers()
+      await service.close()
+    }
+  })
+
+  it('reads are on no card of a Group that is still to be made, and in an existing one only where its server can', async () => {
+    const asked: unknown[] = []
+    asks = async (groupId) => (asked.push(groupId), { reads: groupId === GROUP, sums: false, work: false })
+    await expect(setups.propose('lead', plan({ sections: reading }))).rejects.toThrow('Leave out reads')
+    world.exists = true
+    await setups.propose('lead', plan({ group: { groupId: GROUP }, sections: reading }))
+    expect(asked).toEqual([undefined, GROUP])
+    expect((await setups.forBot('lead')).groups).toMatchObject([{ groupId: GROUP, botsCanReadOtherChannels: true }])
   })
 
   it('a card that has nothing of it stays the same one, heading and all', async () => {
