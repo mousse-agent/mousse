@@ -88,7 +88,8 @@ export class Desktop {
       [ENTRY, join(root, ENTRY)],
       [CONSENT, join(root, CONSENT)],
       [clients, client],
-      [stamp, join(root, stamp)]
+      // Only the client of the checkout has one, and it says what that very program can do.
+      ...(existsSync(join(root, stamp)) ? [[stamp, join(root, stamp)]] : [])
     ]) {
       mkdirSync(dirname(join(copy, name)), { recursive: true })
       copyFileSync(from, join(copy, name))

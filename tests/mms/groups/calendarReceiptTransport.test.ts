@@ -89,7 +89,7 @@ async function setup(caps = capabilities, offered = methods) {
           switch (op) {
             case 'hello': return reply({ version: 2, capabilities: caps })
             case 'groups.watch': return reply({
-              groupId, channels: [{ channelId, head: '1' }], revision: '7', watchId: '1'
+              groupId, channels: [{ channelId, place: 'p', head: '1' }], revision: '7', watchId: '1'
             })
             case 'groups.features': return reply({ methods: offered, private: true, ownerTools: true })
             case owner: return reply(identity)

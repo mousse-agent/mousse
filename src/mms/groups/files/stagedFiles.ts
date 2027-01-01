@@ -6,6 +6,7 @@ import { atomicWriteFileSync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
+import { onlyOwner, refusal } from '../sealedFolder'
 
 const NONCE_BYTES = 12
 const TAG_BYTES = 16
@@ -27,7 +28,6 @@ type Entry = Omit<Meta, 'v' | 'profile' | 'sha256' | 'key'> & {
   tail: Promise<unknown>
 }
 
-const refusal = (code: string) => new DomainRpcError(code, 'Group request could not be completed')
 const storage = (error: unknown) => {
   if (error instanceof DomainRpcError) return error
   console.warn('[groups] a file could not be kept', { code: (error as NodeJS.ErrnoException)?.code ?? 'vault' })
@@ -58,7 +58,7 @@ export class StagedFiles {
   ) {}
 
   stage({ owner, groupId, channelId, name, type, size }: GroupFileCalls['groups.files.stage'][0], window: string): { fileId: string } {
-    this.mine(owner)
+    onlyOwner(this.owner(), owner)
     if (!this.vault()) throw refusal('unprotected')
     // First, so that what an earlier run left is not looked for among the new ones.
     const entries = this.load()
@@ -174,7 +174,7 @@ export class StagedFiles {
   private whole({ fileId, name, type, size }: GroupDraftFile, place: { owner?: string; groupId: string; channelId: string }): Entry {
     const entry = this.load().get(fileId)
     if (!entry) throw refusal('file_missing')
-    this.mine(entry.owner)
+    onlyOwner(this.owner(), entry.owner)
     if (place.owner !== undefined && place.owner !== entry.owner) throw refusal('stale_revision')
     if (entry.sha256 === undefined || entry.name !== name || entry.type !== type || entry.size !== size ||
         entry.groupId !== place.groupId || entry.channelId !== place.channelId) throw refusal('invalid_request')
@@ -184,15 +184,8 @@ export class StagedFiles {
   private held(fileId: string, window: string): Entry {
     const entry = this.load().get(fileId)
     if (!entry || entry.window !== window) throw refusal('not_found')
-    this.mine(entry.owner)
+    onlyOwner(this.owner(), entry.owner)
     return entry
-  }
-
-  /** The account can have changed since the window was told whose Groups these are. */
-  private mine(owner: string): void {
-    const now = this.owner()
-    if (now === undefined) throw refusal('unavailable')
-    if (now !== owner) throw refusal('stale_revision')
   }
 
   private finish(fileId: string, entry: Entry): void {

@@ -23,11 +23,14 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
+import { GROUP_CHANGE_METHODS } from '../../shared/groupChanges'
 import { GROUP_FILE_METHODS } from '../../shared/groupFiles'
+import { GROUP_PICTURE_METHODS } from '../../shared/groupPictures'
+import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
 import { RESPONDER_METHODS } from '../../shared/groupResponders'
 import { ROLLUP_METHODS } from '../../shared/groupRollups'
 import { CHANNEL_SCHEDULE_METHODS } from '../../shared/groupSchedules'
-import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { GROUPS_COMPUTER_LOCAL_METHODS } from '../../shared/groupsComputerPersonal'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
@@ -334,10 +337,12 @@ const EARLIER_PAGE_MESSAGES = 300
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
   ...GROUP_CHAT_METHODS,
+  ...GROUP_MESSAGE_METHODS,
   ...GROUP_PERMISSION_METHODS,
   ...GROUP_EDIT_METHODS,
-  ...GROUP_REACTION_METHODS,
+  ...GROUP_CHANGE_METHODS,
   ...GROUP_FILE_METHODS,
+  ...GROUP_PICTURE_METHODS,
   ...GROUP_SERVER_METHODS,
   'groups.server.review',
   'groups.server.trust',
@@ -1763,6 +1768,7 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
+      if (change?.kind === 'groups.changes') target('groups:changes', { profileId: binding.profileId })
       if (change?.kind === 'groups.bots') {
         const { groupId, node } = event.data as { groupId?: string; node?: string }
         target('groups:bots', { groupId, node })

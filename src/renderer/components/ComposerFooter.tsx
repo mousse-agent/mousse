@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowTurnForward, ArrowUp, AudioWave, Check, Layers, Loader2, Mic, MicOff, Paperclip, Square, X, Zap } from '../lib/icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Check, Layers, Loader2, Mic, MicOff, Paperclip, Square, X, Zap, type LucideIcon } from '../lib/icons'
 import type { AudioLevels } from '../speech/audioLevels'
 import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
 import { SpeechWave } from '../speech/SpeechWave'
@@ -124,6 +124,8 @@ export interface ComposerFooterProps {
   onSend?: () => void
   /** What the send button says it does, when not "Send message" / "Queue message": answering open questions, or that it waits while an approval does. */
   sendLabel?: string
+  /** In place of the arrow, where the button keeps something and sends nothing. */
+  sendIcon?: LucideIcon
   /** Why Send is held (an attachment still being prepared, or one that can't be sent): its tooltip, and the button stays in place, disabled. */
   sendBlocked?: string | null
   onStop?: () => void
@@ -539,6 +541,7 @@ export function ComposerFooter({
   allowAttachWhileLoading = false,
   permission,
   sendLabel,
+  sendIcon: SendIcon = ArrowUp,
   sendBlocked = null,
   extraActions,
   sendMode,
@@ -714,7 +717,7 @@ export function ComposerFooter({
             onClick={handleActionClick}
             disabled={disabled || !canSend}
           >
-            <ArrowUp size={16} strokeWidth={2} />
+            <SendIcon size={16} strokeWidth={2} />
           </button>
         )}
       </div>

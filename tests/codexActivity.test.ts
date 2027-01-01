@@ -222,7 +222,7 @@ describe('Codex activity against a scripted app-server', () => {
         : undefined,
       onTurnStart: (send) => setImmediate(() => send(turnDone(PARENT, 'turn-1')))
     })
-    await chat(create(s), [], bot ? { bot: { check: () => ({ ok: true }) } as unknown as CodexChatInput['bot'] } : {})
+    await chat(create(s), [], bot ? { bot: { check: () => ({ ok: true }), allSkills: true } as unknown as CodexChatInput['bot'] } : {})
     // The tree's reads after the turn started are the quiet check's (the listing before it is the probe for tree mode).
     const methods = s.messages.map((message) => message.method)
     expect(methods.slice(methods.indexOf('turn/start')).some((method) => method === 'thread/read' || method === 'thread/list')).toBe(reads)

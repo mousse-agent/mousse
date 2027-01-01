@@ -7,8 +7,20 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - When you ask agents to discuss something, each now answers alone first and then reads the others' full answers instead of a summary. Ask for separate answers and they stay separate.
+- People in Groups now have their picture. The one of your Mousse ID is there by itself, and on your own card you can choose another one for one Group.
+- In the sidebar the name of a channel now has the whole row. Its info button shows on the row you point at.
+- Photos in Groups have round corners on every side, and a press beside a wide photo no longer opens it.
+- In Groups, type @ to mention people as well as bots, or @channel for everyone in the channel. A message that mentions you stands out, and its notification no longer gets lost when others come right after it.
+- A Group that shows "No answer" now comes back by itself soon after its server does, and so do its bots. Before, it could stay that way until you pressed it.
+- A Group whose server needs an update now says so on its row and in its channels, and goes on by itself after the update. Messages you write meanwhile wait and are sent then.
+- A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.
+- Channels in Groups open with their messages first, without waiting for who can read them. After your computer was offline you stay at the message you were reading, however many came meanwhile.
 - Ask a bot how its work is going and it now knows whether each thread it started is working, waiting its turn, paused and until when, waiting for you, or on a computer it can't reach. Before, all of these could be called working.
 - A bot running on Codex no longer follows the rules you keep in AGENTS.md for your own coding threads, such as how to end a reply.
+- Switching off Skills for a bot on Codex now also covers the skills installed in Codex itself.
+- Stop on a Codex thread, and switching off Run commands or Full commands for a bot, now also end commands still running in the background.
+- Removing Run commands or Full commands from a bot, or turning off Allow everything, now stops work that uses them right away, and the work carries on without them. Pausing a bot also ends the commands its work left running.
+- Extra features you turn on in Codex's own config are for your own threads; bots on Codex work without them.
 - Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
 - You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
 - Ask a bot for work in one of your projects and it can start there by the project's name, without going through your project list first. It never picks a project with a similar name.
@@ -20,7 +32,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a Group needs a newer version of Mousse, its row and the open channel now say so. A message you just sent waits for the update instead of being given up.
 - A bot no longer loses a wake-up, or what a thread told it, when its model fails just then: it gets it once more. After a usage limit, Resume answers your last message again even when such an update waits.
 - Sites like WhatsApp Web and Microsoft Teams now open in Mousse's browser instead of refusing it as an unsupported browser, while Google sign-in keeps working.
-- A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.
 - A message you reply or quote with while an agent works no longer shows twice until the agent reads it.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - A bot that looks at a thread's reply while helpers there still work now also hears when all of it is done.
@@ -77,6 +88,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The search boxes for fonts, branches, review models, speech models and Groups no longer show that lighter square either.
 - Under a bot's reply you now see just the time it worked, like "47s". Click it and the steps open below it, one after the other on a small timeline.
 - Pasting or dropping a picture in a Group that can't take files yet now tells you why, instead of doing nothing. The Attach button also comes back by itself after a failed check.
+- Bots in a Group answer the question as it stands. When someone edits it while the bot works, the bot reads it again. Asked in the replies to a message, it reads those replies and answers there.
+- You can now edit a message you sent in a Group, or delete it for everyone. An edited message says so, and right after deleting one you can write it again.
+- When you asked something in a Group, choose the reply that answers it with Use this answer. It then stands right under your question for everyone, and says so when it changes.
+- Reply to a message in a Group and your reply now stands under that message, in a panel beside the channel. The message shows who replied and how many replies are new. Tick "Also in" to show your reply in the channel too.
+- A Group whose server is too old for this version of Mousse now says "Needs an update" instead of "Not reachable".
+- A channel in a Group keeps itself up to date while you look at another one, so it is current the moment you open it again.
+- You can now put more than one reaction on a message in a Group. Point at one to see who it was, or add another one right beside them.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.

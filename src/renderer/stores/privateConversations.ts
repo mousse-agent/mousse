@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import type { GroupReceipt } from '../../shared/groups'
 import type { GroupAudience, GroupPermissionCalls, PrivateConversation, PrivateWith } from '../../shared/groupPermissions'
-import { afterSave, draftReply, draftText, joinDrafts, selectedIds, sentText, channelBots, type GroupDraft, type GroupEdit, type GroupReply } from '../components/groups/groupMentions'
+import { afterSave, draftReply, draftText, draftNames, joinDrafts, sentText, channelBots, type GroupDraft, type GroupEdit, type GroupReply } from '../components/groups/groupMentions'
 import type { Outgoing } from './groupOutbox'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged, sameAccess, showConversation } from './groupPermissions'
 import type { GroupView } from './groupsStore'
@@ -119,7 +119,7 @@ async function deliver(key: string, message: OnItsWay) {
   }
 }
 
-const picked = (view: GroupView, draft: GroupDraft) => [...selectedIds(draft, channelBots(view))].sort()
+const picked = (view: GroupView, draft: GroupDraft) => draftNames(draft, channelBots(view)).mentions
 
 /** The box and the messages of one private conversation, in the form a channel's have. */
 export function privateChat(chat: ProfileChat, conversationId: string) {

@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
-import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
-import { groupClientInstalled, groupClientSupportsUncapped, provisionHostedProfile, UNCAPPED_COMMITS } from '../../../src/mms/groups/pipe'
-import { GROUP_FILE_OPS } from '../../../src/shared/groupFiles'
-import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES, GROUP_EDIT_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
+import { groupClientInstalled, groupClientSupportsUncapped, provisionHostedProfile } from '../../../src/mms/groups/pipe'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
+import { GROUP_MESSAGE_METHODS } from '../../../src/shared/groupMessages'
+import spaces from '../../fixtures/groups/spacesOperations.json'
 
 // Source-only runs may omit the native build. The live job must exercise the
 // same staged executable the desktop app will resolve, even under Vitest.
@@ -63,40 +63,20 @@ function provision(home: string, extraServerKey?: string) {
 }
 
 describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
-  // Select the contract from the build stamp, never from the methods being tested.
-  const staged = () => contractOf(readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim())
-  // Keeps a connection to each Group between requests (#285), says when messages were written (#287) and asks what does
-  // not depend on another answer together (#289), and answers a watch before the work no event needs (#292). It offers
-  // exactly what the one before it does.
-  const withKeptConnection = '059d0229eee0339281a4be8173901189c94a92037b9b289af3094200b7f70d91'
-  const contractOf = (commit: string) => (commit === withKeptConnection ? withAbilitiesMarkers : commit)
-  const rolesOnly = '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
-  const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'
-  const beforeDrafts = '8c65b19c73de713b6e7163f4175d1894c3ae39beaf4ab0e2646e183534fb0d68'
-  // Files and reactions together, on a branch for checks only.
-  const filesAndReactions = '7879a2a184e34626954342e4d9c680bbe9a03fa6eec96581d8e575644205939b'
-  // The first client that offers `groups.limits` (mousse-spaces #188).
-  const offersLimits = '66a5e7d9829631fec760fdeb8e622677b5d3cc5485a38e0ba2a62f6bc9762430'
-  // `limits` only for a watch that asks (#206), reactions (#179), and `groups.account` (#200, inert).
-  const limitsOptIn = 'aec06360bc29568cbfafa5e96ab5efa7b4b59047dcc969a002bd6167c9ea8d06'
-  // Files too (#211), and `groups.names`, which nothing here asks for yet.
-  const withFiles = '50f9cd00d6f5f1ae3dc94ed7841d0254a066e0eca0723e0f896302ea39f65e22'
-  // `groups.bots.asks` too (#237): a bot can ask another one.
-  const withAsks = '9fff7fde96b38ef9e90f966c0cead5686fcfd7e1f831a226c31e6b554f33d79a'
-  // Adds `groups.features { accountDevices: true }` (#261); same 129 ops.
-  const withAccountDevicesFeatures = '2036607df721101a3472a652d2f1f8c46e78cb351c321ec885abdb798000946d'
-  // Adds `receipts-uncapped` and private abilities declarations/epoch checks (#259, #260, #262, #264, #265); same 129 ops.
-  const withUncapped = '79ce4b9e327c2e864bfe4e2e929c558e09002b462005347d2155e32a1b8d18fd'
-  // Adds `groups.abilities` and `groups.uncapped` markers (#275) and one-connection hello memory (#277); 131 ops.
-  const withAbilitiesMarkers = '1f599b99703f48eded984ceeb17975651a580a140b92984ffe9df3b5311856bb'
-  const countOf = (commit: string) =>
-    commit === withAbilitiesMarkers ? 131 : commit === withAsks || commit === withAccountDevicesFeatures || commit === withUncapped ? 129 : commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
-  const workers = (commit: string) => [
-    ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
+  // What MMS keeps for itself: the hosted worker of a bot's owner, and the wake of a phone.
+  const WORKERS = [
+    'groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail',
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
     'groups.owner.receipts', 'groups.owner.receipts.record', 'groups.owner.current', 'groups.owner.verified',
     'groups.wake.take', 'groups.wake.verified', 'groups.wake.open'
   ]
+
+  it('is built from the pinned commit', () => {
+    const stamp = readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim()
+    expect(stamp).toBe(readFileSync(join('native', 'spaces-client', 'SPACES_COMMIT'), 'utf8').trim())
+    expect(spaces.commit).toBe(stamp)
+    expect(groupClientSupportsUncapped()).toBe(true)
+  })
 
   it('offers invitation and join actions to hosted-only profiles', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spaces-hosted-'))
@@ -111,120 +91,43 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
         expect.arrayContaining(['groups.invite', 'groups.join.preview', 'groups.join', 'groups.join.status', 'groups.join.cancel'])
       )
       expect(caps).toContain('groups.open')
-      if (![rolesOnly, localOnly].includes(staged())) {
-        expect(caps).toEqual(expect.arrayContaining([...GROUP_SERVER_METHODS, ...GROUP_TRUST_METHODS]))
-        const listed = await groups.listed()
-        // The v2 hello is complete even before first trust. Group-specific
-        // offers still govern worker access, not the helper's operation list.
-        const v2Count = countOf(staged())
-        expect(listed).toHaveLength(v2Count)
-        expect(new Set(listed).size).toBe(v2Count)
-        for (const op of workers(staged())) {
-          expect(listed).toContain(op)
-          expect(caps).not.toContain(op)
-        }
-      }
-      expect(await groups.listed()).toContain('groups.pass.supply')
+      expect(caps).toEqual(expect.arrayContaining([...GROUP_SERVER_METHODS, ...GROUP_TRUST_METHODS]))
+      // The hello is complete even before first trust. Group-specific offers still govern worker access, not the
+      // client's operation list.
+      expect(await groups.listed()).toEqual(spaces.operations)
+      expect((caps as string[]).filter((op) => WORKERS.includes(op))).toEqual([])
     } finally {
       await groups.close()
       rmSync(root, { recursive: true, force: true })
     }
   }, 20000)
 
-  it('negotiates hello version 2 and advertises every Group operation', async () => {
+  it('says hello and offers every Group operation', async () => {
     provision(home)
     const groups = new GroupService('smoke', home, vi.fn())
     try {
       const capabilities = await groups.capabilities()
-      const commit = staged()
-      const worker = workers(commit)
-      const v2Count = countOf(commit)
-      const current = ![rolesOnly, localOnly].includes(commit)
       // `groups.watch`, the bot ops and the private-server ops too: this smoke profile has a private server.
       expect([...capabilities].sort()).toEqual(
-        [
+        [...new Set([
           ...GROUP_CHAT_METHODS,
           'groups.audience',
           'groups.features',
           ...GROUP_EDIT_METHODS,
           ...GROUP_BOT_METHODS,
           ...GROUP_SERVER_METHODS,
-          ...(current ? GROUP_TRUST_METHODS : []),
+          ...GROUP_TRUST_METHODS,
           ...GROUP_TRANSFER_METHODS,
-          ...([filesAndReactions, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? GROUP_REACTION_METHODS : []),
+          ...GROUP_MESSAGE_METHODS,
           'groups.watch',
-          'groups.messages.meta',
-          'groups.messages.sent',
           'groups.send.recoverable'
-        ]
+        ])]
           // The smoke server is at 127.0.0.1: invitations need an address others can reach.
           .filter((op) => op !== 'groups.invite')
           .sort()
       )
-      // The full version 2 list: what a window gets, plus hosted Groups, `groups.unwatch`,
-      // `groups.watch.mentions`, resumed watches and large requests and replies in parts, which MMS uses itself or does not forward yet, and what
-      // was for personal bots answering in a Group, which is retired (they stay out of the window's list).
-      const listed = await groups.listed()
-      const privateOps = commit === rolesOnly ? [] : privateNativeMethods
-      const ownerOps = commit === rolesOnly ? [] : [
-        'groups.owner.requests', 'groups.owner.commit', 'groups.owner.journal.read',
-        'groups.owner.journal.append', 'groups.owner.tools.observe', 'groups.owner.session'
-      ]
-      const internal = current ? [
-        ...worker, 'groups.owner.access', 'groups.owner.receipt', 'groups.servers.list', 'groups.servers.remove',
-        'groups.rights.agree', 'groups.receipts.list', 'groups.personal.list', 'groups.personal.add', 'groups.personal.status',
-        'groups.personal.phone.reserve', 'groups.personal.phone.confirm', 'groups.personal.phone.end',
-        'groups.personal.phone.expire', 'groups.personal.phone.status', 'groups.personal.phone.pending', 'groups.personal.phone.revoke',
-        'groups.requests.list', 'groups.requests.cancel', 'groups.requests.confirm', 'groups.requests.mine',
-        'groups.approvals.list', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end'
-      ] : []
-      expect(listed).toHaveLength(current ? v2Count : 67 + privateOps.length + ownerOps.length)
-      expect(new Set(listed).size).toBe(listed.length)
-      expect(listed).toContain('groups.audience')
-      expect(listed).toContain('groups.features')
-      const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
-      expect(unforwarded).toEqual(
-        [
-          ...privateOps,
-          ...ownerOps,
-          ...internal,
-          ...([filesAndReactions, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? GROUP_FILE_OPS : []),
-          // What a Group's server takes (`limits` on a watch that asks), and the account op, inert: MMS forwards neither.
-          ...([offersLimits, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.limits'] : []),
-          ...([limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.account'] : []),
-          ...([withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.names'] : []),
-          ...([withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.bots.asks'] : []),
-          ...(commit === withAbilitiesMarkers ? ['groups.abilities', 'groups.uncapped'] : []),
-          'groups.roles',
-          'groups.roles.list',
-          'groups.roles.save',
-          'groups.roles.remove',
-          'groups.rights.answer',
-          'groups.rights.read',
-          'groups.rights.save',
-          'groups.bots.reply.checked',
-          'groups.bots.approve',
-          'groups.bots.list',
-          'groups.bots.look',
-          'groups.bots.mentions',
-          'groups.bots.prepare',
-          'groups.bots.register',
-          'groups.bots.reply',
-          'groups.bots.reply.status',
-          'groups.create.status',
-          'groups.hosted.clear',
-          'groups.hosted.sync',
-          'groups.invite',
-          'groups.issuers.set',
-          'groups.pass.supply',
-          'groups.reply.parts',
-          'groups.request.parts',
-          'groups.send.mentions',
-          'groups.unwatch',
-          'groups.watch.mentions',
-          'groups.watch.resume'
-        ].sort()
-      )
+      // The rest MMS uses itself, or does not forward yet.
+      expect(await groups.listed()).toEqual(spaces.operations)
     } finally {
       await groups.close()
     }
@@ -292,34 +195,13 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   }, 30000)
 
   it('accepts the real client hello reply with abilities declared, parses watch uncapped, and keeps the pipe open', async () => {
-    const stampPath = join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT')
-    let commit: string
-    try {
-      commit = readFileSync(stampPath, 'utf8').trim()
-    } catch (error) {
-      throw new Error(`Staged mousse-spaces-client is installed but ${stampPath} is missing or unreadable: ${(error as Error).message}`)
-    }
-    const preAbilities = [rolesOnly, localOnly, beforeDrafts, filesAndReactions, offersLimits, limitsOptIn, withFiles]
-    if (preAbilities.includes(commit)) {
-      console.info(`[groups] skipping abilities contract check: staged commit ${commit.slice(0, 8)} predates hello.abilities and groups.watch.uncapped`)
-      return
-    }
-    expect(
-      UNCAPPED_COMMITS.has(commit),
-      `SPACES_COMMIT ${commit} is missing from UNCAPPED_COMMITS in src/mms/groups/pipe.ts: add the new pin to UNCAPPED_COMMITS after checking it keeps hello.abilities and groups.watch.uncapped`
-    ).toBe(true)
-
     const abilitiesHome = mkdtempSync(join(tmpdir(), 'spaces-abilities-'))
     provision(abilitiesHome)
-    expect(groupClientSupportsUncapped()).toBe(true)
     const groups = new GroupService('abilities', abilitiesHome, vi.fn(), undefined, undefined, undefined, true, true)
     try {
       // Strict hello(value, true) accepts the real reply: exact {version, capabilities, abilities}, sorted and unique.
       const listed = await groups.listed()
-      expect(listed).toHaveLength(countOf(contractOf(commit)))
-      if (contractOf(commit) === withAbilitiesMarkers) {
-        expect(listed).toEqual(expect.arrayContaining(['groups.abilities', 'groups.uncapped']))
-      }
+      expect(listed).toEqual(spaces.operations)
       const session = (groups as unknown as {
         session?: { over: boolean; declaredAbilities: ReadonlySet<string> }
       }).session

@@ -2,6 +2,7 @@ import { type Dirent, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../../shared/harness/mcpNames'
 import type { CodexConnection } from './CodexAppServerClient'
+import { CODEX_BOT_FEATURES_KEPT, CODEX_BOT_FEATURES_OFF } from './childPolicy'
 
 /**
  * What the user's own Codex setup has switched on, as Codex itself resolves it. Nothing is ever
@@ -84,6 +85,43 @@ export async function readCodexUserSetup(conn: CodexConnection, cwd: string | nu
     }
   } catch {
     return { mcpServers: null, features: null }
+  }
+}
+
+/**
+ * The thread config that keeps every skill of Codex's own from one thread: none is named to the model, and `$name` in a
+ * message (the thread's or its subagents') adds no skill's text. Codex has no single switch for that, so each skill it
+ * lists for `cwd` is switched off by its path; a skill added later is in the next turn's list. Null when Codex can't
+ * list them.
+ */
+export async function codexSkillsOff(conn: CodexConnection, cwd: string): Promise<Record<string, unknown> | null> {
+  try {
+    const { data } = await conn.request('skills/list', { cwds: [cwd], forceReload: true }, { timeoutMs: 15_000 })
+    const paths = [...new Set(data.flatMap((entry) => entry.skills.map((skill) => skill.path)))].sort()
+    return {
+      'skills.include_instructions': false,
+      'skills.bundled.enabled': false,
+      'skills.config': paths.map((path) => ({ path, enabled: false }))
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The thread config that switches off, for a bot, the optional features the owner has on (`features`, from their config):
+ * those Codex itself has off by default. One that is on by default stays (Codex's own workings are among them), as does
+ * one of `CODEX_BOT_FEATURES_KEPT`. Codex is asked only when the config has one Mousse doesn't know. Null when it can't say.
+ */
+export async function codexOptionalFeaturesOff(conn: CodexConnection, features: Record<string, unknown>): Promise<Record<string, false> | null> {
+  const on = Object.keys(features).filter((name) => features[name] !== false && !CODEX_BOT_FEATURES_OFF.includes(name) && !CODEX_BOT_FEATURES_KEPT.includes(name))
+  if (!on.length) return {}
+  try {
+    const { data } = await conn.request('experimentalFeature/list', { limit: 1000 }, { timeoutMs: 15_000 })
+    const optional = new Set(data.filter((feature) => !feature.defaultEnabled).map((feature) => feature.name))
+    return Object.fromEntries(on.filter((name) => optional.has(name)).map((name) => [`features.${name}`, false as const]))
+  } catch {
+    return null
   }
 }
 

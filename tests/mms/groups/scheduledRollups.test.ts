@@ -18,6 +18,7 @@ import { ScheduledJobService } from '../../../src/mms/scheduled/ScheduledJobServ
 import { ScheduledJobStore } from '../../../src/mms/scheduled/ScheduledJobStore'
 import type { RollupScheduleChange } from '../../../src/shared/groupRollups'
 import { osVault } from './sealedFolder'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const [GROUP, HELP, ME, ANN, OP] = [1, 3, 10, 11, 30].map(hex) as [string, string, string, string, string]
@@ -58,9 +59,10 @@ class FakeGroup {
     expect(input.channelId).toBe(HELP)
     if (method === 'groups.channels.info') return { groupId: GROUP, channelId: HELP, name: 'help', revision: this.revision, isGeneral: false, ...this.help }
     if (method === 'groups.history') {
-      const end = Math.min(this.log.length, Number(BigInt(input.before) - 1n))
+      const end = input.before === undefined ? this.log.length : Number(input.before) - 1
       const start = Math.max(0, end - 12)
-      return { groupId: GROUP, channelId: HELP, head: String(this.log.length), messages: this.log.slice(start, end).map((one, i) => ({ ...one, sequence: String(start + i + 1) })) }
+      const messages = this.log.slice(start, end).map((one, i) => wireMessage({ ...one, sequence: String(start + i + 1) }))
+      return wirePage({ groupId: GROUP, channelId: HELP }, messages, { head: String(this.log.length), ...(start ? { older: true } : {}) }, input)
     }
     if (method !== 'groups.send') throw no('unsupported')
     this.sends++

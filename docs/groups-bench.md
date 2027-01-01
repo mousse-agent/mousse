@@ -261,7 +261,7 @@ Everything is on loopback. The server's files are in the temporary folder, which
 
 `requests` measures the desktop app with the server 35 and 200 ms away (there and back). `--delay <ms>` takes one distance of your choice. Jo has the desktop app and Mina a native client, on a private server. Jo opens the first channel right after the app started, then a second one, and each writes one message to the other. Then the app starts again, and Jo presses a channel they never opened as soon as the app has asked for its live updates. That is the worst moment: its client answers nothing else until they are set up. How far it was then is in the requests of that action (`groups.watch`).
 
-For each of the five it prints the times from the press, and which requests the app made until it asked for nothing more. `readers` is the line above the messages that says who can read them. `report.json` also has every request with its time (`requests`) and every line the header showed (`header`). A request's `ms` is the time between the app and its Groups client, so it starts when the client gets the request, not while it waits its turn in the app.
+For each of the five it prints the times from the press, and which requests the app made until it asked for nothing more. `messages` is the first one on screen. `details` is when what was read about the channel is there, so it can be opened from its name. `readers` is the line above the messages that says who can read them. `report.json` also has every request with its time (`requests`) and every line the header showed (`header`). A request's `ms` is the time between the app and its Groups client, so it starts when the client gets the request, not while it waits its turn in the app.
 
 At 35 ms it takes about half a minute, and both distances about one (31 December 2026). It measures and does not judge: it fails only when something does not come at all. Compare runs on the same computer, one after the other, and several of each.
 
@@ -270,6 +270,16 @@ At 35 ms it takes about half a minute, and both distances about one (31 December
 - The delay is also on the way of anything else in the app that uses loopback.
 
 It needs `prepare --only desktop,server`, and `ip` and `tc` (iproute2) besides [what the keyring needs](#the-keyring).
+
+## Without a server
+
+`scripts/groups-bench/world.mjs` holds made-up Groups in memory and answers each call about messages as their server would. The tests around Groups and the preview of its screens read from it. `scripts/groups-bench/client-standin.mjs` puts it behind the pipe of the Groups client, so the built app runs with made-up people and no server:
+
+1. `writeStandIn(path)` writes the program, and `Desktop.replaceClient(path)` has the app start it instead of the real client.
+2. `placeWorld(folder, world, me)` puts the Groups in the profile, and says who the person at the app is.
+3. `tellStandIn(folder, who, where, op, input)` lets somebody else write, react, edit or read while the app runs.
+
+This shows what the app does with an answer. It says nothing of the server or the real client: they may answer otherwise.
 
 ## Prepare
 

@@ -1,6 +1,6 @@
-// What people put into a Group channel, on the real programs together: reactions, files and replies. The built desktop
-// app is Jo, an ordinary member, so that losing access can be seen in a window. Mina, who owns the Group, and Sam, who
-// is not in the channel, are native clients. One private Spaces server, no keeper.
+// What people put into a Group channel, on the real programs together: reactions, files, replies, changes and chosen
+// answers. The built desktop app is Jo, an ordinary member, so that losing access can be seen in a window. Mina, who owns
+// the Group, and Sam, who is not in the channel, are native clients. One private Spaces server, no keeper.
 //
 //   node scripts/groups-bench/content-check.mjs --server <mousse-spaces> --out <folder>
 //
@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util'
 import { crc32, deflateSync } from 'node:zlib'
 import { Desktop } from './desktop.mjs'
 import { NativeDevice } from './device.mjs'
-import { GnomeKeyring } from './keyring.mjs'
+import { keyringHere } from './keyring.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 import { Server } from './server.mjs'
 
@@ -28,7 +28,7 @@ const place = (name) => join(folder, name)
 const id = () => randomBytes(16).toString('hex')
 let said = ''
 const log = (who) => (text) => (said += String(text).replace(/^(?=.)/gm, `[${who}] `))
-const REACTIONS = ['groups.reactions', 'groups.react']
+const REACTIONS = ['groups.messages.get', 'groups.react']
 const FILES = ['groups.files.begin', 'groups.files.part', 'groups.files.read']
 const GROUP = 'Harbour Bakery'
 
@@ -70,7 +70,7 @@ const must = (ok, why) => {
 const refusal = (promise) => promise.then(() => 'answered', (error) => error.code ?? error.message)
 
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
-const keyring = new GnomeKeyring({ home: place('k'), log: log('keyring') })
+const keyring = keyringHere({ home: place('k'), log: log('keyring') })
 let desktop, mina, sam
 let noKeyring
 const picture = (name) => desktop.picture(join(out, name + '.png'))
@@ -90,16 +90,15 @@ async function doubleClick(spot) {
   }
 }
 /** A double-click on a word selects it and starts no reply. The word is let go again. */
-async function selectsWord(spot, text, reply) {
+async function selectsWord(spot, text, began) {
   await doubleClick(spot)
   const word = await until('a word is selected', 5000, async () => (await desktop.js('getSelection().toString().trim()')) || undefined)
   must(text.split(/\s+/).some((one) => one.replace(/\W/g, '') === word), 'selected is ' + JSON.stringify(word))
   await sleep(400)
-  must(!(await reply()), 'a reply began too')
+  must(!(await began()), 'a reply began too')
   await desktop.js('getSelection().removeAllRanges()')
   await until('the bar for selected text is gone', 5000, async () => !(await desktop.has('Reply to the selected text')) || undefined)
 }
-const replyingTo = () => desktop.js(`document.querySelector('.group-input-area .composer-reply-text')?.textContent ?? ''`)
 
 try {
   await check('the server, the Group and three people are there', async () => {
@@ -133,16 +132,16 @@ try {
     const [MINA, JO] = [member('Mina'), member('Jo')]
     await ask('groups.channels.create', { opId: id(), expectedRevision: info.revision, name: 'design', memberIds: [MINA, JO], botIds: [] })
     const channelId = (await mina.group(GROUP)).channels.find((c) => c.name === 'design').channelId
-    await ask('groups.watch', { channelIds: [channelId], resume: true, ...(reacts ? { reactions: true } : {}) })
+    await ask('groups.watch', { channelIds: [channelId] })
     const say = (text, more = {}) => ask('groups.send', { channelId, clientMessageId: id(), text, mentions: [], ...more })
     const { messageId: question } = await say('Which poster do you like? The blue one is easier to read from the street.')
-    const reactionsOf = async (messageId) => (await ask('groups.reactions', { channelId, messageIds: [messageId] })).messages[0].reactions
-    const react = (emoji) => ask('groups.react', { channelId, messageId: question, emoji })
+    const reactionsOf = async (messageId) => (await ask('groups.messages.get', { channelId, messageIds: [messageId] })).messages[0].reactions ?? []
+    const react = (emoji, on = true) => ask('groups.react', { channelId, messageId: question, emoji, on })
     /** Mina hears that it changed, and reads it: nothing is asked before she is told. */
     async function minaSees(wanted, act) {
       told.length = 0
       await act()
-      await until('Mina is told that the reactions changed', 20_000, () => told.some((e) => e.reason === 'reaction' && e.messageId === question) || undefined)
+      await until('Mina is told that the reactions changed', 20_000, () => told.some((e) => e.reason === 'messages' && e.messages.some((m) => m.messageId === question)) || undefined)
       // She can still be hearing of an earlier change: what she reads settles it.
       let now
       await until(`Mina reads ${JSON.stringify(wanted)}`, 10_000, async () => (now = JSON.stringify(await reactionsOf(question))) === JSON.stringify(wanted) || undefined).catch(() => must(false, `Mina reads ${now}`))
@@ -156,42 +155,45 @@ try {
       await desktop.js(`void (window.sameWindow = true)`)
     }, { stops: true })
 
-    if (reacts) await check('Mina reacts, changes it and takes it back, and Jo sees each without a reload', async () => {
+    if (reacts) await check('Mina reacts twice and takes both back, and Jo sees each without a reload', async () => {
       await react('👍')
-      await shows(question, ['👍 1'])
+      await shows(question, ['👍 1, Mina'])
       await picture('content-1-existing-reaction')
       await react('🎉')
-      await shows(question, ['🎉 1'])
-      await react(null)
+      await shows(question, ['👍 1, Mina', '🎉 1, Mina'])
+      await react('👍', false)
+      await shows(question, ['🎉 1, Mina'])
+      await react('🎉', false)
       await shows(question, [])
       must(await desktop.js('window.sameWindow === true'), 'the window was loaded again')
     })
 
-    if (reacts) await check('Jo reacts from the picker, changes it and takes it back, and Mina is told of each', async () => {
-      const pick = async (name) => {
+    if (reacts) await check('Jo reacts from the picker twice and takes both back, and Mina is told of each', async () => {
+      const pick = async (name, from = 'Add reaction') => {
         await mouse('mouseMoved', await spotOf(row(question) + ' .group-row-content'))
-        await desktop.click('Add reaction', 10_000, row(question))
+        await desktop.click(from, 10_000, row(question))
         if (name === 'React 👍') await picture('content-2-picker')
         await desktop.click(name, 10_000, row(question))
       }
       await minaSees([{ emoji: '👍', memberIds: [JO] }], () => pick('React 👍'))
-      await shows(question, ['👍 1 mine'])
-      await minaSees([{ emoji: '❤️', memberIds: [JO] }], () => pick('React ❤️'))
-      await minaSees([], () => desktop.click('❤️ 1', 10_000, row(question)))
+      await shows(question, ['👍 1, You mine'])
+      await minaSees([{ emoji: '👍', memberIds: [JO] }, { emoji: '❤️', memberIds: [JO] }], () => pick('React ❤️', 'Add another reaction'))
+      await minaSees([{ emoji: '❤️', memberIds: [JO] }], () => desktop.click('👍 1, You', 10_000, row(question)))
+      await minaSees([], () => desktop.click('❤️ 1, You', 10_000, row(question)))
       await shows(question, [])
     })
 
     if (reacts) await check('reactions are there again when the app is opened anew', async () => {
       await react('👍')
-      await shows(question, ['👍 1'])
-      await minaSees([{ emoji: '👍', memberIds: [MINA, JO] }], () => desktop.click('👍 1', 10_000, row(question)))
-      await shows(question, ['👍 2 mine'])
+      await shows(question, ['👍 1, Mina'])
+      await minaSees([{ emoji: '👍', memberIds: [MINA, JO] }], () => desktop.click('👍 1, Mina', 10_000, row(question)))
+      await shows(question, ['👍 2, You and Mina mine'])
       await desktop.send('Page.reload')
       await sleep(1500)
       await desktop.enterAgain()
       await desktop.openChannel(GROUP, 'design')
       must(await desktop.js('window.sameWindow !== true'), 'the window was not loaded again')
-      await shows(question, ['👍 2 mine'])
+      await shows(question, ['👍 2, You and Mina mine'])
       await picture('content-3-both-reacted')
     })
 
@@ -248,20 +250,26 @@ try {
       must((await ask('groups.open', { channelId })).messages.filter((m) => m.text === 'The oven plan').length === 1, 'it is there more than once')
     })
 
-    await check('a double-click on a word selects it, and one beside the message replies to it', async () => {
+    await check('a double-click on a word selects it, one beside the message opens its replies, and those of both people stand under it', async () => {
+      const panel = '.group-replies-panel'
       const words = row(question) + ' .group-message-text'
       await desktop.js(`document.querySelector(${JSON.stringify(words)}).scrollIntoView({ block: 'center' })`)
-      await selectsWord(await spotOf(words, 0.03), await desktop.js(`document.querySelector(${JSON.stringify(words)}).innerText`), replyingTo)
+      await selectsWord(await spotOf(words, 0.03), await desktop.js(`document.querySelector(${JSON.stringify(words)}).innerText`), () => desktop.js(`!!document.querySelector('${panel}')`))
+      const said = () => desktop.js(`[...document.querySelectorAll('${panel} .group-message-text')].map((x) => x.innerText)`)
       await doubleClick(await spotOf(row(question), 0.97))
-      await until('the reply shows', 5000, async () => (await replyingTo()).startsWith('Mina: Which poster') || undefined)
-      must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
-      const lines = await desktop.js(`(() => {
-        const box = (part) => document.querySelector('.group-input-area ' + part).getBoundingClientRect()
-        return { reply: box('.composer-reply').bottom, field: box('textarea').top }
-      })()`)
-      must(lines.reply <= lines.field + 1, `the reply is beside the text box, not over it: ${JSON.stringify(lines)}`)
-      await picture('content-6-double-click-reply')
-      await desktop.click('Cancel reply')
+      await until('the replies are open, with the keyboard in their box', 5000, async () => (await desktop.js(`!!document.activeElement?.closest('${panel}')`)) || undefined)
+      await desktop.send('Input.insertText', { text: 'The blue one' })
+      await desktop.press('Enter', 13)
+      const got = await until('Mina has it', 20_000, async () => (await ask('groups.open', { channelId, parentId: question })).messages.find((m) => m.text === 'The blue one'))
+      must(got.parentId === question && !got.alsoInChannel, 'Mina reads ' + JSON.stringify(got))
+      must(!(await ask('groups.open', { channelId })).messages.some((m) => m.text === 'The blue one'), 'the reply stands in the channel too')
+      await say('Then I print it', { parentId: question })
+      await until('it comes into the open replies', 20_000, async () => (await said()).includes('Then I print it') || undefined)
+      await until('the message says how many there are', 5000, async () => (await desktop.js(`document.querySelector('.group-conversation ${row(question)} .group-replies-line')?.innerText.includes('2 replies')`)) || undefined)
+      await picture('content-6-replies')
+      await desktop.press('Escape', 27)
+      await say('Tomorrow', { parentId: question })
+      await until('a new one is counted once they are closed', 20_000, async () => (await desktop.js(`document.querySelector('${row(question)} .group-replies-line').innerText.includes('1 new')`)) || undefined)
     })
     await check('selected words can be read aloud or replied to, and only they are quoted', async () => {
       const words = row(question) + ' .group-message-text'
@@ -283,6 +291,23 @@ try {
       must(got.text === `> ${chosen}\n\nI agree`, 'Mina reads ' + JSON.stringify(got.text))
       await sleep(500)
       await picture('content-9-sent-quote')
+    })
+    await check('people name each other and everyone, and each message that names Jo stands out', async () => {
+      await desktop.click('Message #design')
+      await desktop.send('Input.insertText', { text: '@mi' })
+      await until('Mina is offered', 5000, async () => (await desktop.js(`document.querySelector('[role="listbox"] [role="option"]')?.innerText.includes('Mina')`)) || undefined)
+      await desktop.press('Enter', 13)
+      await desktop.send('Input.insertText', { text: 'and @chan' })
+      await until('everyone is offered', 5000, async () => (await desktop.js(`document.querySelector('[role="listbox"] [role="option"]')?.innerText.includes('2 people')`)) || undefined)
+      await desktop.press('Tab', 9)
+      await desktop.send('Input.insertText', { text: 'lunch?' })
+      await desktop.press('Enter', 13)
+      const got = await until('Mina has it', 20_000, async () => (await ask('groups.open', { channelId })).messages.find((m) => m.text === '@Mina and @channel lunch?'))
+      must(got.everyone === 'channel' && JSON.stringify(got.people) === JSON.stringify([MINA]), 'Mina reads ' + JSON.stringify(got))
+      const { messageId } = await say('Yes, @Jo', { people: [JO] })
+      await until('it stands out, with Jo as You', 20_000, async () => (await desktop.js(`document.querySelector('${row(messageId)}[data-names-me] .bot-tag-you')?.innerText`)) === '@You' || undefined)
+      must(await desktop.js(`!document.querySelector('${row(got.messageId)}[data-names-me]')`), 'Jo’s own message stands out')
+      await picture('content-15-names')
     })
     await check('a pasted key is warned of, and taken out', async () => {
       await desktop.click('Message #design')
@@ -319,11 +344,66 @@ try {
       await desktop.openChannel(GROUP, 'design')
     })
 
+    await check('Jo changes a question, chooses its answer and deletes it, and each is so for both people', async () => {
+      const read = async (messageId) => (await ask('groups.messages.get', { channelId, messageIds: [messageId] })).messages[0]
+      const minaReads = (what, messageId, is) => until('Mina reads ' + what, 20_000, async () => is(await read(messageId)) || undefined)
+      const change = async (op, messageId, more) => ask(op, { channelId, messageId, opId: id(), createdAt: Date.now(), ...more })
+      const panel = '.group-replies-panel '
+      const under = (messageId, wanted) => until(`the app shows "${wanted}"`, 20_000, async () => (await desktop.js(`document.querySelector('.group-conversation ${row(messageId)} .group-answer')?.innerText.includes(${JSON.stringify(wanted)})`)) || undefined)
+      const useIt = async (messageId) => {
+        await mouse('mouseMoved', await spotOf(panel + row(messageId) + ' .group-message-text'))
+        await desktop.click('Use this answer', 10_000, panel + row(messageId))
+      }
+      await desktop.write('design', 'Who brings the bread')
+      const asked = (await until('Mina has it', 20_000, async () => (await ask('groups.open', { channelId })).messages.find((m) => m.text === 'Who brings the bread'))).messageId
+      await desktop.js(`document.querySelector('${row(asked)}').focus()`)
+      await desktop.press('e', 69)
+      await until('the box is open', 5000, async () => (await desktop.js(`!!document.activeElement?.closest('.group-row-editor')`)) || undefined)
+      await desktop.send('Input.insertText', { text: ' on Friday?' })
+      await desktop.press('Enter', 13)
+      await minaReads('the new words', asked, (m) => m.text === 'Who brings the bread on Friday?' && m.edited)
+
+      const reply = (await say('I do', { parentId: asked, ...(files ? { files: [await upload(image, 'bread.png', 'image/png')] } : {}) })).messageId
+      const seen = (await read(reply)).version
+      must((await refusal(change('groups.messages.answer', asked, { seen: '0', answer: { messageId: reply, version: seen } }))) === 'access_denied', 'Mina can choose the answer to a question of Jo')
+      await until('the reply is counted', 20_000, async () => (await desktop.js(`!!document.querySelector('${row(asked)} .group-replies-line')`)) || undefined)
+      await desktop.js(`document.querySelector('${row(asked)} .group-replies-line').click()`)
+      await until('the reply is there', 20_000, async () => (await desktop.js(`!!document.querySelector('${panel}${row(reply)}')`)) || undefined)
+      await useIt(reply)
+      await under(asked, 'Mina, chosen by you')
+      await minaReads('who chose what', asked, (m) => m.answer?.state === 'chosen' && m.answer.by === JO && m.answer.message.messageId === reply && m.answer.message.text === 'I do')
+      await picture('content-13-answer')
+      await change('groups.messages.edit', reply, { seen, text: 'Sam does', mentions: [] })
+      await under(asked, 'Answer changed')
+      await picture('content-14-answer-changed')
+      await useIt(reply)
+      await minaReads('the answer as it is now', asked, (m) => m.answer?.state === 'chosen' && m.answer.message.text === 'Sam does')
+      // A reply that was edited since somebody read it is not chosen.
+      const own = (await say('And who the jam?')).messageId
+      const jam = (await say('Me too', { parentId: own })).messageId
+      const old = (await read(jam)).version
+      await change('groups.messages.edit', jam, { seen: old, text: 'Not me', mentions: [] })
+      must((await change('groups.messages.answer', own, { seen: '0', answer: { messageId: jam, version: old } })).state === 'changed' && !(await read(own)).answer, 'words nobody saw were chosen')
+
+      await change('groups.messages.remove', reply, {})
+      await under(asked, 'The answer was removed')
+      if (files) {
+        await until('its picture leaves the app', 10_000, async () => (await desktop.js(`!document.querySelector('${panel}.group-picture')`)) || undefined)
+        const bytes = await refusal(ask('groups.files.read', { channelId, messageId: reply, index: 0, offset: '0' }))
+        must(bytes !== 'answered', 'the picture of a removed message can still be read')
+      }
+      await desktop.click('Close replies')
+      await mouse('mouseMoved', await spotOf(row(asked) + ' .group-message-text'))
+      await desktop.click('More', 10_000, row(asked))
+      await desktop.click('Delete for everyone')
+      await minaReads('that it is gone', asked, (m) => m.removed?.by === JO && !m.text && !m.answer)
+    })
+
     /** What the channel holds, asked for by somebody who may not have it: every one of these is refused. */
     const closed = async (who, asked) => {
       const got = await Promise.all([
         asked('groups.open', {}),
-        ...(reacts ? [asked('groups.reactions', { messageIds: [question] })] : []),
+        ...(reacts ? [asked('groups.messages.get', { messageIds: [question] })] : []),
         ...(files ? [asked('groups.files.read', { messageId: shared, index: 0, offset: '0' })] : [])
       ])
       must(got.every((code) => code === 'access_denied'), `${who} gets ${got.join(', ')}`)

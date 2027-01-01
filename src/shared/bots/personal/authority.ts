@@ -362,6 +362,8 @@ export interface BotAuthority {
    * is not sent. Present on every bot turn, whether or not Asks First was on when it started (`holdMcp` may be absent).
    */
   mcpHeldNow?(tool: BotMcpTool): boolean
+  /** A turn in a chat Group: asked right before a call goes out. What it says instead of the call is told to the bot. */
+  beforeMcp?(tool: BotMcpTool): Promise<string | undefined>
   maskMcpArguments?(args: Record<string, unknown>): Record<string, unknown>
   /**
    * The bot's own folders: its files folder (`files`) and the activation's private scratch folder, both writable;

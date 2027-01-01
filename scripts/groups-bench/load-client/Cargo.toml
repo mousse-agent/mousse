@@ -16,3 +16,7 @@ spaces-store = { path = "../../../native/spaces-client/source/mousse-spaces/crat
 hex = "0.4"
 rustix = { version = "1", features = ["thread"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+
+# As in mousse-spaces: this Rust version does not finish the store at the default level.
+[profile.release.package.spaces-store]
+opt-level = 2

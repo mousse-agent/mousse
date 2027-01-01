@@ -169,6 +169,7 @@ function RoleDialog({ view, roles, role, remove, onClose }: Editing & { view: Gr
             <input aria-label="Role name" placeholder="e.g. Design" value={name} disabled={busy || sent !== undefined} aria-invalid={!!name && !named} onChange={(e) => setName(e.target.value)} />
           </label>
           <Picker
+            group={group}
             title="People"
             items={group.members.map((m) => ({ id: m.memberId, name: m.name, detail: m.role === 'member' ? undefined : m.role }))}
             chosen={people}

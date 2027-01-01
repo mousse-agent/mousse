@@ -7,6 +7,7 @@ import { CardPopover } from '../sideCard/CardPopover'
 import { openBotSheet } from './GroupBotSheet'
 import { GroupBotFace, GroupChip, PersonFace } from './GroupFace'
 import { closeGroupCard, useGroupCard } from './GroupWho'
+import { useOwnPicture } from './OwnPicture'
 import { useMessagePerson } from './PrivateConversations'
 import { CHECKING, list } from './readerWords'
 import { sameNames } from './sameNames'
@@ -19,7 +20,7 @@ const ROLES: Record<Person['role'], string> = { owner: 'Owner', admin: 'Admin', 
 const MOST_NAMES = 4
 
 /** The card of whoever was pressed (`Who`). It says only what the Group's lists and settings show this person too. */
-export function GroupCard({ view, chat, show }: { view: GroupView; chat: ProfileChat | null; show: Show }) {
+export function GroupCard({ view, chat, show }: { view: GroupView; chat: ProfileChat; show: Show }) {
   const id = useGroupCard((s) => s.at?.id)
   const { group, channel } = view
   const person = group.members.find((m) => m.memberId === id)
@@ -33,13 +34,15 @@ export function GroupCard({ view, chat, show }: { view: GroupView; chat: Profile
   return bot ? <BotCard key={id} bot={bot} view={view} /> : null
 }
 
-function PersonCard({ person: { memberId, name, role }, view, chat, show }: { person: Person; view: GroupView; chat: ProfileChat | null; show: Show }) {
+function PersonCard({ person, view, chat, show }: { person: Person; view: GroupView; chat: ProfileChat; show: Show }) {
+  const { memberId, name, role } = person
   const { group } = view
+  const mine = useOwnPicture(view, chat, memberId === group.myMemberId ? person : undefined)
   const message = useMessagePerson(chat, view, memberId)
   const mark = sameNames(group.members.map((m) => ({ id: m.memberId, name: m.name }))).get(memberId)
   const bots = group.bots.filter((b) => b.ownerMemberId === memberId)
   return (
-    <Card name={name} face={<PersonFace person={{ memberId, name }} />} about={[ROLES[role], mark && 'ID ' + mark]} sizeKey={!!message}>
+    <Card name={name} face={<PersonFace person={{ memberId, name }} group={group} />} about={[ROLES[role], mark && 'ID ' + mark]} sizeKey={mine?.size ?? !!message}>
       {!!bots.length && (
         <div className="group-card-bots" role="group" aria-label="Bots">
           {bots.map((b) => <GroupChip key={b.botId} id={b.botId} group={group} />)}
@@ -53,6 +56,7 @@ function PersonCard({ person: { memberId, name, role }, view, chat, show }: { pe
           Message
         </Leave>
       )}
+      {mine?.actions}
     </Card>
   )
 }

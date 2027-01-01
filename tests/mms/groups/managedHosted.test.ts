@@ -12,6 +12,7 @@ import { hostedCall } from '../../../src/mms/groups/hosted/methods'
 import { provisionEmptyProfile, provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
 import { childOrigin, ManagedHosted, readIssuers, UNREAD_GROUP_NAME } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 const OP = '1'.repeat(32)
 const SPACE = '2'.repeat(32)
@@ -167,7 +168,7 @@ function creationChild() {
     }
     if (req.op === 'groups.open') {
       if (!open) return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
-      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+      return { result: wirePage({ groupId: GROUP, channelId: CHANNEL }, []) }
     }
     return { error: 'unsupported' }
   }
@@ -515,7 +516,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
       if (!supplied)
         return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: MEMBER }], error: 'pass_required' }
-      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+      return { result: wirePage({ groupId: GROUP, channelId: CHANNEL }, []) }
     })
     await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).resolves.toMatchObject({ head: '0' })
     const resolve = plus.posted.find((p) => p.route === 'resolve')!.body
@@ -575,7 +576,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       }
       if (req.op === 'groups.pass.supply') return pinned ? { result: {} } : { error: 'pass_invalid' }
       if (!pinned) return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
-      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+      return { result: wirePage({ groupId: GROUP, channelId: CHANNEL }, []) }
     })
     const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
     atomicWriteFileSync(join(dir, 'm2.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'A', displayName: 'M', devicePublicKey: DEVICE, spaceId: SPACE, state: 'created', groupId: GROUP, channelId: CHANNEL } } }))
@@ -2071,7 +2072,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       role: 'owner',
       membersCanAddChannels: true,
       membersCanInvite: true,
-      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     }
     const refused = {
       groupId: 'd'.repeat(32),
@@ -2755,7 +2756,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     dirs.push(dir)
     const row = {
       groupId: GROUP, name: 'Trip', revision: '1', myMemberId: '7'.repeat(32), role: 'member', membersCanAddChannels: true,
-      membersCanInvite: true, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      membersCanInvite: true, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     }
     const open = { ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }
     let inside = true
@@ -2799,7 +2800,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       role: 'owner',
       membersCanAddChannels: true,
       membersCanInvite: true,
-      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     })
     const dir = mkdtempSync(join(tmpdir(), 'hosted-account-'))
     dirs.push(dir)
@@ -2833,7 +2834,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
             }
             if (req.op === 'groups.list') return { result: { groups: world.disk.map(row) } }
             if (req.op === 'groups.watch')
-              return { result: { groupId: req.input.groupId, channels: [{ channelId: CHANNEL, head: world.heads }] } }
+              return { result: { groupId: req.input.groupId, channels: [{ channelId: CHANNEL, place: 'p', head: world.heads }] } }
             if (req.op === 'groups.open' && world.passes)
               return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
             return { error: 'unsupported' }
@@ -3129,7 +3130,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     dirs.push(dir)
     const own = {
       groupId: GROUP, name: 'Plans', revision: '1', myMemberId: '7'.repeat(32), role: 'owner', membersCanAddChannels: true, membersCanInvite: true,
-      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     }
     const found = (groupId: string, spaceId: string) => ({ groupId, spaceId, name: 'Plans', discovered: true, owned: true, epoch: 0, channels: [] })
     // The same Space as the client lists it while its server refuses this device, and one only found here.
@@ -3185,7 +3186,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       role: 'member',
       membersCanAddChannels: false,
       membersCanInvite: false,
-      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     }
     const placeholder = { groupId: 'd'.repeat(32), spaceId: SPACE, name: 'Group 222222', discovered: true, owned: false, epoch: 0, channels: [] }
     let refused = true

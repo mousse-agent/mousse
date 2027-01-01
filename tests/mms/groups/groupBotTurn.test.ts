@@ -21,7 +21,7 @@ beforeEach(async () => {
 afterEach(() => f.close())
 
 const question = (more: Partial<GroupQuestion> = {}): GroupQuestion => ({
-  botId: bot, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId: hex('1'),
+  botId: bot, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId: hex('1'), version: '0', act: async () => undefined,
   text: 'GROUPWORD please', name: 'Helper', instructions: 'Text for the Group', alone: false, ...more
 })
 const groupTurn = () => f.store.listActivations(bot).find((row) => row.idempotencyKey.startsWith('botmsg:group-'))!

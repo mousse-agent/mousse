@@ -23,6 +23,7 @@ import {
 import { validInput, validReply } from '../../../src/mms/groups/validation'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 const groupId = 'a'.repeat(32)
 const botId = 'b'.repeat(32)
@@ -79,8 +80,8 @@ describe('Group bot ops', () => {
     for (const [method, input] of [
       ['groups.bots.remove', remove],
       ['groups.info', { groupId, includeLook: true }],
-      ['groups.open', { groupId, channelId, includeMeta: true }],
-      ['groups.history', { groupId, channelId, before: '2', includeMeta: true }],
+      ['groups.open', { groupId, channelId }],
+      ['groups.history', { groupId, channelId, before: '2' }],
       ['groups.bots.pending', { groupId }]
     ] as const)
       expect(validInput(method, input), method).toBe(true)
@@ -89,7 +90,6 @@ describe('Group bot ops', () => {
       ['groups.bots.remove', { ...remove, opId: 'has space' }],
       ['groups.bots.remove', { groupId, opId: 'bot-2', botId }],
       ['groups.info', { groupId, includeLook: false }],
-      ['groups.open', { groupId, channelId, includeMeta: false }],
       ['groups.bots.pending', { groupId, botId }]
     ] as const)
       expect(validInput(method, input), JSON.stringify(input)).toBe(false)
@@ -99,15 +99,7 @@ describe('Group bot ops', () => {
     expect(validReply('groups.bots.remove', remove, { revision: '6' })).toBe(true)
     // Who wrote an old message and whom it named, and how an old bot looks, are still read.
     expect(
-      validReply('groups.open', { groupId, channelId, includeMeta: true }, {
-        groupId,
-        channelId,
-        head: '2',
-        messages: [
-          { messageId, sequence: '1', memberId, text: 'hi', mentions: [botId] },
-          { messageId: 'f'.repeat(32), sequence: '2', memberId, text: 'hey', botId }
-        ]
-      })
+      validReply('groups.open', { groupId, channelId }, wirePage({ groupId, channelId }, [wireMessage({ sequence: '1', mentions: [botId] }), wireMessage({ sequence: '2', botId })]))
     ).toBe(true)
     const info = (look: string) => ({
       groupId,
@@ -118,7 +110,7 @@ describe('Group bot ops', () => {
       membersCanAddChannels: true,
       membersCanInvite: true,
       retentionDays: 30,
-      channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
+      channels: [{ channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }],
       members: [{ memberId, name: 'Mina', role: 'owner' }],
       bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false, look }]
     })
@@ -171,7 +163,7 @@ describe('a window or caller of an earlier version', () => {
     const answer = (request: { id: number; op: string }) => child.receive({
       re: request.id,
       ...(request.op === 'hello' ? { result: { version: 2, capabilities: [...all, ...GROUP_BOT_METHODS, ...forwarded, 'groups.send.mentions'] } }
-        : request.op === 'groups.channels.info' ? { result: { channelId, groupId, name: 'design', isGeneral: false, unread: 0, revision: '5', memberIds: [memberId], botIds: inChannel, canManage: true, adminsOnly: false, muted: false } }
+        : request.op === 'groups.channels.info' ? { result: { channelId, groupId, name: 'design', isGeneral: false, unread: 0, unreadReplies: 0, revision: '5', memberIds: [memberId], botIds: inChannel, canManage: true, adminsOnly: false, muted: false } }
           : request.op === 'groups.channels.update' ? { result: { revision: '6', channelId } } : { error: 'unavailable' })
     })
     const write = child.stdin.write.bind(child.stdin)

@@ -897,7 +897,7 @@ it('keeps open Groups and creation when a transient groups.hosted.state probe fa
     role: 'owner' as const,
     membersCanAddChannels: true,
     membersCanInvite: true,
-    channels: [{ channelId: 'c1', name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: 'c1', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   }
   let failHosted = false
   await mount(state(true), async (method) => {
@@ -927,7 +927,7 @@ it('attaches hosted creation without wiping already-listed Groups when the helpe
     role: 'owner' as const,
     membersCanAddChannels: true,
     membersCanInvite: true,
-    channels: [{ channelId: 'c1', name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: 'c1', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   }
   let ready = false
   await mount(state(false), async (method) => {

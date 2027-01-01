@@ -1,30 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useStore } from 'zustand'
-import { joinGroupHistory, type GroupHistory } from '../../../shared/groupHistory'
-import type { ApprovalCard, GroupAudience, GroupReplier, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
+import { joinPrivateHistory, type PrivateHistory } from '../../../shared/privateHistory'
+import type { ApprovalCard, GroupAudience, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
-import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useMessagesIn, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
+import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useAskedAgain, useGroupRead, useMessagesIn, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
-import { pageHidden, type ProfileChat } from '../../stores/profileGroups'
+import type { ProfileChat } from '../../stores/profileGroups'
 import { ComposerNotice } from '../ComposerNotice'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './GroupAudience'
 import { because, readerWords } from './readerWords'
 import { GroupApprovalCard } from './GroupApprovalCard'
 import { formatReplyQuote, GroupChatComposer, GroupTranscript, lastOwnWords, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
+import { GroupFaces } from './GroupFaces'
 import { GroupMessageText } from './GroupMessageText'
 import { GroupRequestLine } from './GroupRequestLine'
-import { GroupBotFace, PersonFace } from './GroupFace'
-import { canSendText, draftReply, draftText, draftTo, selectedIds, channelBots, type GroupReply } from './groupMentions'
+import { canSendText, channelBots, draftNames, draftReply, draftText, draftTo, type GroupReply } from './groupMentions'
 import { CANT_CONFIRM, NOT_AVAILABLE, refusedWords } from './groupNotices'
 import { onPanelEscape } from './groupPanel'
 import { PrivatePeople } from './PrivatePeople'
+import { useSeen } from './useSeen'
 
 const never = () => () => {}
 const NOBODY: PrivateWith = { memberIds: [], botIds: [] }
 const NO_REQUESTS: GroupRequest[] = []
+const HELD: ComposerPrivacy = { closed: false, held: true, toggle: () => {}, ready: false, send: () => {} }
 const names = (list: readonly { memberId: string; name: string }[]) =>
   list.length < 2 ? (list[0]?.name ?? '') : `${list.slice(0, -1).map((r) => r.name).join(', ')} and ${list.at(-1)!.name}`
 
@@ -58,13 +60,14 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   const { channelId } = channel
   const offers = useOffered(groupId)
   const offered = offers('groups.private.start') && offers('groups.private.preview')
+  const askedAgain = useAskedAgain(groupId, 'groups.private.start')
   const has = usePrivateHere(groupId)
   const place = under === undefined ? undefined : 'under:' + under
   const id = place === undefined ? chat.key(view) : chat.privateKey(view, place)
   const draft = useStore(chat.store, (s) => s.drafts.get(id))
   const to = draftTo(draft)
   const text = draft === undefined ? '' : draftText(draft)
-  const mentioned = to && draft !== undefined ? [...selectedIds(draft, channelBots(view))] : []
+  const mentioned = to && draft !== undefined ? draftNames(draft, channelBots(view)).mentions : []
   // A bot mentioned in the words is asked too, so it reads them.
   const chosen = to && { memberIds: [...to.memberIds].sort(), botIds: [...new Set([...to.botIds, ...mentioned])].sort() }
   const someone = !!chosen && chosen.memberIds.length + chosen.botIds.length > 0
@@ -81,7 +84,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   useEffect(() => setProblem(''), [text, id])
   useEffect(() => setOpening(false), [id])
   // A lock closed by an earlier version of what is offered stays closed: such words never go to the channel.
-  if (!offered && !to) return undefined
+  if (!offered && !to) return askedAgain && under === undefined ? HELD : undefined
 
   async function send() {
     if (!offered || !to || !chosen || !someone || !audience || audience.unconfirmed || sending || !canSendText(text, draftReply(draft))) return
@@ -192,28 +195,6 @@ function OtherDraft({ chat, view, id }: { chat: ProfileChat; view: GroupView; id
   )
 }
 
-const MOST_FACES = 3
-/** Who replied, each once: a few faces, one over the other, and how many more there are. */
-function Repliers({ repliers, group }: { repliers: GroupReplier[]; group: GroupView['group'] }) {
-  const idOf = (r: GroupReplier) => (r.botId === undefined ? r.memberId : 'bot:' + r.botId)
-  const each = [...new Map(repliers.map((r) => [idOf(r), r])).values()]
-  const shown = each.length > MOST_FACES + 1 ? each.slice(0, MOST_FACES) : each
-  return (
-    <span className="group-replies-faces" aria-hidden="true">
-      {shown.map((r) => {
-        const bot = r.botId === undefined ? undefined : group.bots.find((b) => b.botId === r.botId)
-        const name = r.botId === undefined ? (group.members.find((m) => m.memberId === r.memberId)?.name ?? 'Former member') : (bot?.name ?? 'Former bot')
-        return (
-          <span key={idOf(r)} title={name}>
-            {r.botId === undefined ? <PersonFace person={{ memberId: r.memberId, name }} /> : <GroupBotFace bot={bot ?? { botId: r.botId }} size={18} />}
-          </span>
-        )
-      })}
-      {each.length > shown.length && <small>+{each.length - shown.length}</small>}
-    </span>
-  )
-}
-
 /**
  * Under a message: the private conversations about it that this person can open now, each as one branch. Others see
  * nothing, not even a gap. How many replies there are and whose is what the service says: never what is loaded here.
@@ -227,7 +208,7 @@ function PrivateReplies({ conversations, open, group }: { conversations: Private
       aria-expanded={open === conversationId}
       onClick={() => openPrivate(open === conversationId ? undefined : { groupId, channelId, conversationId })}
     >
-      <Repliers repliers={repliers!} group={group} />
+      <GroupFaces of={repliers!} group={group} />
       <span className="group-replies-count">{count === 1 ? '1 reply' : `${count.toLocaleString()} replies`}</span>
       {unread > 0 && <small aria-label={`${unread} unread`}>{unread} new</small>}
       <Lock size={13} role="img" aria-label="Private" />
@@ -348,7 +329,7 @@ export function useAskPrivately(chat: ProfileChat | null, view: GroupView): Aski
  * Goes to the private conversation with one person: the one there is with nobody else, or the channel's box with its lock
  * closed for them. Nothing where neither can be.
  */
-export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memberId: string): (() => void) | undefined {
+export function useMessagePerson(chat: ProfileChat, view: GroupView, memberId: string): (() => void) | undefined {
   const { group, channel } = view
   const { groupId, myMemberId } = group
   const { channelId } = channel
@@ -357,7 +338,7 @@ export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memb
   const other = memberId !== myMemberId && here === 'yes'
   const { conversations } = usePrivateList(groupId, channelId, other)
   // Not before it is known whether there is one: a second would be begun.
-  if (!chat || !other || !conversations) return undefined
+  if (!other || !conversations) return undefined
   const there = conversations.find(({ under, audience: { readers, bots } }) => {
     const others = readers.filter((r) => r.memberId !== myMemberId)
     // Who reads along because of an office is there with anybody, also when it is the one to write to.
@@ -377,29 +358,6 @@ export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memb
     // The box may only just be back, from behind the settings.
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.group-workspace > .group-conversation .group-input-area textarea')?.focus())
   }
-}
-
-/** Set on the page while a full dialog is over it (`coverMotion`). */
-const DIALOG = 'data-motion-foreground-active'
-/**
- * Whether `place` can be seen. It stays mounted while the window is hidden, and behind another page or a dialog: the page
- * around it is then `hidden`, `inert` or not displayed (`KeepMounted`, App).
- */
-function useSeen(place: HTMLElement | null): boolean {
-  const watch = useCallback((changed: () => void) => {
-    const covered = new MutationObserver(changed)
-    for (let node = place; node; node = node.parentElement) covered.observe(node, { attributes: true, attributeFilter: ['hidden', 'inert', 'style', DIALOG] })
-    document.addEventListener('visibilitychange', changed)
-    return () => {
-      covered.disconnect()
-      document.removeEventListener('visibilitychange', changed)
-    }
-  }, [place])
-  return useSyncExternalStore(watch, () => {
-    if (!place || pageHidden() || place.closest(`[hidden], [inert], [${DIALOG}]`)) return false
-    for (let node: HTMLElement | null = place; node; node = node.parentElement) if (node.style.display === 'none') return false
-    return true
-  })
 }
 
 /** The private conversations of this channel that this person is in, beside it. */
@@ -507,7 +465,7 @@ function About({ view, message }: { view: GroupView; message?: GroupDisplayMessa
     <blockquote className="group-private-about" dir="auto">
       <strong>{name ?? 'Former member'}</strong>
       <div className="group-message-text">
-        <GroupMessageText text={message.text} by="bot" named={message.mentions} group={view.group} />
+        <GroupMessageText text={message.text} by="bot" named={message} group={view.group} />
       </div>
     </blockquote>
   )
@@ -560,9 +518,9 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
   const away = useServerAway()
   const audience = away || !current || conversation.audience.unconfirmed ? undefined : conversation.audience
   // Older pages read here. A newer page that does not join them is another history, or later words only: it stands alone.
-  const [older, setOlder] = useState<GroupHistory>()
+  const [older, setOlder] = useState<PrivateHistory>()
   const [reading, setReading] = useState(false)
-  const history = page && ((older && joinGroupHistory(older, page)) || page)
+  const history = page && ((older && joinPrivateHistory(older, page)) || page)
   const first = history?.messages[0]
   // `history.floor` carries max(retentionFloor, readsFrom - 1) from native/MMS; fall back to `readsFrom.at - 1` if omitted.
   const floor = BigInt(history?.floor ?? '0')
@@ -581,7 +539,7 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
     setReading(true)
     try {
       const before = await permissionCall('groups.private.history', { groupId, conversationId, before: first!.sequence })
-      setOlder(joinGroupHistory(before, history!) ?? undefined)
+      setOlder(joinPrivateHistory(before, history!) ?? undefined)
     } catch {
       /* The button stays, to try again. */
     } finally {

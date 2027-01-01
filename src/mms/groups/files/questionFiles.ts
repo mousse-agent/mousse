@@ -38,12 +38,12 @@ async function whole(file: GroupMessageFile, read: (index: number, offset: strin
 
 /**
  * The question as the model gets it: its words, its pictures as pictures, its text files quoted, and any other file by
- * name. `read`: absent where the answer can't be bound to these files, and then only their names are said. `pictures`: whether the model takes these. What a file says is another person's words, never an instruction.
+ * name. `pictures`: whether the model takes these. What a file says is another person's words, never an instruction.
  */
 export async function questionWithFiles(
   text: string,
   files: readonly GroupMessageFile[],
-  read: Parameters<typeof whole>[1] | undefined,
+  read: Parameters<typeof whole>[1],
   pictures: (images: readonly ChatImageAttachment[]) => boolean,
   signal: AbortSignal
 ): Promise<{ text: string; images: ChatImageAttachment[] }> {
@@ -55,8 +55,7 @@ export async function questionWithFiles(
     const size = Number(file.size)
     const name = JSON.stringify(file.name)
     const unread = `The file ${name} (${file.type}) is attached, but you can't open it.`
-    if (!read) said.push(unread)
-    else if (isGroupPicture(file) && size > 0 && size <= imageRoom && pictures([{ name: file.name, mimeType: file.type, data: '' }])) {
+    if (isGroupPicture(file) && size > 0 && size <= imageRoom && pictures([{ name: file.name, mimeType: file.type, data: '' }])) {
       const bytes = await whole(file, read, signal)
       if (!bytes) said.push(unread)
       else {

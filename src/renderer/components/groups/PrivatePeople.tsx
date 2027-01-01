@@ -39,7 +39,7 @@ export function PrivatePeople({ view: { group, channel }, to, mentioned, there, 
       id, name: r.name, several: true as const, detail: r.members.map((m) => people.find((p) => p.memberId === m)!.name).join(', '),
       leading: <span className="group-initial"><Users size={14} /></span>
     })),
-    ...people.map((m) => ({ id: m.memberId, name: m.name, mark: marks.get(m.memberId), leading: <PersonFace person={m} /> }))
+    ...people.map((m) => ({ id: m.memberId, name: m.name, mark: marks.get(m.memberId), leading: <PersonFace person={m} group={group} /> }))
   ]
   // Those chosen by name. A role that is taken off again leaves them, and those another ticked role has too.
   const byName = useRef(new Set(to.memberIds))

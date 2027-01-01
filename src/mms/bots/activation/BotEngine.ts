@@ -417,8 +417,8 @@ export interface BotEngineHost {
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
   /**
-   * Whether the owner who asked in a chat Group may still ask that bot there and still is its only reader. Undefined when
-   * not; rejects when it can't be checked now.
+   * Whether the owner who asked in a chat Group may still ask that bot there, still is its only reader and still says the
+   * same. Undefined when not; rejects when it can't be checked now.
    */
   groupStillAlone?(asked: NonNullable<ReturnType<typeof groupTurnOf>>): Promise<GroupStill | undefined>
   profileHome: string
@@ -535,6 +535,11 @@ export interface BotEngineHost {
    * from; what it reaches on other computers is stopped there as from them.
    */
   stopThread?(threadId: string, starter: Starter, opts?: { onlyLaunched?: readonly string[]; launchedSince?: string }): Promise<unknown> | void
+  /**
+   * Ends what a thread's runtime still runs there, as the end of `stopThread` does, and nothing else: no run is stopped,
+   * no queue held. Absent: nothing is ended.
+   */
+  endCommands?(threadId: string): Promise<unknown>
   /**
    * Whether private work thread `threadId` of the bot may take other work now: nothing of `runId`, the last dispatch
    * there, still runs, waits, is unsaved or is being stopped, in Mousse or in the agent it ran on. Synchronous, so the
@@ -840,6 +845,8 @@ export interface GroupQuestion {
   /** The owner, who asks. */
   memberId: string
   messageId: string
+  /** Which of its words these are. */
+  version: string
   text: string
   /** The words with what is attached to them, as the model gets them. Given to the run only: the queued turn keeps `text`. */
   given?: { text: string; images: ChatImageAttachment[] }
@@ -848,6 +855,11 @@ export interface GroupQuestion {
   instructions: string
   /** Only the owner reads the channel now. Whoever asks for the answer stops it (`signal`) when that changes. */
   alone: boolean
+  /**
+   * Awaited right before each call that may change something outside: whether the question still stands as it was read.
+   * What it says instead is told to the bot, and the call is not sent.
+   */
+  act: () => Promise<string | undefined>
   /** The Group and channel by name, for a card that asks the owner in their own chat. */
   place?: string
   /** A stop of Mousse cut an earlier try off, which may have acted already. */
@@ -1398,10 +1410,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** A running turn never gets a permission back after Off, even if On or Remove follows before its next call. */
   private readonly permissionSwitches = new Map<string, Map<string, number>>()
   /**
-   * Turns this engine stopped because the owner switched "run commands" off for their bot while they held it, by
-   * activation: each goes on in a new turn without it (`advance`), told why.
+   * Turns this engine stopped because the owner took commands away from their bot while they held them, by activation:
+   * each goes on in a new turn without them (`advance`), told why.
    */
   private readonly switchCuts = new Set<string>()
+  /** Bots whose commands are being ended (`endCommands`): no turn of theirs is carried on before that is done (`continueWith`). */
+  private readonly commandsEnding = new Map<string, Promise<void>>()
   /** Activations whose live turn reached the end of its window (`endWindow`): its run's end carries the work on. */
   private readonly windowEnds = new Set<string>()
   /**
@@ -1845,11 +1859,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Stops a running turn that started with "run commands" when the owner has just switched it off for the bot
-   * (`setPermission`): a runtime opens commands once for the whole turn (Codex runs the commands it trusts without
+   * Stops a running turn that started with commands the owner has just taken away from the bot (`commandsTaken`), or
+   * under a looser sandbox: a runtime opens commands once for the whole turn (Codex runs the commands it trusts without
    * asking, and a command already running runs on), so a refusal at the next call is not enough. The turn ends the way a
    * wall ends a dispatch (its turn and consults are aborted, and the run ends `bot_wall`), and the activation goes on in
-   * a new turn without it once the run has ended (`advance`). The chat line is `setPermission`'s.
+   * a new turn without it once the run has ended (`advance`). The abort alone leaves a command running on Codex, which
+   * keeps it in the background: `endCommands` ends those.
    */
   private cutForSwitch(activationId: string, live: LiveDispatch): void {
     const row = this.store.activation(activationId)
@@ -1857,6 +1872,50 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.switchCuts.add(activationId)
     live.controller.abort(new BotWallAbort('bot_permission_off'))
     this.changed({ botId: row.botId, activationId })
+  }
+
+  /**
+   * The owner took Run commands or Full commands away, whichever way (the switch, Remove, Allow everything off): every
+   * running turn that holds what its work no longer gets is cut, with its consults and subagents, and goes on without it
+   * under the grant as it is now. What the bot's work left running ends too. Whether a turn was cut.
+   */
+  private commandsTaken(botId: string): boolean {
+    let cut = false
+    const grant = this.store.activeGrant(botId)
+    for (const [activationId, live] of this.live) {
+      const row = this.store.activation(activationId)
+      if (!grant || row?.botId !== botId || live.controller.signal.aborted) continue
+      const shell = this.turnHoldsCommands(row)
+      const fullCommands = this.turnHoldsFullCommands(row)
+      if ([live.powers, ...live.consultPowers.values()].every((held) => (shell || !held.shell) && (fullCommands || !held.fullCommands))) continue
+      if (row.grantDigest !== grant.digest) this.store.regrant(botId, row.grantDigest, grant.digest, this.published(botId).revision!, activationId)
+      this.cutForSwitch(activationId, live)
+      cut = true
+    }
+    this.endCommands(botId)
+    return cut
+  }
+
+  /**
+   * Ends what the bot's turns left running in their runtimes, as a Stop does, when the owner takes commands away, tightens
+   * the sandbox or pauses the bot: on every thread of its work (its consults' and subagents' too) whose turn was just cut,
+   * or where none runs now. A turn that goes on is left alone. The bot's work is carried on once this is done.
+   */
+  private endCommands(botId: string): void {
+    const runs = this.host.runs()
+    if (!runs || !this.host.endCommands) return
+    const ending: Promise<unknown>[] = []
+    for (const { threadId, role } of this.store.botThreads(botId)) {
+      if (role !== 'activation' && role !== 'subagent' && role !== 'context') continue
+      const running = runs.listRuns(threadId, { limit: 5 }).find((run) => run.status !== 'queued' && !TERMINAL_RUN_STATUSES.has(run.status))
+      if (running && !this.live.get(this.liveRuns.get(running.runId) ?? '')?.controller.signal.aborted) continue
+      ending.push(this.host.endCommands(threadId).catch((error: unknown) => console.warn("a bot's commands could not be ended", { botId, threadId, error: error instanceof Error ? error.message : String(error) })))
+    }
+    if (!ending.length) return
+    const ended = Promise.all([this.commandsEnding.get(botId), ...ending]).then(() => {
+      if (this.commandsEnding.get(botId) === ended) this.commandsEnding.delete(botId)
+    })
+    this.commandsEnding.set(botId, ended)
   }
 
   // -- Definitions ------------------------------------------------------------------------------
@@ -3159,7 +3218,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async answerInGroup(question: GroupQuestion, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted()
-    const { botId, groupId, groupBotId, memberId, messageId } = question
+    const { botId, groupId, groupBotId, memberId, messageId, version } = question
     const id = newActivationId()
     const from = `group-${groupId}:${memberId}`
     this.groupQuestions.set(id, question)
@@ -3183,7 +3242,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.events.on('changed', settle)
       this.events.on('groupMessage', settle)
       const refused = this.store.db.transaction(() =>
-        this.queueChatInTx(botId, botMessageKey(from, `${groupBotId}-${messageId}-${id}`), question.text, id, undefined, { starter: 'local', fromBot: { botId: from, name: 'Your owner, in a Group', chain: 0 } }))
+        this.queueChatInTx(botId, botMessageKey(from, `${groupBotId}-${messageId}-${version}-${id}`), question.text, id, undefined, { starter: 'local', fromBot: { botId: from, name: 'Your owner, in a Group', chain: 0 } }))
       if (refused) throw refused
       await this.startQueuedChat(botId, id)
       settle()
@@ -5891,6 +5950,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
           if (live.powers.shell || [...live.consultPowers.values()].some((powers) => powers.shell)) this.cutForSwitch(activationId, live)
         }
+        this.endCommands(botId)
         // The runner's commands that started under the looser setting stop, and their wake says why (`revoked`); any
         // other stops as before.
         for (const id of fenced.stale) {
@@ -6852,7 +6912,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const readOnly = input.threadsReadOnly ? 'not_owner' as const : this.threadsActFor(row) ? undefined : 'not_owner' as const
     const authority: BotAuthority = {
       ...base,
-      ...(group ? { heldOnly: true as const } : {}),
+      ...(group ? {
+        heldOnly: true as const,
+        beforeMcp: async (tool: BotMcpTool) => (this.quickCallsOf(row).mcpReadOnly(tool) ? undefined : this.groupQuestions.get(row.id)?.act() ?? 'Nothing was sent: this answer is over.')
+      } : {}),
       ...(group && !this.groupQuestions.get(row.id)?.alone ? { sharedGroup: true as const } : {}),
       ...(input.role === 'activation' && this.personalOwnerChat(row) ? { workerChoice: true as const } : {}),
       // A bound service's read: work, a scheduled run, and the chat's own turns (a quick call, within the chat's budgets).
@@ -8366,17 +8429,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const which = namedPowerOf(permission)
       // A switch on a permission supplied only by Allow everything leaves the grant unchanged.
       if (implicit && which === 'shell') this.approvedCommands.delete(botId)
-      // A consult runs under its main dispatch's abort: one that holds commands stops the dispatch, consults and all.
       // Full commands off: what started with it may be running a destructive command now, so it stops as for commands.
-      const full = 'tool' in permission && permission.tool === FULL_COMMANDS_TOOL
-      const power = full ? 'fullCommands' as const : 'shell' as const
-      if (which === 'shell' || full) for (const [activationId, live] of this.live) {
-        if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
-        if (live.powers[power] || [...live.consultPowers.values()].some((powers) => powers[power])) {
-          this.cutForSwitch(activationId, live)
-          stopped = true
-        }
-      }
+      if (which === 'shell' || ('tool' in permission && permission.tool === FULL_COMMANDS_TOOL)) stopped = this.commandsTaken(botId)
       if (which === 'threads') this.withdrawThreadMessages(botId)
     }
     // Switched on, it says it can again only when it does: one only Allow everything gave, switched on after Allow
@@ -8606,8 +8660,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * About → Remove (§5.4), and Allow everything off: the manifest narrows, the revision is published and the narrower grant
    * approved at once (narrowing never needs consent). A turn running under the wider grant goes on: only a call of
-   * what was taken away is refused (`authorityFor`). Queued work moves to the narrower grant. A chat turn that waits at a
-   * card ends as at any narrowing (`endUnderGrant`): its card is withdrawn and the chat is free.
+   * what was taken away is refused (`authorityFor`), and one that holds commands taken away is cut (`commandsTaken`).
+   * Queued work moves to the narrower grant. A chat turn that waits at a card ends as at any narrowing
+   * (`endUnderGrant`): its card is withdrawn and the chat is free.
    */
   narrowGrant(botId: string, narrower: (manifest: BotManifest) => BotManifest, switching = false): void {
     const entry = this.entry(botId)
@@ -8615,6 +8670,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const grant = this.store.activeGrant(botId)
     if (!published || !grant) throw new BotEngineError('bot_approval_required', 'This bot has no permissions to remove.')
     const granted = narrower(grant.manifest)
+    const held = { shell: this.holdsCommands(botId), fullCommands: this.holdsFullCommands(botId) }
     const next: BotDefinition = { ...published, permissions: intersectManifest(narrower(published.permissions), withFullTrust(granted)) }
     const revision = this.definitionCall(() => this.host.definitions.publishRevision(next))
     const digest = botManifestDigest(granted)
@@ -8638,7 +8694,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
     }
     // After the caller's transaction (Remove forgets the switch-off in it): what still waits under the wider grant ends.
-    this.store.db.afterCommit(() => this.endUnderGrant(botId, 'grant_replaced', 'local', digest, { runningGoesOn: true }))
+    this.store.db.afterCommit(() => {
+      this.endUnderGrant(botId, 'grant_replaced', 'local', digest, { runningGoesOn: true })
+      // A switch does this itself (`setPermission`), once the switch-off is kept.
+      if (!switching && ((held.shell && !this.holdsCommands(botId)) || (held.fullCommands && !this.holdsFullCommands(botId)))) this.commandsTaken(botId)
+    })
     this.changed({ botId })
   }
 
@@ -9520,6 +9580,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * run follows through `sendWithStart`, continuing the previous main run.
    */
   private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; browserResumed?: boolean; unanswered?: boolean; resumed?: true; anew?: true }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
+    const ending = this.commandsEnding.get(this.store.activation(activationId)?.botId ?? '')
+    if (ending) await ending
     const row = this.store.activation(activationId)
     if (!row || !from.includes(row.status) || this.groupTurnHeld(row)) return 'none'
     // A paused bot's chat turn answered at its wall goes on at Resume (`continueAnsweredWalls`), not now.
@@ -9737,7 +9799,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const reason = input.actionCaused ? input.actionCaused : input.answers.length && !orderedAnswers
       ? [...input.answers.map(answerLine), ...(input.askAgain ?? []).map(askAgainLine)].join(' ')
       : input.questionAnswered && input.answered && !orderedQuestion ? input.answered
-      : input.switchCut ? 'Your owner switched off a permission while you worked. Your turn stopped; carry on without it.'
+      : input.switchCut ? 'Your owner took a permission away while you worked. Your turn stopped; carry on without it.'
       : input.anew ? 'Your last turn was stopped.'
       : input.reload ? 'Your settings changed.'
         : input.restart ? 'Mousse restarted while you were working.'
@@ -14871,6 +14933,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       this.changed({ botId, activationId: row.id })
     }
+    this.endCommands(botId)
     this.changed({ botId })
   }
 

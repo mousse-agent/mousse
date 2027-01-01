@@ -2,15 +2,20 @@ import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { availableMethods, permissionEvents, registerPermissions, type GroupPermissionSource } from './registerPermissions'
 import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
+import { GROUP_CHANGE_METHODS, type GroupChangeCalls, type GroupChangeMethod } from '../../shared/groupChanges'
 import { GROUP_FILE_METHODS, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
-import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
+import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
+import { GROUP_PICTURE_METHODS, type GroupPictureCalls, type GroupPictureMethod } from '../../shared/groupPictures'
+import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchEvent, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupSendGuard, GroupService } from './GroupService'
 import { LargeReplies } from './largeReplies'
 import type { HostedGroups } from './hosted/HostedGroups'
+import type { MessageChanges } from './messageChanges'
+import type { GroupPictures } from './pictures/groupPictures'
 import { hostedCall } from './hosted/methods'
-import { hostedMethods, validCachedInput, validFileInput, validHostedInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
+import { hostedMethods, validCachedInput, validChangeInput, validFileInput, validHostedInput, validPictureInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
   'groups.list': 'none',
@@ -35,8 +40,12 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.join': 'none',
   'groups.join.status': 'none',
   'groups.join.cancel': 'none',
-  'groups.reactions': 'none',
-  'groups.react': 'none',
+  'groups.messages.get': { result: { text: ['messages[].text'] } },
+  'groups.messages.read': 'none',
+  'groups.messages.edit': { params: { text: ['text'] }, result: { text: ['message.text'] } },
+  'groups.messages.remove': { result: { text: ['message.text'] } },
+  'groups.messages.answer': { result: { text: ['message.text'] } },
+  'groups.react': { result: { text: ['message.text'] } },
   'groups.bots.remove': 'none',
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
   // Private server (D4). The setup link and code go only to the client, and only `groups.protect` carries them.
@@ -62,6 +71,12 @@ const unsentRefs: Record<GroupUnsentMethod, MethodRefs> = {
   'groups.unsent.remove': 'none'
 }
 
+const changeRefs: Record<GroupChangeMethod, MethodRefs> = {
+  'groups.changes.make': { params: { text: ['input.text'] } },
+  'groups.changes.list': { result: { text: ['changes[].input.text', 'changes[].message.text'] } },
+  'groups.changes.drop': 'none'
+}
+
 const fileRefs: Record<GroupFileMethod, MethodRefs> = {
   'groups.files.offered': 'none',
   'groups.files.stage': { params: { text: ['name'] } },
@@ -72,7 +87,7 @@ const fileRefs: Record<GroupFileMethod, MethodRefs> = {
 }
 
 /** The answers that grow with a Group. */
-const LISTS: ReadonlySet<GroupMethod> = new Set(['groups.info', 'groups.channels.info', 'groups.bots.pending', 'groups.reactions', 'groups.react'])
+const LISTS: ReadonlySet<GroupMethod> = new Set(['groups.info', 'groups.channels.info', 'groups.bots.pending', ...GROUP_MESSAGE_METHODS])
 
 // These are local chat commands. Only the profile process negotiates Groups
 // operations. Registering this subset does not advertise a full Groups UI.
@@ -150,7 +165,7 @@ export function registerGroupMethods(
         }
         // It can wait behind other requests, and the window be hidden meanwhile.
         const guard: [] | [GroupSendGuard] = trust ? [{ still: currentWindow }]
-          : method === 'groups.open' && connection ? [{ still: () => groups.seen(connection.id) }] : []
+          : (method === 'groups.open' || method === 'groups.messages.read') && connection ? [{ still: () => groups.seen(connection.id) }] : []
         // A bot can only be taken out of a channel. One that is in it stays, so an edit of its people names it.
         const { channelId, botIds } = params as { channelId?: string; botIds?: string[] }
         if (method === 'groups.channels.update' && botIds?.length) {
@@ -323,19 +338,17 @@ export function registerGroupWatch(
       const { connection, groups } = await local(context, binding?.profileId)
       const lifetime = connection.lifetime
       track(groups, connection.id, lifetime)
-      const reply = await groups.watch(
-        params,
-        connection.id,
-        (event) => {
-          if (lifetime?.aborted) return groups.forget(connection.id)
-          // A lost change (too many frames pending) must not hide one: above all an `ended` for lost access.
-          // The window then reads its Groups again and finds what changed.
-          void connection.emitConnectionEvent!('groups.watch', event, lifetime).catch(() => {
-            if (!lifetime?.aborted) groups.stale()
-          })
-        },
-        lifetime
-      )
+      const tell = (event: GroupWatchEvent) => {
+        if (lifetime?.aborted) return groups.forget(connection.id)
+        // A lost change (too many frames pending) must not hide one: above all an `ended` for lost access.
+        // The window then reads its Groups again and finds what changed.
+        void connection.emitConnectionEvent!('groups.watch', event, lifetime).catch(() => {
+          if (!lifetime?.aborted) groups.stale()
+        })
+      }
+      const reply = await groups.watch(params, connection.id, tell, lifetime)
+      // Where each channel starts goes in one stream with its changes, so none of them passes it on the way.
+      tell({ groupId: reply.groupId, reason: 'coverage', channels: reply.channels })
       if (lifetime?.aborted) {
         groups.forget(connection.id)
         throw new DomainRpcError('unavailable', 'Connection closed')
@@ -395,6 +408,29 @@ export function registerGroupWatch(
       }
     })
   for (const method of GROUP_UNSENT_METHODS) register(method)
+  const changes: { [M in GroupChangeMethod]: (groups: MessageChanges, input: GroupChangeCalls[M][0]) => GroupChangeCalls[M][1] } = {
+    'groups.changes.make': (kept, input) => (kept.make(input), {}),
+    'groups.changes.list': (kept, { owner }) => ({ changes: kept.list(owner) }),
+    'groups.changes.drop': (kept, input) => (kept.drop(input), {})
+  }
+  const registerChange = <M extends GroupChangeMethod>(method: M) =>
+    domains.register<GroupChangeCalls[M][0]>({
+      method,
+      refs: changeRefs[method],
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      validate(params) {
+        if (!validChangeInput(method, params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const { groups } = await local(context, binding?.profileId)
+        if (!groups.changes) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        return changes[method](groups.changes, params)
+      }
+    })
+  for (const method of GROUP_CHANGE_METHODS) registerChange(method)
   type FileHandler<M extends GroupFileMethod> = (groups: GroupService, input: GroupFileCalls[M][0], window: string, lifetime?: AbortSignal) => GroupFileCalls[M][1] | Promise<GroupFileCalls[M][1]>
   const files: { [M in GroupFileMethod]: FileHandler<M> } = {
     'groups.files.offered': async (groups, { groupId }, _window, lifetime) => ({ offered: await groups.offersFiles(groupId, lifetime) }),
@@ -429,6 +465,31 @@ export function registerGroupWatch(
       }
     })
   for (const method of GROUP_FILE_METHODS) registerFile(method)
+  const pictures: { [M in GroupPictureMethod]: (groups: GroupPictures, input: GroupPictureCalls[M][0]) => Promise<GroupPictureCalls[M][1]> } = {
+    'groups.pictures.read': (kept, input) => kept.read(input),
+    'groups.pictures.main': (kept) => kept.main(),
+    'groups.pictures.choose': (kept, input) => kept.choose(input)
+  }
+  const registerPicture = <M extends GroupPictureMethod>(method: M) =>
+    domains.register<GroupPictureCalls[M][0]>({
+      method,
+      refs: 'none',
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      validate(params) {
+        if (!validPictureInput(method, params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const { connection, groups } = await local(context, binding?.profileId)
+        if (!groups.pictures) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        const reply = await pictures[method](groups.pictures, params)
+        if (connection.lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+        return reply
+      }
+    })
+  for (const method of GROUP_PICTURE_METHODS) registerPicture(method)
   domains.register<{ away: boolean }>({
     method: 'groups.away',
     refs: 'none',

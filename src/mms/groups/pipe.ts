@@ -65,19 +65,13 @@ export function groupClientInstalled(): boolean {
 }
 
 /**
- * Commits of mousse-spaces known to accept `hello.abilities` and `groups.watch { uncapped: true }`.
- * Neither has a dedicated CAPABILITIES entry or hello version at 79ce4b9e; older helpers reject the fields.
+ * Commits of mousse-spaces known to accept `hello.abilities` and `groups.watch { uncapped: true }`. No older one has the
+ * calls this app makes.
  * Guarded by `tests/mms/groups/transport.test.ts` so a SPACES_COMMIT bump cannot silently turn these off.
  * Remove this allowlist once mousse-spaces offers a hello-level marker.
  */
 export const UNCAPPED_COMMITS: ReadonlySet<string> = new Set([
-  '9fff7fde96b38ef9e90f966c0cead5686fcfd7e1f831a226c31e6b554f33d79a',
-  '2036607df721101a3472a652d2f1f8c46e78cb351c321ec885abdb798000946d',
-  '79ce4b9e327c2e864bfe4e2e929c558e09002b462005347d2155e32a1b8d18fd',
-  '1f599b99703f48eded984ceeb17975651a580a140b92984ffe9df3b5311856bb',
-  '668c55d3c1f5e7aadd1f8d9134d1883d3d14ae2831a2bc00219619853709d023',
-  '636a5a9c66bfb323282d4bd073a3aa26772b7dfd8e4eeb21f7fddde4b26eec8d',
-  '059d0229eee0339281a4be8173901189c94a92037b9b289af3094200b7f70d91'
+  'ecf3ba934523e7e275579ae4046dafff4cf61cea13df3db1dc0d7896d0e07d2d'
 ])
 
 /** Whether the bundled client's `SPACES_COMMIT` stamp supports `hello.abilities` and `groups.watch.uncapped`. */

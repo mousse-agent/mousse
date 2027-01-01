@@ -1,8 +1,11 @@
 import { createStore } from 'zustand/vanilla'
 import type { GroupDraftFile } from '../../shared/groupFiles'
-import { GROUP_SEND_MENTIONS, GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupPage, type GroupReceipt, type GroupSend, type GroupUnsentList } from '../../shared/groups'
+import type { GroupMessage } from '../../shared/groupMessages'
+import type { PrivateMessage } from '../../shared/groupPermissions'
+import { GROUP_SEND_MENTIONS, GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupReceipt, type GroupSend, type GroupUnsentList } from '../../shared/groups'
 
-type Message = GroupPage['messages'][number]
+/** Any message of a transcript. When it was written, and when the server took it; a private one does not say. */
+type Message = PrivateMessage & Partial<Pick<GroupMessage, 'created' | 'committed' | 'parentId' | 'alsoInChannel' | 'people' | 'everyone'>>
 
 /**
  * A message written in this window, from the moment it is sent until the channel's own history shows it.
@@ -22,6 +25,8 @@ export type Outgoing = {
    * it then goes out only when the person asks again.
    */
   waited?: boolean
+  /** Its Group's server, or this Mousse, needs an update first: it waits for that as long as it takes (`updated`). */
+  behind?: true
   /** The server's own ID, sequence and time, once it confirmed the message. */
   messageId?: string
   sequence?: string
@@ -51,7 +56,7 @@ export type Written = Pick<Outgoing, 'groupName' | 'channelName'> & { saved?: nu
 /** Tried again quietly for this long before the message says it was not sent. */
 export const GIVE_UP_MS = 30_000
 const RETRY_MS = [1000, 2000, 4000, 8000]
-/** For what waits for an update of Mousse, which can take days. */
+/** For what waits for an update, which can take days. The live updates of its Group end the pause (`updated`). */
 const BEHIND_LONGEST_MS = 5 * 60_000
 /** How long until MMS is asked once more to keep that a message was given up. */
 const REMARK_MS = 30_000
@@ -69,10 +74,10 @@ export function createGroupOutbox(
     send(input: GroupSend, saved: boolean): Promise<GroupReceipt>
     sent(channel: string): void
     denied(channel: string): void
-    /** Mousse is too old for this Group: its messages wait for the update as long as it takes. */
+    /** Its server is too old for Mousse, or Mousse for it: its messages wait for the update as long as it takes. */
     behind?(groupId: string): boolean
     /** A message was given up. The channel may not be on screen. */
-    failed(channel: string, maybe: boolean): void
+    failed(channel: string, maybe: boolean, input: GroupSend): void
     /** A saved message was given up, or its owner sends it again: it counts once this worked. */
     mark?(id: string, state: 'queued' | 'failed', maybe: boolean): Promise<unknown>
     /** That could not be kept: a message given up (`failed`) may be sent after a restart, or one is not sent again. */
@@ -115,6 +120,8 @@ export function createGroupOutbox(
   let allowed: ReadonlySet<string> = new Set()
   /** Ends what each channel waits for now: an answer, or the pause before the next attempt. */
   const wakes = new Set<() => void>()
+  /** Ends the pause of each channel that waits before its next attempt. */
+  const pauses = new Map<string, () => void>()
   // After an interruption nothing goes out until the Groups were listed again: access or the account may have changed.
   let held = waits
   // Groups and channels that refuse this device now. Being listed is not enough: their messages wait until some are read.
@@ -129,6 +136,8 @@ export function createGroupOutbox(
     else channels.delete(channel)
     store.setState({ channels })
   }
+  /** One written after a message that waits for an update waits with it: the server is away while it is replaced. */
+  const behind = (channel: string) => (list(channel).some((m) => m.state === 'queued' && m.behind) ? { behind: true as const } : {})
   const change = (channel: string, id: string, next: Partial<Outgoing>) =>
     put(
       channel,
@@ -185,15 +194,17 @@ export function createGroupOutbox(
   function wake() {
     for (const end of [...wakes]) end()
   }
-  function pause(ms: number) {
+  function pause(channel: string, ms: number) {
     return new Promise<void>((resolve) => {
       const end = () => {
         clearTimeout(timer)
         wakes.delete(end)
+        pauses.delete(channel)
         resolve()
       }
       const timer = setTimeout(end, ms)
       wakes.add(end)
+      pauses.set(channel, end)
     })
   }
   /** One attempt. An interruption ends it as `offline`, without waiting for an answer that may never come. */
@@ -241,8 +252,7 @@ export function createGroupOutbox(
         let code: string | undefined = 'offline'
         // It failed while its files were uploaded: the message itself never went out.
         let before = false
-        const behind = () => port.behind?.(input.groupId) === true
-        const expired = () => !behind() && Date.now() - message.since >= GIVE_UP_MS
+        const expired = () => !message.behind && Date.now() - message.since >= GIVE_UP_MS
         if (!held && !store.getState().missing.has(channel) && !refusing.has(input.groupId) && !refusing.has(channel) && port.online() && !(message.waited && expired())) {
           change(channel, id, { maybe: true })
           const started = Date.now()
@@ -280,7 +290,10 @@ export function createGroupOutbox(
           // that MMS holds (`held`) was refused in an attempt whose answer did not come here.
           if (before || GROUP_SEND_NOT_TAKEN.has(code) || !(GROUP_SEND_PASSING.has(code) || code === 'id_conflict' || code === 'held')) change(channel, id, { maybe })
         }
-        if (!GROUP_SEND_PASSING.has(code) || expired()) {
+        // `update_required` alone can also mean only this message, which an older server can't take.
+        if (code === 'server_update_required' || (GROUP_SEND_PASSING.has(code) && port.behind?.(input.groupId))) {
+          if (!message.behind) put(channel, list(channel).map((m) => (m.state === 'queued' ? { ...m, behind: true } : m)))
+        } else if (!GROUP_SEND_PASSING.has(code) || expired()) {
           const reason = code === 'limit' && input.files
             ? { tooManyFiles: true as const }
             : code === 'invalid_params' && input.mentions.length > GROUP_SEND_MENTIONS
@@ -290,7 +303,7 @@ export function createGroupOutbox(
           tries = 0
           const unclear = !!find(channel, id)?.maybe
           if (saved) giveUp(channel, id, unclear)
-          port.failed(channel, unclear)
+          port.failed(channel, unclear, input)
           if (code === 'access_denied') {
             // What is kept waits for access: it goes out once the channel could be read again (`admit`).
             if (saved) refusing.add(channel)
@@ -299,7 +312,7 @@ export function createGroupOutbox(
           continue
         }
         const longest = RETRY_MS.length - 1
-        await pause(behind() ? Math.min(RETRY_MS[longest]! * 2 ** tries++, BEHIND_LONGEST_MS) : RETRY_MS[Math.min(tries++, longest)]!)
+        await pause(channel, find(channel, id)?.behind ? Math.min(RETRY_MS[longest]! * 2 ** tries++, BEHIND_LONGEST_MS) : RETRY_MS[Math.min(tries++, longest)]!)
         // Every message here waited, also one written meanwhile.
         waitedAll(channel)
       }
@@ -315,7 +328,7 @@ export function createGroupOutbox(
     add(channel: string, input: GroupSend, { saved, ...written }: Written = {}) {
       if (stopped || find(channel, input.clientMessageId)) return
       const place = saved === undefined ? { order: Date.now() } : { order: saved, saved: true as const }
-      put(channel, [...list(channel), { ...written, ...place, owner: whose, ...(whose === undefined && last !== undefined ? { from: last } : {}), input, state: 'queued', since: Date.now(), after: heads.get(channel) }])
+      put(channel, [...list(channel), { ...written, ...place, owner: whose, ...(whose === undefined && last !== undefined ? { from: last } : {}), input, state: 'queued', since: Date.now(), after: heads.get(channel), ...behind(channel) }])
       void run(channel)
     },
     /** The channel's newest sequence known here. */
@@ -417,7 +430,7 @@ export function createGroupOutbox(
         if (failed?.state !== 'failed') return
         put(channel, [
           ...list(channel).filter((m) => m !== failed),
-          { ...failed, state: 'queued', order: Date.now(), since: Date.now(), before: undefined, waited: false, loose: undefined, tooManyFiles: undefined, tooManyMentions: undefined }
+          { ...failed, state: 'queued', order: Date.now(), since: Date.now(), before: undefined, waited: false, loose: undefined, tooManyFiles: undefined, tooManyMentions: undefined, behind: undefined, ...behind(channel) }
         ])
         void run(channel)
       }
@@ -481,10 +494,10 @@ export function createGroupOutbox(
     read(channel: string, head: string) {
       heads.set(channel, head)
     },
-    /** The history on screen covers everything up to `head`: confirmed messages in it are the server's rows now. */
-    settle(channel: string, head: string) {
+    /** The history on screen covers everything up to `head`: confirmed messages `of` it are the server's rows now. */
+    settle(channel: string, head: string, of: (input: GroupSend) => boolean = () => true) {
       const messages = list(channel)
-      const open = messages.filter((m) => m.state !== 'sent' || BigInt(m.sequence!) > BigInt(head))
+      const open = messages.filter((m) => m.state !== 'sent' || BigInt(m.sequence!) > BigInt(head) || !of(m.input))
       if (open.length !== messages.length) put(channel, open)
     },
     /** A Group, or a channel, refused this device: nothing goes there before it admits it again. */
@@ -495,6 +508,14 @@ export function createGroupOutbox(
     admit(id: string) {
       refusing.delete(id)
     },
+    /** The live updates of a Group started, so its server is not too old: what waited for that goes out now, as any other message. */
+    updated(groupId: string) {
+      for (const [channel, messages] of store.getState().channels) {
+        if (!messages.some((m) => m.behind && m.input.groupId === groupId)) continue
+        put(channel, messages.map((m) => (m.behind ? { ...m, behind: undefined, since: Date.now() } : m)))
+        pauses.get(channel)?.()
+      }
+    },
     /** The connection, the Group's client or the account changed: nothing more goes out before `listed`. */
     interrupt(nameless = false) {
       held = true
@@ -504,7 +525,7 @@ export function createGroupOutbox(
           for (const { input, state, saved, maybe } of messages) {
             if (state !== 'queued' || saved) continue
             change(channel, input.clientMessageId, { state: 'failed' })
-            port.failed(channel, !!maybe)
+            port.failed(channel, !!maybe, input)
           }
       wake()
     },
@@ -557,7 +578,6 @@ export type TimelineRow<M extends Message = Message> = {
   /** The same before and after the server's copy replaces the one written here. */
   key: string
   message: M
-  mentions?: readonly string[]
   /** Set while the message is not confirmed. */
   outgoing?: Outgoing
   /** The files of a message written in this window, which it can show without reading them back. */
@@ -573,12 +593,7 @@ export function groupTimeline<M extends Message>(
 ): TimelineRow<M | Message>[] {
   const rows: TimelineRow<M | Message>[] = history.map((message) => {
     const mine = written.get(message.messageId)
-    return {
-      key: mine?.clientMessageId ?? message.messageId,
-      message,
-      mentions: message.mentions ?? mine?.mentions,
-      files: mine?.files
-    }
+    return { key: mine?.clientMessageId ?? message.messageId, message, files: mine?.files }
   })
   const shown = new Set(history.map((m) => m.messageId))
   const at = (sequence: string) => {
@@ -586,14 +601,15 @@ export function groupTimeline<M extends Message>(
     return index < 0 ? rows.length : index
   }
   for (const m of outgoing) {
-    const { clientMessageId: key, text, mentions, files } = m.input
+    const { clientMessageId: key, text, mentions, people, everyone, files, parentId, alsoInChannel, createdAt: created = m.since } = m.input
+    const written = { memberId: myMemberId, text, mentions, people, everyone, created, ...(parentId ? { parentId } : {}), ...(alsoInChannel ? { alsoInChannel } : {}) }
     if (m.state === 'sent') {
       if (shown.has(m.messageId!)) continue
-      const message = { messageId: m.messageId!, sequence: m.sequence!, memberId: myMemberId, text, committed: m.committed }
-      rows.splice(at(m.sequence!), 0, { key, message, mentions, files })
+      const message = { ...written, messageId: m.messageId!, sequence: m.sequence! }
+      rows.splice(at(m.sequence!), 0, { key, message, files })
       continue
     }
-    const row = { key, message: { messageId: key, sequence: '', memberId: myMemberId, text }, mentions, files, outgoing: m }
+    const row = { key, message: { ...written, messageId: key, sequence: '' }, files, outgoing: m }
     if (m.before) rows.splice(at(m.before), 0, row)
     else rows.push(row)
   }

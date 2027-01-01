@@ -14,7 +14,7 @@ import { newId, type NodeId } from '../../../src/shared/net'
 const OURS = 'a'.repeat(32), OTHER = 'b'.repeat(32), ME = 'c'.repeat(32), ME_THERE = 'd'.repeat(32)
 const joined = (groupId: string, myMemberId: string) => ({
   groupId, name: 'Bakery', revision: '1', myMemberId, role: 'member', membersCanAddChannels: true, membersCanInvite: true,
-  channels: [{ channelId: 'f'.repeat(32), name: 'general', isGeneral: true, unread: 0 }]
+  channels: [{ channelId: 'f'.repeat(32), name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
 })
 const heardOf = (groupId: string) => ({ groupId, spaceId: 'e'.repeat(32), name: 'Bakery', discovered: true, owned: false, epoch: 0, channels: [] })
 const away = (groupId: string, unreachable = 'offline') => ({ groupId, name: 'Bakery', unreachable, channels: [] })

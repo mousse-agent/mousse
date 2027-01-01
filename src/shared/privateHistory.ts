@@ -1,19 +1,16 @@
-import type { GroupPage } from './groups'
+import type { PrivatePage } from './groupPermissions'
 
-/** A contiguous run of a channel's messages. Messages never change once sent; only retention (`floor`) removes them. */
-export type GroupHistory = Pick<GroupPage, 'head' | 'floor' | 'messages'>
+/** A contiguous run of a private conversation. Its messages never change once sent; only retention (`floor`) removes them. */
+export type PrivateHistory = Pick<PrivatePage, 'head' | 'floor' | 'messages'>
 
-/** The newest messages of a channel that MMS keeps for its next open, in memory and on disk. A window shows as many as were read. */
-export const GROUP_CACHED_MESSAGES = 240
-
-const last = (history: GroupHistory) => history.messages.at(-1)?.sequence
+const last = (history: PrivateHistory) => history.messages.at(-1)?.sequence
 
 /**
  * Joins an older run to a newer one, without duplicates. The newer run decides: its `floor` is what retention removed,
  * and anything of the older run at or below it, or past the newer head (a server restored from a backup), is left out. `null` when messages between them are
  * missing, or when the two disagree about a message, so the caller never shows a hidden gap or another history.
  */
-export function joinGroupHistory(older: GroupHistory, newer: GroupHistory): GroupHistory | null {
+export function joinPrivateHistory(older: PrivateHistory, newer: PrivateHistory): PrivateHistory | null {
   const head = BigInt(newer.head)
   const floor = BigInt(newer.floor ?? '0')
   const kept = older.messages.filter((m) => BigInt(m.sequence) > floor && BigInt(m.sequence) <= head)

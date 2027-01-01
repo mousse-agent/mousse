@@ -10,6 +10,7 @@
  * sends only the keys the owner's version knows, and `tests/net/bridge/routed/table.test.ts` fails
  * when the keys of a version change.
  */
+import { GROUP_MESSAGE_METHODS } from '../groupMessages'
 import { GROUP_PERMISSION_METHODS } from '../groupPermissions'
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
@@ -1797,9 +1798,9 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Bots are their own Net feature with their own routing.'
   },
   {
-    methods: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send'],
+    methods: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.send', ...GROUP_MESSAGE_METHODS],
     reason:
-      'Group channels are read and sent through the profile’s own Groups client on the computer itself; only a local window may call them.'
+      'Group channels are read, written and changed through the profile’s own Groups client on the computer itself; only a local window may call them.'
   },
   {
     methods: ['groups.hosted.state', 'groups.hosted.prepare', 'groups.hosted.create', 'groups.hosted.status', 'groups.hosted.cancel', 'groups.hosted.sync'],
@@ -1808,7 +1809,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   },
   {
     methods: [
-      'groups.history',
       'groups.invite',
       'groups.pending.list',
       'groups.pending.decide',
@@ -1822,15 +1822,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'groups.join.cancel'
     ],
     reason:
-      'Group history, invites, join requests, channel and permission edits, and joins go through the profile’s own Groups client on the computer itself; only a local connection may call them.'
+      'Group invites, join requests, channel and permission edits, and joins go through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
     methods: ['groups.capabilities', ...GROUP_PERMISSION_METHODS],
     reason: 'A local window asks what the profile’s own Groups client on its computer offers; only a local connection may call it.'
-  },
-  {
-    methods: ['groups.reactions', 'groups.react'],
-    reason: 'Reactions in a Group are read and set through the profile’s own Groups client on the computer itself, as that person; only a local connection may call them.'
   },
   {
     methods: ['groups.cached'],
@@ -1841,8 +1837,16 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A Group message that is not sent yet waits on the computer it was written on, for its owner; only a local window may save, read, send or remove it.'
   },
   {
+    methods: ['groups.changes.make', 'groups.changes.list', 'groups.changes.drop'],
+    reason: 'An edit or a removal of a Group message waits on the computer it was made on, for its owner; only a local window may make, read or drop it.'
+  },
+  {
     methods: ['groups.files.offered', 'groups.files.stage', 'groups.files.write', 'groups.files.unstage', 'groups.files.upload', 'groups.files.read'],
     reason: 'Files of a Group message are sealed on the computer it is written on and read with that computer’s own access; only a local window may add, send or read them.'
+  },
+  {
+    methods: ['groups.pictures.read', 'groups.pictures.main', 'groups.pictures.choose'],
+    reason: 'Pictures of the people in a Group stay on the computer that read them, and its own person changes theirs; only a local window may do either.'
   },
   {
     methods: ['groups.away'],
