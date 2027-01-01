@@ -1481,7 +1481,7 @@ describe('work from another channel, on its whole way to a turn', () => {
     // The isolated run writes the work. What the bot's own answer says of it never leaves its channel.
     write: async () => 'Look into the prices',
     // The Helper made the Group. Whether it has that say in a turn is asked beside this (`creators`).
-    creator: async (_group, botId) => (botId === HELPER.botId ? { version: 1, still: () => true } : undefined),
+    creator: async (_group, botId) => (botId === HELPER.botId ? { version: 1, still: () => true, work: true } : undefined),
     bots: () => [LEAD, HELPER], schedules: () => ({ asking: () => undefined, stands: () => true })
   })
   const member = { account: 'acc1', groupId: GROUP, memberId: ME }
@@ -1942,7 +1942,9 @@ describe('the bot that made the Group', () => {
   let made: GroupCreators
   /** Whether the card said that it reads every channel. */
   let saidReads: boolean
-  beforeEach(() => { saidReads = true })
+  /** And that it gives work to other channels. */
+  let saidWork: boolean
+  beforeEach(() => { saidReads = saidWork = true })
   /** Helper answers in #help and made this Group. #general says a secret, and nobody approved a read of it. */
   async function maker(answer: Parameters<typeof withTools>[0] = async ({ given }) => (given?.text.includes('secret') ? 'it is secret' : 'hello')) {
     const { botId, asked, responders } = await withTools(answer)
@@ -1953,7 +1955,7 @@ describe('the bot that made the Group', () => {
       personal: (_groupId, id) => (id === botId ? 'local' : undefined),
       changed: (groupId) => { for (const one of running) one.permissionsChanged(groupId) }
     }))
-    start().give({ account: 'acc1', groupId: GROUP, memberId: ME, botId, mousseBotId: 'local', opId: 'made', reads: saidReads }, () => true)
+    start().give({ account: 'acc1', groupId: GROUP, memberId: ME, botId, mousseBotId: 'local', opId: 'made', reads: saidReads, work: saidWork }, () => true)
     await settled()
     group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
     const end = () => made.end({ groupId: GROUP, account: 'acc1', botId })
@@ -2302,7 +2304,7 @@ describe('the bot that made the Group', () => {
       permit: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, version: 0, still: () => false }), mayRead: async () => true, mayCarry: async () => true, write: async () => undefined,
       runsHere: (groupId, seat) => running.at(-1)!.listensAt(groupId, seat),
       bots: () => [{ botId: hex(404), channelId: HELP }, WORKER],
-      creator: (groupId, botId) => made.check(groupId, botId),
+      creator: (groupId, botId) => made.toGiveWork(groupId, botId),
       schedules: () => ({
         asking: ({ text }) => (text.endsWith('(Scheduled message)') ? { id: 'daily', revision: '1' } : undefined),
         stands: (_groupId, by) => scheduled && by.id === 'daily' && by.revision === '1'
@@ -2370,6 +2372,15 @@ describe('the bot that made the Group', () => {
       await online()
       expect(replies()).toEqual(['it is secret'])
       expect(results()).toHaveLength(1)
+    })
+
+    it('gives nobody work, and says so, when its owner’s yes was only to reading', async () => {
+      saidWork = false
+      const it = await waits()
+      expect(results()).toEqual([])
+      expect([...group.sends.values()]).toEqual([])
+      expect(it.asked[0]!.instructions).not.toContain('HAND OFF')
+      expect(it.asked[0]!.given!.text).toContain('secret')
     })
 
     describe.each([['', false], [', also after a restart', true]])('says nothing%s', (_, restarted) => {

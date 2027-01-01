@@ -55,6 +55,25 @@ it('keeps whether its owner’s yes covered reading, and one from before that wa
   expect(creators.shown(GROUP).creator).not.toHaveProperty('reads')
 })
 
+it('may give work to other channels only with a yes that said so, and only while it has its say', async () => {
+  // As a record was kept before the two were told apart, and as one is that only speaks of reading.
+  for (const more of [{}, { reads: true }]) {
+    rmSync(root, { recursive: true, force: true })
+    start().give({ ...step, ...more }, yes)
+    expect(await creators.check(GROUP, CEO)).toBeDefined()
+    expect(await creators.toGiveWork(GROUP, CEO)).toBeUndefined()
+    expect(creators.shown(GROUP).creator).not.toHaveProperty('work')
+  }
+  rmSync(root, { recursive: true, force: true })
+  start().give({ ...step, work: true }, yes)
+  const proof = (await start().toGiveWork(GROUP, CEO))!
+  expect([proof.work, proof.reads, proof.still()]).toEqual([true, undefined, true])
+  expect(await creators.toGiveWork(GROUP, DESIGN)).toBeUndefined()
+  creators.end({ groupId: GROUP, account: 'acc', botId: CEO })
+  expect(proof.still()).toBe(false)
+  expect(await creators.toGiveWork(GROUP, CEO)).toBeUndefined()
+})
+
 it.each([
   ['its owner no longer owns the Group', () => { info.role = 'admin' }],
   ['its owner is somebody else there', () => { info.myMemberId = hex(11) }],

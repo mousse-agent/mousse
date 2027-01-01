@@ -88,7 +88,7 @@ const open = () => new ChannelHandoffs({
   creator: async (_group, botId) => {
     creatorAsked.push(botId)
     const now = creator
-    return now?.botId === botId ? { version: now.version, still: () => creator === now } : undefined
+    return now?.botId === botId ? { version: now.version, still: () => creator === now, work: true } : undefined
   },
   limitReached: ({ id, botId, group: name }) => void told.push({ id, botId, group: name }),
   bots: () => [LEAD, DESIGN, SITE],

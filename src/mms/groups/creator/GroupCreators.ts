@@ -21,12 +21,16 @@ export interface GroupCreatorsDeps {
   changed: (groupId: string) => void
   /** Whether bots can read other channels here now. Rejects while that can't be told. */
   reading?: () => Promise<boolean>
+  /** Whether bots can give work to other channels here now (`HANDOFFS_ON`). */
+  working?: boolean
 }
-type Creator = { botId: string; mousseBotId: string; memberId: string; since: number; reads?: true }
+type Creator = { botId: string; mousseBotId: string; memberId: string; since: number; reads?: true; work?: true }
 /** `used`: the setup steps that gave it. One that runs again brings back nothing that was ended since. */
 type Kept = { v: 1; profile: string; account: string; groupId: string; version: number; creator?: Creator; used: string[] }
 /** Whether a bot has it, as checked now. `still` says at any later moment whether that holds: look right before an effect. */
 export type CreatorProof = { version: number; still(): boolean; /** Its owner's yes covered reading every channel they can. */ reads?: true }
+/** The same, and its owner's yes covered giving work to their bots in other channels too. */
+export type CreatorWorkProof = CreatorProof & { work: true }
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 
@@ -63,6 +67,15 @@ export class GroupCreators {
     return { version: kept.version, still: holds, ...(creator.reads ? { reads: true as const } : {}) }
   }
 
+  /**
+   * The same for giving work to other channels, which needs a yes that said so. One from before that was kept apart, or from
+   * while no bot could, is none: its owner is asked anew.
+   */
+  async toGiveWork(groupId: string, botId: string): Promise<CreatorWorkProof | undefined> {
+    const proof = await this.check(groupId, botId)
+    return proof?.still() && this.load(this.mine(), groupId)?.creator?.work ? { ...proof, work: true } : undefined
+  }
+
   /** Whether it is kept as that bot, for what a turn is offered. It allows nothing: `check` does. */
   is(groupId: string, botId: string): boolean {
     const account = this.deps.owner()
@@ -74,14 +87,18 @@ export class GroupCreators {
   }
 
   /** The step of an approved setup that made this Group. The same step again changes nothing, also after it was ended. */
-  give(input: { account: string; groupId: string; memberId: string; botId: string; mousseBotId: string; opId: string; /** The card said that it reads every channel. */ reads?: boolean }, still: () => boolean, now = Date.now()): void {
+  give(input: { account: string; groupId: string; memberId: string; botId: string; mousseBotId: string; opId: string; /** The card said that it reads every channel. */ reads?: boolean; /** And that it gives work to other channels. */ work?: boolean }, still: () => boolean, now = Date.now()): void {
     const { account, groupId, memberId, botId, mousseBotId, opId } = input
     if (!still() || this.mine() !== account) throw refusal('withdrawn')
     const kept = this.load(account, groupId) ?? { v: 1, profile: this.deps.profileId, account, groupId, version: 0, used: [] }
     if (kept.used.includes(opId)) return
     // A Group is made once, so it has one of these at most.
     if (kept.used.length) throw refusal('access_denied')
-    this.save({ ...kept, version: kept.version + 1, creator: { botId, mousseBotId, memberId, since: now, ...(input.reads ? { reads: true as const } : {}) }, used: [opId] })
+    this.save({ ...kept, version: kept.version + 1, creator: { botId, mousseBotId, memberId, since: now, ...(input.reads ? { reads: true as const } : {}), ...(input.work ? { work: true as const } : {}) }, used: [opId] })
+  }
+
+  get working(): boolean {
+    return this.deps.working === true
   }
 
   /** Not known counts as no. */
@@ -93,7 +110,7 @@ export class GroupCreators {
     const account = this.mine()
     try {
       const creator = this.load(account, groupId)?.creator
-      return { account, ...(creator ? { creator: { botId: creator.botId, since: creator.since, ...(creator.reads ? { reads: true as const } : {}) } } : {}) }
+      return { account, ...(creator ? { creator: { botId: creator.botId, since: creator.since, ...(creator.reads ? { reads: true as const } : {}), ...(creator.work ? { work: true as const } : {}) } } : {}) }
     } catch {
       return { account, unreadable: true }
     }

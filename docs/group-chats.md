@@ -269,7 +269,8 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
 - **The work is written apart** (`ChannelHandoffs.write`). The bot's answer was made with all that the bot reads, so not a
   word of it is kept or passed on: it only picks bots, one time each. A separate request to its model, without tools, memory,
   instructions or an earlier session, writes the work from the question and the other channel's own messages.
-- **The bot that made the Group** for its owner (`GroupCreators`) has the owner's say over this. In answer to the owner's own
+- **The bot that made the Group** for its owner (`GroupCreators.toGiveWork`) has the owner's say over this, when the card it was
+  made with said so. No card says so while this is off, and turning it on gives no such bot anything: its owner is asked anew. In answer to the owner's own
   question it gives work to any of their bots there, without a route or a yes, and writes the words itself, also
   for people who can't read what it read. Exactly the words it puts there cross. Its say is checked again right before the
   post; words that were kept are dropped once it ended. No bot it gives work to has it, and nobody else who asks it does.
@@ -448,9 +449,9 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
   the card has to be read again.
 - Mousse makes the changes as the owner, through the calls their own window uses. A bot that changes a Group that was there
   gets no right over it.
-- **The bot that makes a new Group** can propose changes to it from inside. Where bots can read other channels when its card is
-  written, it has its owner's say there, as the card then says (`src/mms/groups/creator`): it reads
-  every channel its owner can, gives work to their other bots, and decides what to tell where. It has that only in a turn its
+- **The bot that makes a new Group** can propose changes to it from inside (`src/mms/groups/creator`). Two more things are each on
+  its card only when they work as the card is written, and each is kept apart with the yes: that it reads every channel its owner
+  can, and that it gives work to their bots in other channels. What works later needs another yes. It has all this only in a turn its
   owner's own words began, on the computer that runs it, while that person owns the Group. It gives no other bot any of it,
   reaches nothing outside the Group, and shares no channel's history by itself. **Group settings > Bots** ends it, also offline.
 - A new channel is read by its owner alone, and a bot is asked by its owner alone, unless the card says otherwise.

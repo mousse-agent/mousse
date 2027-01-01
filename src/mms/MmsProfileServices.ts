@@ -199,7 +199,7 @@ import { ChannelRollups } from './groups/rollups/ChannelRollups'
 import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
-import { ChannelHandoffs } from './groups/handoffs/ChannelHandoffs'
+import { ChannelHandoffs, HANDOFFS_ON } from './groups/handoffs/ChannelHandoffs'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
 import { BOT_GROUP_SETUP_TOOLS } from '../shared/bots/personal/manifest'
 import { createToolsSection } from './groups/tools/section'
@@ -2249,7 +2249,7 @@ export class MmsProfileServices {
       mayCarry: async () => false,
       write: (groupId, botId, prompt, signal) => this.groupResponders.write(groupId, botId, prompt, signal),
       runsHere: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
-      creator: (groupId, botId) => this.groupCreators.check(groupId, botId),
+      creator: (groupId, botId) => this.groupCreators.toGiveWork(groupId, botId),
       schedules: () => this.channelSchedules,
       limitReached: ({ groupId, botId, id, group }) => {
         const mousseBotId = this.groupResponders.personalOf(groupId, botId)
@@ -2265,6 +2265,7 @@ export class MmsProfileServices {
     })
     this.groupCreators = new GroupCreators({
       reading,
+      working: HANDOFFS_ON,
       profileId: this.profileId,
       root: join(this.homeDir, 'groups', 'creators'),
       codec: createSecretCodec,
@@ -2418,7 +2419,7 @@ export class MmsProfileServices {
         creators: this.groupCreators,
         models: () => responderModels(harness).list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
         responders: this.groupResponders,
-        offers: async () => ({ reads: await reading(), sums: await clientOffers('groups.send.guarded') }),
+        offers: async () => ({ reads: await reading(), sums: await clientOffers('groups.send.guarded'), work: HANDOFFS_ON }),
         sections: setupSections({
           settings: createSettingsSection({ groups: this.groups }),
           access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),

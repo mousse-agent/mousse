@@ -25,7 +25,7 @@ export type KeptSetup = {
   there: string[]
   createdAt: number
   /** What could be done when its card was written. What can be done later was not on it, so a yes never covers that. Missing: from before this was kept. */
-  offers?: SetupOffers
+  offers?: Partial<SetupOffers>
   state: GroupSetupState
   /** The digest its owner said yes to. */
   approved?: string

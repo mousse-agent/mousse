@@ -36,7 +36,7 @@ let service: ChannelReads
 let online: boolean
 let profile = 0
 /** The bot that made the Group, as the service tells it. */
-let creator: { account: string; creator?: { botId: string; since: number; reads?: true } } | undefined
+let creator: { account: string; creator?: { botId: string; since: number; reads?: true; work?: true }; working?: true } | undefined
 /** Bots can read other channels with this Groups client. */
 let reading: boolean
 /** Holds the answer to the next list back. */
@@ -232,9 +232,18 @@ it.each([[true, true, /read every channel/], [true, false, /propose changes/], [
     await act(async () => root.render(createElement(GroupCreatorPart, { groupId: 'atlas', bots: api.group.bots })))
     await settle()
     expect(host.textContent).toMatch(words)
-    if (!said || !works) expect(host.textContent).not.toMatch(/every channel|give your bots work/)
+    if (!said || !works) expect(host.textContent).not.toContain('every channel')
+    expect(host.textContent).not.toContain('give work')
     expect(host.querySelector('button')!.textContent).toBe('End')
   })
+
+it.each([[true, true], [true, false], [false, true]])('and of giving work only what was said yes to and works (yes: %s, works: %s)', async (said, works) => {
+  creator = { account: 'local', creator: { botId: 'notes', since: 0, ...(said ? { work: true as const } : {}) }, ...(works ? { working: true as const } : {}) }
+  const { GroupCreatorPart } = await import('../../src/renderer/components/groups/GroupCreatorPart')
+  await act(async () => root.render(createElement(GroupCreatorPart, { groupId: 'atlas', bots: api.group.bots })))
+  await settle()
+  expect(host.textContent!.includes('give work to your bots in other channels')).toBe(said && works)
+})
 
 it('keeps a read whose bot left the Group in the list, so that it can still be ended', async () => {
   api.group.bots = api.group.bots.filter((bot) => bot.botId !== 'notes')

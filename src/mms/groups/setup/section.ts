@@ -1,10 +1,10 @@
 import type { GroupSetupPlan, SetupKey, SetupLine } from '../../../shared/groupSetup'
 
 /**
- * What the Groups client here can hold to who was checked, which reading other channels needs. `reads`: bots' answers
- * (`groups.bots.reply.guarded`). `sums`: summaries of other channels (`groups.send.guarded`).
+ * What can be done here now. Two come from what the Groups client here can hold to who was checked, which reading other channels needs. `reads`: bots' answers
+ * (`groups.bots.reply.guarded`). `sums`: summaries of other channels (`groups.send.guarded`). `work`: bots can give work to other channels (`HANDOFFS_ON`).
  */
-export type SetupOffers = { reads: boolean; sums: boolean }
+export type SetupOffers = { reads: boolean; sums: boolean; work: boolean }
 
 /** Names for the owner's card: what the plan's keys stand for. */
 export interface SetupNames {

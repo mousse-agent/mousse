@@ -6,10 +6,15 @@
 export type GroupCreatorShown = {
   account: string
   /** Absent: no bot has it, or it was ended. */
-  /** `reads`: its owner's yes covered every channel they can read. Absent: it did not. */
-  creator?: { botId: string; since: number; reads?: true }
+  /**
+   * What its owner's yes covered besides proposing changes: `reads`, every channel they can read; `work`, giving work to their
+   * bots in other channels. Absent: it did not.
+   */
+  creator?: { botId: string; since: number; reads?: true; work?: true }
   /** Bots can read other channels here now. */
   reading?: true
+  /** Bots can give work to other channels here now. */
+  working?: true
   /** What is kept can't be read now. Nobody has it then. */
   unreadable?: true
 }

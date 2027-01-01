@@ -54,9 +54,11 @@ type Step = { id: string; text: string; run(at: Run): Promise<void> }
 type Reading = { plan: GroupSetupPlan; offers: SetupOffers; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
 type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean }
 
-const NONE: SetupOffers = { reads: false, sums: false }
-const ALL: SetupOffers = { reads: true, sums: true }
-const both = (a: SetupOffers, b: SetupOffers): SetupOffers => ({ reads: a.reads && b.reads, sums: a.sums && b.sums })
+const NONE: SetupOffers = { reads: false, sums: false, work: false }
+/** For a setup from before this was kept with it. Its card spoke of giving work while no bot could, so that counts as no. */
+const BEFORE: SetupOffers = { reads: true, sums: true, work: false }
+/** `work` is missing in a setup that was kept before it was told apart. */
+const both = (a: Partial<SetupOffers>, b: SetupOffers): SetupOffers => ({ reads: a.reads === true && b.reads, sums: a.sums === true && b.sums, work: a.work === true && b.work })
 
 /** What failed while the Group could be reached, because it changed meanwhile. No word follows that it works again, so none is waited for. */
 const LIVE: ReadonlySet<string | undefined> = new Set(['cannot_check', 'withdrawn', 'stale_generation', 'busy'])
@@ -308,8 +310,8 @@ export class GroupSetups {
   }
 
   private async go(run: Run): Promise<void> {
-    const { reads, sums } = run.kept.offers ?? ALL
-    if ((reads || sums) && !(await this.look())) {
+    const { reads, sums, work } = run.kept.offers ?? BEFORE
+    if ((reads || sums || work) && !(await this.look())) {
       // Its card had more than what always works, and the client didn't answer yet, as after a start.
       if (!run.still()) return
       const tries = run.kept.tries + 1
@@ -374,7 +376,7 @@ export class GroupSetups {
 
   private read(kept: KeptSetup): Reading {
     // Never more than its card was written with, and what can't be done any more is left out there.
-    const offers = both(kept.offers ?? ALL, this.offers)
+    const offers = both(kept.offers ?? BEFORE, this.offers)
     const sections = this.sections(offers, false)
     const plan = readPlan(kept.asked, sections)
     const bots = new Map(this.deps.bots().map((bot) => [bot.id, bot.name]))
@@ -390,7 +392,7 @@ export class GroupSetups {
     const shown = { ...plan, channels: plan.channels.map((c) => ({ ...c, name: names.channel(c.key) })) }
     // Only the bot that proposed it, when it is in the Group it makes: never one that the plan names for it.
     const creator = this.deps.creators && 'name' in plan.group ? plan.bots.find((bot) => bot.mousseBotId === kept.mousseBotId)?.key : undefined
-    const lines = planLines(shown, kept.groupName, names, sections, kept.there, creator && { key: creator, reads: offers.reads }, ({ instanceId, model }) => {
+    const lines = planLines(shown, kept.groupName, names, sections, kept.there, creator && { key: creator, reads: offers.reads, work: offers.work }, ({ instanceId, model }) => {
       const known = this.deps.models().find((one) => one.instanceId === instanceId && one.model === model)
       if (!known) throw new SetupPlanError(`The model ${model} can't be used for a Group bot here now. group_setup_read lists those that can.`)
       return known.label
@@ -412,10 +414,10 @@ export class GroupSetups {
         id: `asked:${bot.key}`, text: `Set who can ask ${names.bot(bot.key)}`, run: (run) => this.letAsk(run, bot)
       })),
       ...(creator ? [{
-        id: 'creator', text: offers.reads ? `Give ${names.bot(creator)} your say in this Group` : `Let ${names.bot(creator)} propose changes to this Group`,
+        id: 'creator', text: offers.reads || offers.work ? `Give ${names.bot(creator)} your say in this Group` : `Let ${names.bot(creator)} propose changes to this Group`,
         run: async (run: Run) => {
           const { account, groupId, memberId, botId, opId, still } = this.place(run, 'creator')
-          this.deps.creators!.give({ account, groupId, memberId, botId: botId(creator), mousseBotId: kept.mousseBotId, opId, reads: offers.reads }, still)
+          this.deps.creators!.give({ account, groupId, memberId, botId: botId(creator), mousseBotId: kept.mousseBotId, opId, reads: offers.reads, work: offers.work }, still)
         }
       }] : []),
       ...sectionSteps(plan, names, sections).map((step): Step => ({ ...step, run: (run) => step.run(this.place(run, step.id)) }))

@@ -5,7 +5,7 @@ import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec
 import { earlierMessages } from '../bots/earlierMessages'
 import { messagesOf } from '../bots/replyMessages'
 import { refusal } from '../bots/responderWire'
-import type { CreatorProof } from '../creator/GroupCreators'
+import type { CreatorWorkProof } from '../creator/GroupCreators'
 import type { GroupService } from '../GroupService'
 import { readersOf } from '../tools/ChannelTools'
 import type { AskedBy } from '../schedules/ChannelSchedules'
@@ -59,8 +59,11 @@ export interface ChannelHandoffsDeps {
    * Undefined when it gives no clear answer: then the owner is asked.
    */
   decide?: (groupId: string, managerBotId: string, question: string, signal: AbortSignal) => Promise<'yes' | 'no' | undefined>
-  /** Whether that bot made the Group for its owner and still has their say there (`GroupCreators.check`). A throw is no yes. */
-  creator?: (groupId: string, botId: string) => Promise<CreatorProof | undefined>
+  /**
+   * Whether that bot made the Group for its owner, with a yes that covered giving work, and still has their say there
+   * (`GroupCreators.toGiveWork`, never `check`). A throw is no yes.
+   */
+  creator?: (groupId: string, botId: string) => Promise<CreatorWorkProof | undefined>
   /** The owner's schedules (`ChannelSchedules`), as one of their questions can come from one. */
   schedules?: () => {
     asking(at: { groupId: string; channelId: string; botId: string; text: string }): AskedBy | 'unknown' | undefined
@@ -181,7 +184,7 @@ export class ChannelHandoffs {
   /** By `Hand.id`, the question that work is still to be written from. */
   private readonly questions = new Map<string, { groupId: string; text: string }>()
   /** By `Hand.id`, what an answer that is being written may rest on. */
-  private readonly creators = new Map<string, { proof: CreatorProof; chain?: Chain }>()
+  private readonly creators = new Map<string, { proof: CreatorWorkProof; chain?: Chain }>()
 
   constructor(private readonly deps: ChannelHandoffsDeps) {
     this.store = new HandoffStore(deps.root, deps.profileId, deps.codec ?? createSecretCodec)
@@ -389,7 +392,7 @@ export class ChannelHandoffs {
   }
 
   /** Only what the owner asked themselves, and what comes back of it, is answered with their say. Never another bot's work. */
-  private async creatorFor(begun: Begun | undefined, question: HandoffQuestion): Promise<CreatorProof | undefined> {
+  private async creatorFor(begun: Begun | undefined, question: HandoffQuestion): Promise<CreatorWorkProof | undefined> {
     if (!begun || begun.parent || !this.deps.creator) return undefined
     try {
       return await this.deps.creator(question.groupId, question.botId)
@@ -840,7 +843,7 @@ export class ChannelHandoffs {
     const route = () => this.of(groupId)?.routes.find((one) => same(one.from, from) && same(one.to, to))
     let reporting: HandoffPermit | undefined
     let needs: NeedsYes | undefined
-    let made: CreatorProof | undefined
+    let made: CreatorWorkProof | undefined
     const here = this.deps.runsHere(groupId, into)
     if (here === 'later') throw refusal('unavailable')
     if (here !== 'yes') throw new Refused('it is not running on this computer')

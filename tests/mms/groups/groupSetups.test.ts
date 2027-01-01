@@ -178,7 +178,7 @@ const plan = (more: Record<string, unknown> = {}) => ({
 
 let root: string, world: FakeWorld, setups: GroupSetups, sections: GroupSetupSection[], names: Record<string, string>, creators: GroupSetupsDeps['creators']
 /** What the Groups client can do. */
-let offers: () => Promise<{ reads: boolean; sums: boolean }>
+let offers: () => Promise<{ reads: boolean; sums: boolean; work: boolean }>
 const open: GroupSetups[] = []
 const vault = osVault()
 
@@ -215,7 +215,7 @@ beforeEach(() => {
   world = new FakeWorld()
   sections = []
   creators = undefined
-  offers = async () => ({ reads: false, sums: false })
+  offers = async () => ({ reads: false, sums: false, work: false })
   names = { lead: 'Atlas', design: 'Iris' }
   start()
 })
@@ -543,15 +543,15 @@ describe('the bot that makes a Group', () => {
 })
 
 describe('what the Groups client can’t do yet', () => {
-  const can = async () => ({ reads: true, sums: true })
-  const can_t = async () => ({ reads: false, sums: false })
+  const can = async () => ({ reads: true, sums: true, work: false })
+  const can_t = async () => ({ reads: false, sums: false, work: false })
   const silent = async () => { throw no('unavailable') }
   const when = { days: [1], time: '09:00', timeZone: 'UTC' }
   const reading = { access: { reads: [{ bot: 'lead', channels: ['design'] }] } }
   const summing = { checkins: { rollups: [{ key: 'up', from: ['design'], to: 'exec', model: { instanceId: 'pi', model: 'chat' }, when }] } }
   const checkin = { checkins: { checkins: [{ key: 'daily', bot: 'lead', text: 'What is new?', when }] } }
   let did: string[]
-  let given: { reads?: boolean }[]
+  let given: { reads?: boolean; work?: boolean }[]
   beforeEach(() => {
     did = []
     given = []
@@ -653,7 +653,7 @@ describe('what the Groups client can’t do yet', () => {
     offers = can_t
     const { digest } = await setups.propose('lead', plan())
     expect(words()).toContain('it can propose changes to this Group')
-    expect(words()).not.toMatch(/every channel you can read|gets work/)
+    expect(words()).not.toMatch(/every channel you can read|gets work|It decides/)
     offers = can
     await setups.look()
     expect(one().digest).toBe(digest)
@@ -664,9 +664,37 @@ describe('what the Groups client can’t do yet', () => {
   it('and where it can read, the card says so and the yes covers it', async () => {
     offers = can
     await setups.propose('lead', plan())
-    expect(words()).toContain('It reads every channel you can read')
+    expect(words()).toContain('it reads every channel you can read')
     await agree()
     expect(given.map(({ reads }) => reads)).toEqual([true])
+  })
+
+  it.each<[string, boolean]>([['by the yes', false], ['after a restart, in a setup from before it was told apart', true]])(
+    'giving work to other channels is in no yes from while no bot could, when it is switched on %s', async (_, older) => {
+      offers = can
+      const { setupId, digest } = await setups.propose('lead', plan())
+      expect(words()).toContain('It can’t give work to your bots in other channels')
+      expect(words()).not.toContain('It decides which of your bots')
+      if (older) {
+        const store = new SetupStore(root, 'p1', () => vault)
+        store.save({ ...store.load(world.account!)[0]!, offers: { reads: true, sums: true } })
+        start()
+      }
+      offers = async () => ({ reads: true, sums: true, work: true })
+      await setups.look()
+      expect(one().digest).toBe(digest)
+      await setups.approve({ setupId, digest })
+      expect((await settled()).state).toBe('done')
+      expect(given).toMatchObject([{ reads: true, work: false }])
+    })
+
+  it('and is on the card and in the yes only when it works as the card is written', async () => {
+    offers = async () => ({ reads: false, sums: false, work: true })
+    await setups.propose('lead', plan())
+    expect(words()).toContain('It decides which of your bots in other channels gets work')
+    expect(words()).toContain('It reads its own channel only')
+    await agree()
+    expect(given).toMatchObject([{ reads: false, work: true }])
   })
 })
 

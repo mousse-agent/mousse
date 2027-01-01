@@ -156,7 +156,7 @@ async function start() {
     personal: (_groupId, botId) => names.get(botId)
   })
   handoffs = new ChannelHandoffs({
-    creator: (groupId, botId) => creators.check(groupId, botId),
+    creator: (groupId, botId) => creators.toGiveWork(groupId, botId),
     bots: () => responders.here(),
     schedules: () => ({
       asking: ({ text }) => (text.endsWith('(Scheduled message)') ? (runs ? { id: 'daily', revision: '1' } : 'unknown') : undefined),
@@ -346,7 +346,7 @@ it.each<[string, () => unknown]>([
 })
 
 /** An approved setup made this Group, and the lead bot proposed it. */
-const madeByLead = () => creators.give({ account: 'acc', groupId: GROUP, memberId: ME, ...LEAD, mousseBotId: 'LEAD', opId: hex(82) }, () => true)
+const madeByLead = () => creators.give({ account: 'acc', groupId: GROUP, memberId: ME, ...LEAD, mousseBotId: 'LEAD', opId: hex(82), work: true }, () => true)
 
 it('lets the bot that made the Group tell #growth what it chose to, and nothing it did not', async () => {
   group.write(DESIGN.channelId, `Nobody may know of ${UNTOLD}`)

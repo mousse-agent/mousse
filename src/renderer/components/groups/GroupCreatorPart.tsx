@@ -70,8 +70,9 @@ export function GroupCreatorPart({ groupId, bots }: { groupId: string; bots: Gro
         title={name}
         description={!creator ? 'No bot has it until it can be read again.'
           : asking ? 'It stays in the Group, and can then do only what your other bots can. What it already told stays.'
-            : creator.reads && shown.reading ? 'When you ask it something, it can read every channel you can read, give your bots work and decide what to tell where.'
-              : 'When you ask it something, it can propose changes to this Group. Each of them needs your yes.'}
+            : ['When you ask it something, it can propose changes to this Group. Each of them needs your yes.',
+                creator.reads && shown.reading && 'It can also read every channel you can read, and decides what it tells in its own.',
+                creator.work && shown.working && 'It can also give work to your bots in other channels.'].filter(Boolean).join(' ')}
       />
       {alert && <p className="group-bot-alert" role="alert">{alert}</p>}
     </SettingsGroup>

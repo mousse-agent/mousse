@@ -3,7 +3,7 @@ import type { GroupCreatorCalls } from '../../../shared/groupCreator'
 import { DomainRpcError, type DomainHandlerRegistry } from '../../protocol/domainRegistry'
 import type { GroupCreators } from './GroupCreators'
 
-type Service = Pick<GroupCreators, 'shown' | 'end' | 'reading'>
+type Service = Pick<GroupCreators, 'shown' | 'end' | 'reading' | 'working'>
 type Fields = Record<string, unknown>
 
 const only = (value: unknown, keys: string[]): value is Fields =>
@@ -43,7 +43,7 @@ export function registerCreators(domains: DomainHandlerRegistry, resolve: (profi
     (params): params is GroupCreatorCalls['groups.creator.read'][0] => only(params, ['groupId']) && group(params.groupId),
     async (service, { groupId }) => {
       const reading = await service.reading()
-      return { ...service.shown(groupId), ...(reading ? { reading } : {}) }
+      return { ...service.shown(groupId), ...(reading ? { reading } : {}), ...(service.working ? { working: true as const } : {}) }
     })
   register('groups.creator.end',
     (params): params is GroupCreatorCalls['groups.creator.end'][0] =>

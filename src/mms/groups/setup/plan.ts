@@ -113,7 +113,7 @@ export function readPlan(value: unknown, sections: readonly GroupSetupSection[])
 /** How a model is called for people. */
 export type ModelName = (route: { instanceId: string; model: string }) => string
 
-export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupNames, sections: readonly GroupSetupSection[], there: readonly string[] = [], creator?: { key: SetupKey; reads: boolean }, model: ModelName = ({ model }) => model): SetupLines[] {
+export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupNames, sections: readonly GroupSetupSection[], there: readonly string[] = [], creator?: { key: SetupKey; reads: boolean; work: boolean }, model: ModelName = ({ model }) => model): SetupLines[] {
   const fresh = 'name' in plan.group
   const lines: SetupLines[] = [
     { title: 'Group', lines: [{ text: fresh ? `Make the Group “${groupName}” on Mousse Plus. You own it.` : `Change the Group “${groupName}”.` }] },
@@ -146,13 +146,11 @@ export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupN
     lines.push({
       title: 'The bot that makes this Group',
       lines: [
-        ...(creator.reads ? [
-          { text: `${name} makes this Group for you, and can act for you inside it when you ask it something. It reads every channel you can read, also later ones.`, grants: true as const },
-          { text: `It decides which of your bots gets work, and what it tells in which channel. That can be something from a channel that people there can’t read. It doesn’t ask you each time.`, grants: true as const }
-        ] : [
-          { text: `${name} makes this Group for you. When you ask it something there, it can propose changes to this Group. Each of them still needs your yes.`, grants: true as const },
-          { text: `It reads its own channel only, as your other bots do. If it is ever to read more, you are asked first.` }
-        ]),
+        { text: `${name} makes this Group for you. When you ask it something there, it can propose changes to this Group. Each of them still needs your yes.`, grants: true },
+        ...(creator.reads ? [{ text: `When you ask it something, it reads every channel you can read, also later ones, and decides what it tells in its own channel. That can be something from a channel that people there can’t read. It doesn’t ask you each time.`, grants: true as const }] : []),
+        ...(creator.work ? [{ text: `It decides which of your bots in other channels gets work, and what it writes to them there. That can be something from a channel that people there can’t read. It doesn’t ask you each time.`, grants: true as const }] : []),
+        ...(creator.reads ? [] : [{ text: 'It reads its own channel only. Before that ever changes, you are asked.' }]),
+        ...(creator.work ? [] : [{ text: 'It can’t give work to your bots in other channels. Before that ever changes, you are asked.' }]),
         { text: `It gets nothing outside this Group, and your other bots get none of this. You stay in charge and can end it in Group settings.` }
       ]
     })
