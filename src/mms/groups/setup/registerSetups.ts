@@ -50,7 +50,10 @@ export function registerSetups(domains: DomainHandlerRegistry, resolve: (profile
       }
     })
   }
-  register('groups.setup.list', (service, { mousseBotId }) => ({ setups: service.list(mousseBotId) }))
+  register('groups.setup.list', async (service, { mousseBotId }) => {
+    await service.look()
+    return { setups: service.list(mousseBotId) }
+  })
   register('groups.setup.approve', (service, params) => service.approve(params))
   register('groups.setup.end', (service, params) => service.end(params.setupId))
 }
