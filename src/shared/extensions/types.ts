@@ -279,6 +279,50 @@ export interface SearchProviderSelection {
   fallbackToFree?: boolean
 }
 
+/** One key row returned to the UI, combining key-pool metadata with live per-profile availability (zero raw secrets). */
+export interface ExtensionKeyPoolRow extends ExtensionKeyPoolEntryView {
+  availability: SearchKeyAvailabilityView
+}
+
+/** Public view of one `secretPool` setting. */
+export interface ExtensionKeyPoolView {
+  extensionId: string
+  key: string
+  keys: ExtensionKeyPoolRow[]
+}
+
+/** One installed search extension option shown in Settings → Web search. */
+export interface SearchProviderOptionView {
+  extensionId: string
+  extensionName: string
+  providerId: string
+  name: string
+  local: boolean
+  destinations: string[]
+  keyPool?: string
+  enabledKeyCount: number
+  available: boolean
+}
+
+/** One verified matching extension eligible to import a saved legacy `web-tool:*` key with user consent. */
+export interface LegacySearchMigrationOffer {
+  service: 'exa' | 'parallel'
+  extensionId: string
+  providerId: string
+  keyPool: string
+  extensionName: string
+}
+
+/** Everything Settings → Web search needs to show provider selection, route status, disclosure and migration offers. */
+export interface SearchSettingsView {
+  selection: SearchProviderSelection
+  providers: SearchProviderOptionView[]
+  routeStatus?: SearchProviderRouteStatus
+  legacyKeys: Array<'exa' | 'parallel'>
+  migrationOffers: LegacySearchMigrationOffer[]
+  freeDestinations: string[]
+}
+
 /** The contribution points v1 understands. Other keys are kept by name in `ignoredContributions`. */
 export interface ExtensionContributes {
   skills?: ExtensionSkillContribution[]

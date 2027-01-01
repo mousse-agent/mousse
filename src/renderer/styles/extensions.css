@@ -1016,3 +1016,25 @@ button.extension-picture:focus-visible {
 .extension-accounts-add .provider-login-actions .extension-account-link {
   align-self: center;
 }
+
+/* Secret pool (named ordered API keys) */
+.extension-key-row.is-disabled .settings-row-title {
+  opacity: 0.55;
+}
+
+.extension-key-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.extension-key-status {
+  font-size: var(--settings-fs-small);
+  font-weight: 400;
+}
+
+.extension-key-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}

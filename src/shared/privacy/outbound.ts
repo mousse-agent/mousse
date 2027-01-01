@@ -120,11 +120,11 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/shared/localModels.ts']
   },
   {
-    label: 'Web search and fetch tools (Exa, Parallel)',
+    label: 'Built-in web search and fetch tools (Exa, Parallel)',
     kind: 'contacted',
     hosts: ['mcp.exa.ai', 'search.parallel.ai'],
-    when: 'When an agent uses Mousse\'s web search or fetch tool.',
-    sends: 'the search words or the address to fetch, and your key for that service when you saved one.',
+    when: 'When an agent uses Mousse\'s built-in keyless web search (or free fallback when enabled), or fetches a public web page. Installed search extensions disclose their own destinations separately on their extension page.',
+    sends: 'the search words or the address to fetch (and any legacy saved key on an unmigrated profile).',
     sources: ['src/mms/orchestrator/WebTools.ts']
   },
   {
