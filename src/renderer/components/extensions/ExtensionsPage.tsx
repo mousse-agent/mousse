@@ -45,10 +45,25 @@ export function ExtensionsPage() {
   const [picked, setPicked] = useState<Pick<ExtensionComputer, 'node' | 'name'>>(THIS_COMPUTER)
   const [place, setPlace] = useState<Place>({ tab: null, query: '', category: null, pageTab: 'overview', listing: null })
   const selectExtension = useExtensionsStore((s) => s.selectExtension)
+  const pendingPlace = useExtensionsStore((s) => s.pendingPlace)
+  const consumePendingPlace = useExtensionsStore((s) => s.consumePendingPlace)
   const chipsScroll = useRef(0)
   const page = useRef<HTMLElement>(null)
   /** The control that switched computers is drawn again for the new one: the keyboard goes back to it. */
   const refocus = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!pendingPlace) return
+    setPlace((was) => ({
+      ...was,
+      ...(pendingPlace.tab !== undefined ? { tab: pendingPlace.tab } : {}),
+      ...(pendingPlace.category !== undefined ? { category: pendingPlace.category } : {}),
+      ...(pendingPlace.pageTab !== undefined ? { pageTab: pendingPlace.pageTab } : {}),
+      listing: null
+    }))
+    if (pendingPlace.extensionId !== undefined) selectExtension(pendingPlace.extensionId)
+    consumePendingPlace()
+  }, [pendingPlace, consumePendingPlace, selectExtension])
 
   const computers = useMemo(() => extensionComputers(devices, picked), [devices, picked])
   const computer = computers.find(({ node }) => node === picked.node)!
@@ -156,7 +171,11 @@ function ComputerExtensions({ place, onPlace, onShow, chipsScroll }: {
   const selectedListing = openListing ? listings.find((listing) => listing.registryId === openListing.registryId && listing.entry.id === openListing.extensionId) : undefined
   const installedById = useMemo(() => new Map(installed.map((summary) => [summary.record.extensionId, summary])), [installed])
   const uninstalling = uninstallingId ? installedById.get(uninstallingId) : undefined
-  const categories = useMemo(() => [...new Set(listings.flatMap((listing) => listing.entry.categories ?? []))].sort(), [listings])
+  const categories = useMemo(() => {
+    const names = new Set(listings.flatMap((listing) => listing.entry.categories ?? []))
+    if (category) names.add(category)
+    return [...names].sort()
+  }, [listings, category])
   const shownInstalled = installed
     .filter((summary) => matchesQuery(query, summary.record.manifest.name, summary.record.manifest.description, summary.record.manifest.publisher))
     .sort((a, b) => a.record.manifest.name.localeCompare(b.record.manifest.name))

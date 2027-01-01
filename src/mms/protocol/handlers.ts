@@ -2921,6 +2921,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const messageId = p.messageId === undefined ? undefined : asString(p.messageId, 'messageId', 256)
       return ctx.mms.botRouter.file(ctx, botId, path, hash, width, messageId)
     }
+    case 'bots.remote.fileInfo': {
+      // How large that file is and how it starts, for its card: its first page alone, never kept here.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path'])
+      const botId = asString(p.botId, 'botId', 256)
+      const path = asString(p.path, 'path', 1024)
+      if (!ctx.mms.botRouter?.fileInfo) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.fileInfo(ctx, botId, path)
+    }
     case 'bots.remote.files': {
       // One folder of another computer's bot's files folder, for its side panel's Files: read there, never kept here.
       const p = isObject(params) ? params : {}
@@ -5672,14 +5681,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const service = asString(p.service, 'service', 32)
       if (service !== 'exa' && service !== 'parallel') throw new Error('Unsupported web tool service')
       const apiKey = asString(p.apiKey, 'apiKey', 8192)
-      await ctx.mms.providerAuth.setApiKey(`web-tool:${service}`, apiKey)
+      const save = () => ctx.mms.providerAuth.setApiKey(`web-tool:${service}`, apiKey)
+      if (ctx.mms.extensions?.searchMigration) await ctx.mms.extensions.searchMigration.runExclusive(save)
+      else await save()
       return { configured: true }
     }
     case 'webTools.clearApiKey': {
       const p = isObject(params) ? params : {}
       const service = asString(p.service, 'service', 32)
       if (service !== 'exa' && service !== 'parallel') throw new Error('Unsupported web tool service')
-      await ctx.mms.providerAuth.logout(`web-tool:${service}`)
+      const clear = () => ctx.mms.providerAuth.logout(`web-tool:${service}`)
+      if (ctx.mms.extensions?.searchMigration) await ctx.mms.extensions.searchMigration.runExclusive(clear)
+      else await clear()
       return { configured: false }
     }
     case 'providers.snapshots': {

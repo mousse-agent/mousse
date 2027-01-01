@@ -22,7 +22,8 @@ describe('a Connect made while a start’s recovery waits on the helper', () => 
     fabric.network.onHelper = (made) => {
       if (made.identity !== caller.endpoint) return
       helper = made
-      releaseRecovery = made.hold(op)
+      // The first `grants.list` is not the recovery's: the service reads the roles with it before it uses the helper.
+      releaseRecovery = made.hold(op, op === 'grants.list' ? 1 : 0)
       releaseJoin = made.hold('join')
     }
     try {

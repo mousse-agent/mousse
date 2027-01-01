@@ -4,6 +4,7 @@
   "name": "Exa Search",
   "version": "1.0.0",
   "publisher": "mousse",
+  "icon": "assets/icon.png",
   "description": "Search the web with Exa using one or more named API keys and automatic failover.",
   "highlights": [
     "Powers Mousse's built-in web search with Exa",

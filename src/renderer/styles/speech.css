@@ -327,6 +327,21 @@
 }
 
 /* The model in use, then where it runs. A long name gives way first; only a very long computer name is cut too. */
+.ui-select-option-text:has(.sp-pack) {
+  flex: 1;
+}
+
+.sp-pack {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.sp-pack .sp-get {
+  font-size: 12px;
+  font-weight: 400;
+}
+
 .sp-chosen {
   display: flex;
   gap: 8px;

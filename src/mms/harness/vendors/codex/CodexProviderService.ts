@@ -89,7 +89,7 @@ import { appLimitError, isAppLimitText, isAuthUnavailableText, isCapacityLimitTe
 import { retryCause } from '../../../../shared/providerRetry'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_AGENTS_MD_TEXT, CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
@@ -4440,7 +4440,8 @@ export class CodexProviderService {
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
       ...botEnvironment,
       // Key by key: the owner's own variables stay, but for a trace of Git set in Codex's settings, which this replaces.
-      ...(input.bot ? {} : Object.fromEntries(Object.entries(threadGitEnv(input.threadId)).map(([name, value]) => [`shell_environment_policy.set.${name}`, value]))),
+      // A bot gets no trace, and no AGENTS.md of its folders (`CODEX_BOT_AGENTS_MD_TEXT` is for the global one).
+      ...(input.bot ? { project_doc_max_bytes: 0 } : Object.fromEntries(Object.entries(threadGitEnv(input.threadId)).map(([name, value]) => [`shell_environment_policy.set.${name}`, value]))),
       ...codexMcpConfigOverrides(input.mcp)
     } as ThreadConfig
     // A bot's turn without the web has Codex's hosted web search off too, whatever the owner's Codex config says.
@@ -4486,7 +4487,7 @@ export class CodexProviderService {
     const { saved, bot, instructionsHash, mcpToken, relayKey, cwd, childKey } = prepared
     const opened = loaded.instructionsHash ?? saved?.instructionsHash
     return Boolean(owner && saved?.account === owner &&
-      (!bot || instructionsHash === undefined || opened === undefined || opened === instructionsHash) &&
+      (!bot || opened === instructionsHash) &&
       loaded.mcpToken === mcpToken && loaded.relayKey === relayKey && loaded.cwd === cwd && loaded.childKey === childKey)
   }
 
@@ -4515,7 +4516,7 @@ export class CodexProviderService {
       // keeps its developer instructions, and they are what survives Codex's own compaction), so the dispatch starts a
       // new Codex thread under the new text, with the history given in its prompt.
       const opened = loaded?.instructionsHash ?? saved.instructionsHash
-      if (bot && instructionsHash !== undefined && opened !== undefined && opened !== instructionsHash) {
+      if (bot && opened !== instructionsHash) {
         recordSessionReplaced({ provider: 'codex', threadId, reason: 'bot_authority_changed', previousSessionId: saved.codexThreadId })
         if (loaded) void this.unloadThread(conn, saved.codexThreadId)
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
@@ -4571,6 +4572,7 @@ export class CodexProviderService {
   }
 
   async chat(input: CodexChatInput): Promise<CodexChatResult> {
+    if (input.bot) input = { ...input, developerInstructions: [input.developerInstructions, CODEX_BOT_AGENTS_MD_TEXT].filter(Boolean).join('\n\n') }
     if (input.mcp?.token) this.secrets.add(input.mcp.token)
     input.signal?.throwIfAborted()
     if (this.activeThreads.has(input.threadId)) throw new Error('A Codex turn is already running for this thread')

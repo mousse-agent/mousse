@@ -189,6 +189,22 @@ describe('a steer from the composer', () => {
     expect(host.querySelector<HTMLTextAreaElement>('.composer-input')!.value).toBe('Use the id')
   })
 
+  it('does not come back as a draft when it replied to a message and the queue has it, though its request got no answer', async () => {
+    const { setComposerReply } = await import('../../src/renderer/lib/composerReply')
+    const { withoutQuoteSourcesNote } = await import('../../src/shared/quoteSources')
+    const steer = vi.fn(async (_text: string, _threadId?: string) => { throw new Error('reply lost') })
+    orchestrator.steer = steer
+    await mount()
+    const bridge = (window as unknown as { mousse: Record<string, Record<string, unknown>> }).mousse
+    bridge.threads.select = vi.fn(async () => undefined)
+    bridge.queue.list = vi.fn(async () => [{ id: 'q-l', threadId: 'thread-a', content: withoutQuoteSourcesNote(steer.mock.calls[0]![0]), intent: 'steer', state: 'steering' }])
+    await act(async () => { setComposerReply('thread-a', { messageId: 'm-1', text: 'First message' }) })
+    await send('Use the id', { ctrlKey: true })
+    await settle(20)
+    expect(steer).toHaveBeenCalledTimes(1)
+    expect(composerInput().value).toBe('')
+  })
+
   it('restores the text immediately with the refusal reason on a definite refusal, without refreshing or resending', async () => {
     orchestrator.steer = vi.fn(async () => ({ refused: true, code: 'computer_offline', message: 'Mac mini is offline.' }))
     orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [], queued: true }))
@@ -410,6 +426,25 @@ describe('a steer on its way into the reply', () => {
     await act(async () => { for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [] }) })
     await settle()
     expect(steeredShown()).toEqual(['Use the id'])
+  })
+
+  it('shows once when it replies to a message: the service lists it without the note of where its quote is from', async () => {
+    const { useAppStore: store } = await import('../../src/renderer/stores/appStore')
+    const { setComposerReply } = await import('../../src/renderer/lib/composerReply')
+    const { withoutQuoteSourcesNote } = await import('../../src/shared/quoteSources')
+    store.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-1' } } as never })
+    const steer = vi.fn((_text: string, _threadId?: string) => new Promise<boolean>(() => undefined))
+    orchestrator.steer = steer
+    await mount()
+    await act(async () => { setComposerReply('thread-a', { messageId: 'm-1', text: 'First message' }) })
+    await send('Use the id', { ctrlKey: true })
+    const sent = steer.mock.calls[0]![0]
+    expect(sent).not.toBe(withoutQuoteSourcesNote(sent))
+    expect(steeredShown()).toHaveLength(1)
+
+    const item = { id: 'q-r', threadId: 'thread-a', content: withoutQuoteSourcesNote(sent), state: 'steering', intent: 'steer', steerRunId: 'run-1', enqueuedAt: new Date().toISOString(), order: 0 }
+    await act(async () => { for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [item] }) })
+    expect(steeredShown()).toHaveLength(1)
   })
 
   it('shows after the steers sent before it, whether the service lists those yet or the turn has read them', async () => {

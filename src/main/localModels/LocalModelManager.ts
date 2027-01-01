@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
@@ -50,6 +50,8 @@ export class LocalModelManager<M extends LocalModelManifest> {
   private readonly active = new Map<string, ActiveDownload<M>>()
   /** Optional files being fetched on first read, by model directory and path. */
   private readonly fetching = new Map<string, Promise<void>>()
+  /** Files being fetched now, by hash, until each is there or given up: another model that has the same one waits for it. */
+  private readonly coming = new Map<string, Promise<void>>()
   private readonly lastState = new Map<string, LocalModelState>()
 
   constructor(options: LocalModelManagerOptions<M>) {
@@ -219,11 +221,20 @@ export class LocalModelManager<M extends LocalModelManifest> {
         }
         await rm(finalPath, { force: true })
         await mkdir(dirname(finalPath), { recursive: true })
-        await this.downloadFile(model, file, finalPath, signal, (bytes) => {
+        const onBytes = (bytes: number): void => {
           receivedBytes += bytes
           progress()
-        })
+        }
+        while (this.coming.has(file.sha256)) {
+          throwIfAborted(signal)
+          await Promise.race([this.coming.get(file.sha256), new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))])
+        }
+        const getting = this.takeFromAnother(file, finalPath).then((taken) =>
+          taken ? onBytes(localModelFileDownloadBytes(file)) : this.downloadFile(model, file, finalPath, signal, onBytes))
+        this.coming.set(file.sha256, getting.catch(() => undefined).finally(() => this.coming.delete(file.sha256)))
+        await getting
       }
+      throwIfAborted(signal)
       await writeFile(join(dir, COMPLETE_MARKER), JSON.stringify({ revision: model.revision, completedAt: new Date().toISOString() }))
       return this.publish(model, { status: 'downloaded' })
     } catch (error) {
@@ -236,6 +247,18 @@ export class LocalModelManager<M extends LocalModelManifest> {
   private async hasVerifiedFile(path: string, file: LocalModelFile): Promise<boolean> {
     if ((await fileSize(path)) !== file.size) return false
     return (await hashFile(path)) === file.sha256
+  }
+
+  /** Puts the same file of another downloaded model at `finalPath`, without a second copy where the disk can: languages of TinyASR share theirs. */
+  private async takeFromAnother(file: LocalModelFile, finalPath: string): Promise<boolean> {
+    for (const model of this.models) {
+      const same = model.files.find(({ sha256 }) => sha256 === file.sha256)
+      const path = same && join(this.modelDir(model), same.path)
+      if (!path || !(await this.hasVerifiedFile(path, file))) continue
+      // Deleted meanwhile, or the disk is full: it is downloaded, which says what is wrong.
+      return link(path, finalPath).catch(() => copyFile(path, finalPath)).then(() => true, () => false)
+    }
+    return false
   }
 
   /** Downloads `file` to `finalPath`, restoring it first when the repository packs it. */

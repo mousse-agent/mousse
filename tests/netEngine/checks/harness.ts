@@ -92,6 +92,13 @@ const CROSS_ROUTED = !!CHECK_ROUTE && !!CROSS_ROLE
 if (REAL_HELPER)
   process.env.MOUSSE_NET_ENGINE_HELPER_LISTEN_IP ||=
     CROSS_ROLE === 'host' || (CROSS_ROLE && !CHECK_ROUTE) ? '0.0.0.0' : '127.0.0.1'
+// A helper that a test ended is started again at once, and a computer that was off is called again within moments of
+// being back. Shipped, both waits double each time; `helperSupervisor.test.ts` and the helper's own tests have those.
+if (!CROSS_ROLE) {
+  process.env.MOUSSE_NET_ENGINE_HELPER_RESTART_FIRST_MS ||= '20'
+  process.env.MOUSSE_NET_KEEP_RETRY_FIRST_MS ||= '200'
+  process.env.MOUSSE_NET_KEEP_RETRY_MAX_MS ||= '2000'
+}
 /** In a real-helper tcp run, how many computers' loopback ports the class map names. */
 const CLASS_MAPPED_PORTS = 32
 /** Those ports, found free (`freePort`) before the run's first helper starts. */
@@ -281,12 +288,8 @@ export class Fabric {
   constructor() {
     withoutAgentClis()
     const expected = expectedRoute()
-    if (CHECK_ROUTE === 'relay') {
-      // Redials and re-registrations after `settle`'s restarts, without minutes of backoff.
-      process.env.MOUSSE_NET_KEEP_RETRY_FIRST_MS ||= '200'
-      process.env.MOUSSE_NET_KEEP_RETRY_MAX_MS ||= '2000'
-      process.env.MOUSSE_NET_VIA_RELAY_RETRY_FIRST_MS ||= '200'
-    }
+    // Re-registrations after `settle`'s restarts, without minutes of backoff.
+    if (CHECK_ROUTE === 'relay') process.env.MOUSSE_NET_VIA_RELAY_RETRY_FIRST_MS ||= '200'
     const relays = this.relayLinks.map((entry) => entry.destination)
     // Every connection a helper reports goes to <out>/conn-up.jsonl, one JSON object per line: the kit judges the
     // route case from it (1b §14). A relay run's setup runs direct, so only what comes after it (`settle`) counts.

@@ -9,6 +9,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In Groups, a scheduled question that is due just as Mousse starts now waits until your bot is listening, so it is no longer left without an answer.
 - Ask your bot to set up a whole Group: its channels, your bots in them, and check-ins. You see everything on one card, and nothing is made until you allow it there.
 - In a Group, you can choose which of your tools a bot may use when another of your bots asks it, in the bot's Agent settings under Tools.
+- A bot running on Codex no longer follows the rules you keep in AGENTS.md for your own coding threads, such as how to end a reply.
+- Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
+- You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
 - A bot also hears when helpers still work on another of your computers, and what comes after they finish. Both computers need this version.
 - A bot now hears when work it started on another of your computers ends, with what was replied there.
 - You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.
@@ -18,6 +21,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot no longer loses a wake-up, or what a thread told it, when its model fails just then: it gets it once more. After a usage limit, Resume answers your last message again even when such an update waits.
 - Sites like WhatsApp Web and Microsoft Teams now open in Mousse's browser instead of refusing it as an unsupported browser, while Google sign-in keeps working.
 - A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.
+- A message you reply or quote with while an agent works no longer shows twice until the agent reads it.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - A bot that looks at a thread's reply while helpers there still work now also hears when all of it is done.
 - Pairing a computer again right after you removed it now always works. Before, it could be refused now and then.
@@ -121,7 +125,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
 - A suggested change on your thread's own pull request can now be applied to the thread's folder.
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
-- New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
+- New local dictation model: TinyASR, with punctuation, in 73 languages including Hindi, Tamil, Telugu, Kannada, Malayalam and Bengali. Choose the language in Settings, Speech. Each is a download of 30 to 40 MB.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, Rollup now summarizes the channel's recent messages for you. Only you see it, or have it posted in the channel at set times. Private conversations are never part of it.
 - In a Group's Channel info, Schedules now lets you have your bot asked in that channel at set times. It posts as you, and pauses if you or the bot lose access.
