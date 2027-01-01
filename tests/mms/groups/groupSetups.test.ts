@@ -8,7 +8,7 @@ import { GroupSetups, type GroupSetupsDeps } from '../../../src/mms/groups/setup
 import { SetupStore } from '../../../src/mms/groups/setup/SetupStore'
 import { registerSetups } from '../../../src/mms/groups/setup/registerSetups'
 import { LargeReplies } from '../../../src/mms/groups/largeReplies'
-import type { GroupSetupSection } from '../../../src/mms/groups/setup/section'
+import type { GroupSetupSection, SetupOffers } from '../../../src/mms/groups/setup/section'
 import { createSettingsSection } from '../../../src/mms/groups/setup/settingsSection'
 import { SECTIONS_OFF, setupSections } from '../../../src/mms/groups/setup/sections'
 import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
@@ -177,8 +177,10 @@ const plan = (more: Record<string, unknown> = {}) => ({
 })
 
 let root: string, world: FakeWorld, setups: GroupSetups, sections: GroupSetupSection[], names: Record<string, string>, creators: GroupSetupsDeps['creators']
-/** What the Groups client can do. */
-let offers: () => Promise<{ reads: boolean; sums: boolean; work: boolean }>
+/** What the Groups client and the Group's server can do. Undefined: that can't be told now. */
+let offers: SetupOffers | undefined
+/** Right after a setup that waits for it got its answer. */
+let meanwhile: (() => Promise<unknown>) | undefined
 const open: GroupSetups[] = []
 const vault = osVault()
 
@@ -188,13 +190,20 @@ function start(): GroupSetups {
     profileId: 'p1', root, codec: () => vault, owner: () => world.account,
     bots: () => Object.entries(names).map(([id, name]) => ({ id, name })),
     hosted: world.hosted, groups: world.groups as never, permissions: world.permissions,
-    joined: (_groupId, id) => world.bots.find((b) => b.mousseBotId === id), sections, creators, offers: () => offers(),
+    joined: (_groupId, id) => world.bots.find((b) => b.mousseBotId === id), sections, creators, offers: async (_groupId, waits) => {
+      const now = offers
+      const then = waits ? meanwhile : undefined
+      if (then) meanwhile = undefined
+      await then?.()
+      if (!now) throw no('unavailable')
+      return now
+    },
     models: () => [{ instanceId: 'claude', model: 'small', label: 'Small' }], responders: world.responders, changed: () => undefined
   } satisfies GroupSetupsDeps)
   open.push(setups)
   return setups
 }
-const one = () => setups.list('lead')[0]!
+const one = () => setups.list('lead', { get: () => offers })[0]!
 /** Until nothing runs: `stop` waits for a run, but ends it, so its state is watched instead. */
 async function settled() {
   for (let left = 500; left; left--) {
@@ -215,7 +224,8 @@ beforeEach(() => {
   world = new FakeWorld()
   sections = []
   creators = undefined
-  offers = async () => ({ reads: false, sums: false, work: false })
+  offers = { reads: false, sums: false, work: false }
+  meanwhile = undefined
   names = { lead: 'Atlas', design: 'Iris' }
   start()
 })
@@ -451,7 +461,7 @@ describe('what goes wrong on the way', () => {
     expect((await agree()).steps.find((step) => step.id === 'bot:lead')).toMatchObject({ state: 'refused', reason: 'not_available' })
   })
 
-  it.each([['another sign-in', () => { world.account = 'other' }], ['its owner’s no', () => { setups.end(one().setupId) }]])('does nothing more after %s', async (_what, happen) => {
+  it.each([['another sign-in', () => { world.account = 'other' }], ['its owner’s no', () => { void setups.end(one().setupId) }]])('does nothing more after %s', async (_what, happen) => {
     await setups.propose('lead', plan())
     world.after = (m) => { if (m === 'groups.create') happen() }
     const { setupId, digest } = one()
@@ -543,25 +553,34 @@ describe('the bot that makes a Group', () => {
 })
 
 describe('what the Groups client can’t do yet', () => {
-  const can = async () => ({ reads: true, sums: true, work: false })
-  const can_t = async () => ({ reads: false, sums: false, work: false })
-  const silent = async () => { throw no('unavailable') }
+  const can: SetupOffers = { reads: true, sums: true, work: false }
+  const can_t: SetupOffers = { reads: false, sums: false, work: false }
+  const silent = undefined
   const when = { days: [1], time: '09:00', timeZone: 'UTC' }
   const reading = { access: { reads: [{ bot: 'lead', channels: ['design'] }] } }
   const summing = { checkins: { rollups: [{ key: 'up', from: ['design'], to: 'exec', model: { instanceId: 'pi', model: 'chat' }, when }] } }
   const checkin = { checkins: { checkins: [{ key: 'daily', bot: 'lead', text: 'What is new?', when }] } }
   let did: string[]
   let given: { reads?: boolean; work?: boolean }[]
+  let refuse: boolean
   beforeEach(() => {
     did = []
+    refuse = false
     given = []
     sections = setupSections({
       access: createChannelAccessSection({ groups: world.groups as never, reads: { approve: async () => void did.push('reads') } }),
       checkins: createCheckinsSection({ schedules: {
-        save: async () => (did.push('checkin'), { id: 'a' }), saveRollup: async () => (did.push('rollup'), { id: 'b' }), modelName: () => 'Chat model'
+        save: async () => (did.push('checkin'), { id: 'a' }), saveRollup: async () => {
+          if (refuse) throw no('access_denied')
+          did.push('rollup')
+          return { id: 'b' }
+        }, modelName: () => 'Chat model'
       } })
     })
     creators = { give: (input) => void given.push(input), check: async () => undefined }
+    const { call } = world.groups
+    world.groups.call = async (method: string, input: any) => method !== 'groups.list' ? call(method, input)
+      : { groups: [{ groupId: GROUP, name: 'Acme', role: 'owner', membersCanAddChannels: true, channels: [] }] }
     start()
   })
   const words = () => one().lines.flatMap((part) => part.lines.map((line) => line.text)).join('\n')
@@ -607,7 +626,6 @@ describe('what the Groups client can’t do yet', () => {
     expect(end.steps.some(({ text }) => /read other channels|summary/.test(text))).toBe(false)
     // What works later was not in that yes.
     offers = can
-    await setups.look()
     setups.ready()
     await idle()
     expect(did).toEqual([])
@@ -649,13 +667,77 @@ describe('what the Groups client can’t do yet', () => {
     expect(did).toEqual(['reads'])
   })
 
+  it('what was given stays on the card after it stops working, with that it does nothing now, and asks for no new yes', async () => {
+    offers = can
+    await setups.propose('lead', plan({ sections: { ...reading, ...summing } }))
+    const { digest, steps } = await agree()
+    expect(words()).not.toContain('right now')
+    offers = can_t
+    start()
+    expect(one()).toMatchObject({ state: 'done', digest, steps })
+    for (const kept of ['Atlas can read #design', 'Mousse posts a summary of #design in #exec', 'it reads every channel you can read']) expect(words()).toContain(kept)
+    for (const asleep of ['Atlas doesn’t read other channels right now', 'The summary for #exec isn’t posted right now', 'Atlas can’t read your other channels right now']) expect(words()).toContain(asleep)
+    expect(words()).not.toContain('Left out')
+    offers = can
+    expect(words()).not.toContain('right now')
+    expect(did).toEqual(['reads', 'rollup'])
+  })
+
+  it('between two steps: what is done stays, only the rest is left out, and another yes keeps both apart', async () => {
+    offers = can
+    refuse = true
+    await setups.propose('lead', plan({ sections: { ...reading, ...summing } }))
+    const before = await agree()
+    expect(before.state).toBe('stopped')
+    refuse = false
+    offers = can_t
+    start()
+    expect(one().digest).not.toBe(before.digest)
+    for (let again = 0; again < 2; again++) {
+      expect(words()).toContain('Atlas can read #design')
+      expect(words()).toContain('it reads every channel you can read')
+      expect(words()).toContain('Left out: no summary of #design')
+      expect(words()).not.toContain('Left out: Atlas')
+      expect(one().steps.filter(({ id }) => id.startsWith('access:') || id.startsWith('checkins:')).map(({ id, state }) => [id, state])).toEqual([['access:reads:lead', 'done']])
+      if (!again) expect((await agree()).state).toBe('done')
+    }
+    // The summary was in no yes any more.
+    offers = can
+    setups.ready()
+    await idle()
+    expect(did).toEqual(['reads'])
+    expect(words()).toContain('Left out: no summary of #design')
+  })
+
+  it('a list that can’t be told while a setup runs changes nothing of it', async () => {
+    offers = can
+    await setups.propose('lead', plan({ sections: reading }))
+    meanwhile = async () => {
+      offers = undefined
+      expect(JSON.stringify(await setups.listed('lead'))).toContain('Left out')
+      offers = can
+    }
+    expect((await agree()).state).toBe('done')
+    expect(meanwhile).toBeUndefined()
+    expect(did).toEqual(['reads'])
+  })
+
+  it('a card that has nothing of it stays the same one, heading and all', async () => {
+    offers = can
+    const shown = await setups.propose('lead', plan({ sections: checkin, bots: [{ key: 'lead', mousseBotId: 'design', channel: 'exec', about: '' }] }))
+    offers = can_t
+    expect(one()).toMatchObject({ digest: shown.digest, lines: shown.lines })
+    await setups.approve({ setupId: shown.setupId, digest: shown.digest })
+    expect((await settled()).state).toBe('done')
+    expect(did).toEqual(['checkin'])
+  })
+
   it('the bot that makes the Group gets what its card said, also when more works by the yes or after it', async () => {
     offers = can_t
     const { digest } = await setups.propose('lead', plan())
     expect(words()).toContain('it can propose changes to this Group')
     expect(words()).not.toMatch(/every channel you can read|gets work|It decides/)
     offers = can
-    await setups.look()
     expect(one().digest).toBe(digest)
     expect((await agree()).state).toBe('done')
     expect(given.map(({ reads }) => reads)).toEqual([false])
@@ -680,8 +762,7 @@ describe('what the Groups client can’t do yet', () => {
         store.save({ ...store.load(world.account!)[0]!, offers: { reads: true, sums: true } })
         start()
       }
-      offers = async () => ({ reads: true, sums: true, work: true })
-      await setups.look()
+      offers = { reads: true, sums: true, work: true }
       expect(one().digest).toBe(digest)
       await setups.approve({ setupId, digest })
       expect((await settled()).state).toBe('done')
@@ -689,7 +770,7 @@ describe('what the Groups client can’t do yet', () => {
     })
 
   it('and is on the card and in the yes only when it works as the card is written', async () => {
-    offers = async () => ({ reads: false, sums: false, work: true })
+    offers = { reads: false, sums: false, work: true }
     await setups.propose('lead', plan())
     expect(words()).toContain('It decides which of your bots in other channels gets work')
     expect(words()).toContain('It reads its own channel only')

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { SETUP_CHANGED, type GroupSetup, type GroupSetupPlan, type SetupBot, type SetupChannel, type SetupStep } from '../../../shared/groupSetup'
+import { SETUP_CHANGED, type GroupSetup, type GroupSetupPlan, type SetupBot, type SetupChannel, type SetupLine, type SetupStep } from '../../../shared/groupSetup'
 import type { GroupPermissionCalls } from '../../../shared/groupPermissions'
 import { GROUP_SEND_PASSING, type CreationResult, type GroupCreateRequest } from '../../../shared/groups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -7,8 +7,8 @@ import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
 import type { ResolvedPermissions } from '../registerPermissions'
-import { planLines, readPlan, sectionSteps, setupDigest, setupOperation, SetupPlanError } from './plan'
-import type { GroupSetupSection, SetupNames, SetupStepRun, SetupOffers } from './section'
+import { CREATOR_TITLE, planLines, readPlan, sectionSteps, setupDigest, setupOperation, SetupPlanError } from './plan'
+import { NOT_NOW, type GroupSetupSection, type SetupNames, type SetupStepRun, type SetupOffers } from './section'
 import { SetupStore, type KeptSetup } from './SetupStore'
 import type { GroupSetupPlace } from '../../bots/seams'
 import type { GroupCreators } from '../creator/GroupCreators'
@@ -34,8 +34,11 @@ export interface GroupSetupsDeps {
   /** A personal bot of this owner that this computer runs in that Group already. */
   joined: (groupId: string, mousseBotId: string) => { botId: string; channelId: string } | undefined
   sections: readonly GroupSetupSection[]
-  /** What can be done here now. Rejects while that can't be told. Absent: nothing that depends on it. */
-  offers?: () => Promise<SetupOffers>
+  /**
+   * What can be done now, in that Group. Without one, as in a Group that is still to be made, no server can be asked. Rejects while
+   * it can't be told; `waits`: a setup waits for it, so there has to be word (`ready`) when it may work again. Absent: nothing.
+   */
+  offers?: (groupId: string | undefined, waits: boolean) => Promise<SetupOffers>
   /** Keeps that a bot made a Group for its owner (`GroupCreators.give`). Absent: no bot gets their say. */
   creators?: Pick<GroupCreators, 'give' | 'check'>
   /** A card or its progress changed. */
@@ -51,7 +54,7 @@ const KEEP = 5
 const CHANGES = 4
 
 type Step = { id: string; text: string; run(at: Run): Promise<void> }
-type Reading = { plan: GroupSetupPlan; offers: SetupOffers; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
+type Reading = { plan: GroupSetupPlan; offers: SetupOffers; asleep: Map<string, SetupLine[]>; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
 type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean }
 
 const NONE: SetupOffers = { reads: false, sums: false, work: false }
@@ -59,6 +62,11 @@ const NONE: SetupOffers = { reads: false, sums: false, work: false }
 const BEFORE: SetupOffers = { reads: true, sums: true, work: false }
 /** `work` is missing in a setup that was kept before it was told apart. */
 const both = (a: Partial<SetupOffers>, b: SetupOffers): SetupOffers => ({ reads: a.reads === true && b.reads, sums: a.sums === true && b.sums, work: a.work === true && b.work })
+const cardOf = (kept: KeptSetup): SetupOffers => both(kept.offers ?? BEFORE, { reads: true, sums: true, work: true })
+/** Whether anything of a setup depends on what can be done now. Most have nothing of it, and then nobody is asked. */
+const needs = (kept: KeptSetup) => [cardOf(kept), kept.gave].some((one) => one && Object.values(one).includes(true))
+/** The finished steps of one part, by their IDs in it. */
+const doneIn = (kept: KeptSetup, section: string) => new Set(kept.done.flatMap((id) => (id.startsWith(`${section}:`) ? [id.slice(section.length + 1)] : [])))
 
 /** What failed while the Group could be reached, because it changed meanwhile. No word follows that it works again, so none is waited for. */
 const LIVE: ReadonlySet<string | undefined> = new Set(['cannot_check', 'withdrawn', 'stale_generation', 'busy'])
@@ -81,26 +89,31 @@ export class GroupSetups {
   private readonly store: SetupStore
   private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; heard: boolean }>()
   private stopping = false
-  /** What could be done when that was last asked. Not known counts as nothing. */
-  private offers = NONE
 
   constructor(private readonly deps: GroupSetupsDeps) {
     this.store = new SetupStore(deps.root, deps.profileId, deps.codec)
   }
 
-  /** Asks what can be done here now. False: it can't be told. */
-  async look(): Promise<boolean> {
+  /**
+   * What can be done now, for whoever asks: nothing of it is kept here, so no answer changes what another one is at. Rejects
+   * only while that may be told later; any other refusal is a no.
+   */
+  private async ask(groupId: string | undefined, waits: boolean): Promise<SetupOffers> {
     try {
-      this.offers = (await this.deps.offers?.()) ?? NONE
-      return true
-    } catch {
-      this.offers = NONE
-      return false
+      return (await this.deps.offers?.(groupId, waits)) ?? NONE
+    } catch (error) {
+      if (passing(codeOf(error))) throw error
+      return NONE
     }
   }
 
-  private sections(offers: SetupOffers, fresh: boolean): GroupSetupSection[] {
-    return this.deps.sections.map((section) => section.offering?.(offers, fresh) ?? section)
+  /** The same for what is shown, proposed or agreed to. Not known is no. */
+  private look(groupId: string | undefined): Promise<SetupOffers> {
+    return this.ask(groupId, false).catch(() => NONE)
+  }
+
+  private lookFor(kept: KeptSetup): Promise<SetupOffers> {
+    return needs(kept) ? this.look(this.groupOf(kept)) : Promise.resolve(NONE)
   }
 
   // ---------- the bot ----------
@@ -123,13 +136,16 @@ export class GroupSetups {
   async forBot(mousseBotId: string, from?: GroupSetupPlace) {
     if (from) await this.fromInside(from)
     const all = await this.options()
-    await this.look()
+    // Only a Group whose server can hold an answer to its readers lets bots read there.
+    const groups = all.groups.filter((group) => !from || group.groupId === from.groupId)
+    const can = new Map(await Promise.all(groups.map(async ({ groupId }) => [groupId, await this.look(groupId)] as const)))
+    const any = [...can.values()].reduce((a, b) => ({ reads: a.reads || b.reads, sums: a.sums || b.sums, work: a.work || b.work }), NONE)
     return {
       ...all,
       // What a bot reads in a Group it may say there: nothing of the owner's other Groups.
-      ...(from ? { groups: all.groups.filter((group) => group.groupId === from.groupId) } : {}),
-      sections: this.sections(this.offers, true).map(({ id, title, schema }) => ({ id, title, schema })),
-      setups: this.list(mousseBotId).filter((one) => !from || one.groupId === from.groupId).map(({ setupId, state, groupName, groupId, steps }) => ({
+      groups: groups.map((group) => ({ ...group, ...(can.get(group.groupId)!.reads ? { botsCanReadOtherChannels: true as const } : {}) })),
+      sections: this.deps.sections.map((section) => section.offering?.(any, true) ?? section).map(({ id, title, schema }) => ({ id, title, schema })),
+      setups: (await this.listed(mousseBotId)).filter((one) => !from || one.groupId === from.groupId).map(({ setupId, state, groupName, groupId, steps }) => ({
         setupId, state, groupName, ...(groupId ? { groupId } : {}),
         steps: steps.map(({ text, state, reason }) => ({ text, state, ...(reason ? { reason } : {}) }))
       })),
@@ -140,9 +156,9 @@ export class GroupSetups {
   /** Puts a plan before the bot's owner. It takes the place of one of this bot's that still waits for an answer. */
   async propose(mousseBotId: string, asked: unknown, from?: GroupSetupPlace): Promise<GroupSetup> {
     const account = this.mine()
-    await this.look()
-    const offers = { ...this.offers }
-    const plan = readPlan(asked, this.sections(offers, true))
+    const named = (asked as { group?: { groupId?: unknown } } | null)?.group?.groupId
+    const offers = await this.look(typeof named === 'string' ? named : undefined)
+    const plan = readPlan(asked, this.deps.sections.map((section) => section.offering?.(offers, true) ?? section))
     if (from) {
       if (!('groupId' in plan.group) || plan.group.groupId !== from.groupId) throw new SetupPlanError('From inside a Group you can only propose changes to that Group. For another one, ask your owner in your private chat.')
       await this.fromInside(from)
@@ -158,8 +174,8 @@ export class GroupSetups {
     }
     if (from && !from.still()) throw refusal('withdrawn')
     // A part that can't be written on the card is the bot's to fix.
-    this.read(kept)
-    const shown = this.show(kept)
+    this.read(kept, offers)
+    const shown = this.show(kept, offers)
     this.store.save(kept)
     const before = this.store.load(account).filter((one) => one.mousseBotId === mousseBotId && one.setupId !== kept.setupId)
     const over = before.filter((one) => one.state === 'done' || one.state === 'ended').sort((a, b) => b.createdAt - a.createdAt).slice(KEEP)
@@ -200,20 +216,27 @@ export class GroupSetups {
 
   // ---------- its owner's window ----------
 
-  list(mousseBotId: string): GroupSetup[] {
+  /** As its owner's window and the bot are told of them, with what can be done now. */
+  async listed(mousseBotId: string): Promise<GroupSetup[]> {
+    const kept = this.store.load(this.mine()).filter((one) => one.mousseBotId === mousseBotId)
+    return this.list(mousseBotId, new Map(await Promise.all(kept.map(async (one) => [one.setupId, await this.lookFor(one)] as const))))
+  }
+
+  /** `now`: by setup, what can be done. What it doesn't know counts as nothing. */
+  list(mousseBotId: string, now: Pick<ReadonlyMap<string, SetupOffers>, 'get'> = new Map()): GroupSetup[] {
     return this.store.load(this.mine()).filter((kept) => kept.mousseBotId === mousseBotId)
-      .sort((a, b) => b.createdAt - a.createdAt).map((kept) => this.show(kept))
+      .sort((a, b) => b.createdAt - a.createdAt).map((kept) => this.show(kept, now.get(kept.setupId) ?? NONE))
   }
 
   /** The owner's yes. It answers at once: how far it came is told with `changed`. */
   async approve({ setupId, digest }: { setupId: string; digest: string }): Promise<GroupSetup> {
     const account = this.mine()
     const kept = this.find(account, setupId)
-    if (kept.state === 'running' && this.runs.has(setupId)) return this.show(kept)
+    if (kept.state === 'running' && this.runs.has(setupId)) return this.show(kept, await this.lookFor(kept))
     if (kept.state === 'done' || kept.state === 'ended') throw refusal('not_found')
-    await this.look()
-    const { plan, offers, digest: now } = this.read(kept)
-    if (now !== digest) throw refusal(SETUP_CHANGED)
+    const now = await this.lookFor(kept)
+    const { plan, offers, digest: shown } = this.read(kept, now)
+    if (shown !== digest) throw refusal(SETUP_CHANGED)
     // Renamed since the card was drawn: its owner agreed to another name.
     if ('groupId' in plan.group && !kept.approved) {
       const { groupName, names, there } = await this.existing(plan, plan.group.groupId).catch((error: unknown) => {
@@ -228,21 +251,31 @@ export class GroupSetups {
     }
     const current = this.find(this.mine(), setupId)
     if (current.state !== kept.state || this.mine() !== account) throw refusal('stale_revision')
-    const next: KeptSetup = { ...current, offers, state: 'running', approved: digest, tries: 0 }
+    const next: KeptSetup = {
+      ...current, offers, state: 'running', approved: digest, tries: 0,
+      // Kept from the card it was given by, before `offers` says what this yes covers.
+      ...(current.done.includes('creator') ? { gave: current.gave ?? cardOf(current) } : {})
+    }
     delete next.stopped
     this.keep(next)
     this.start(next)
-    return this.show(next)
+    return this.show(next, now)
   }
 
   /** The owner's no, or their end of one that stopped. Nothing that was made is taken back. */
-  end(setupId: string): GroupSetup {
+  async end(setupId: string): Promise<GroupSetup> {
+    // At once, whatever can be told of the Group.
+    const over = this.close(setupId)
+    return this.show(over, await this.lookFor(over))
+  }
+
+  private close(setupId: string): KeptSetup {
     const kept = this.find(this.mine(), setupId)
-    if (kept.state === 'done') return this.show(kept)
+    if (kept.state === 'done') return kept
     this.runs.get(setupId)?.over.abort()
     const next: KeptSetup = { ...this.find(kept.account, setupId), state: 'ended', sent: {} }
     this.keep(next)
-    return this.show(next)
+    return next
   }
 
   // ---------- while Mousse runs ----------
@@ -272,7 +305,7 @@ export class GroupSetups {
     if (account === undefined) return
     try {
       for (const kept of this.store.load(account))
-        if (this.groupOf(kept) === groupId && kept.state !== 'done' && kept.state !== 'ended') this.end(kept.setupId)
+        if (this.groupOf(kept) === groupId && kept.state !== 'done' && kept.state !== 'ended') this.close(kept.setupId)
     } catch (error) {
       console.warn('[groups] the setups of a Group that was left could not be ended', { code: codeOf(error) })
     }
@@ -310,18 +343,24 @@ export class GroupSetups {
   }
 
   private async go(run: Run): Promise<void> {
-    const { reads, sums, work } = run.kept.offers ?? BEFORE
-    if ((reads || sums || work) && !(await this.look())) {
-      // Its card had more than what always works, and the client didn't answer yet, as after a start.
-      if (!run.still()) return
-      const tries = run.kept.tries + 1
-      this.note(run, { tries, stopped: { step: '', code: 'unavailable', passing: true }, state: tries < TRIES ? 'running' : 'stopped' })
-      return
+    let now: SetupOffers | undefined
+    let unknown: unknown
+    try {
+      now = needs(run.kept) ? await this.ask(this.groupOf(run.kept), true) : NONE
+    } catch (error) {
+      unknown = codeOf(error) ?? 'unavailable'
     }
+    if (!run.still()) return
     let reading: Reading
     try {
-      reading = this.read(run.kept)
-      if (reading.digest !== run.kept.approved) throw refusal(SETUP_CHANGED)
+      reading = this.read(run.kept, now ?? NONE)
+      if (reading.digest !== run.kept.approved) {
+        if (now) throw refusal(SETUP_CHANGED)
+        // Its card has more than what always works, and that can't be told yet, as after a start: word comes when it may.
+        const tries = run.kept.tries + 1
+        this.note(run, { tries, stopped: { step: '', code: String(unknown), passing: true }, state: tries < TRIES ? 'running' : 'stopped' })
+        return
+      }
     } catch (error) {
       // Another version of Mousse, or a renamed bot: its owner reads the card again.
       if (run.still()) this.note(run, { state: 'stopped', stopped: { step: '', code: String(codeOf(error) ?? SETUP_CHANGED), passing: false } })
@@ -374,10 +413,11 @@ export class GroupSetups {
 
   // ---------- what a setup does ----------
 
-  private read(kept: KeptSetup): Reading {
-    // Never more than its card was written with, and what can't be done any more is left out there.
-    const offers = both(kept.offers ?? BEFORE, this.offers)
-    const sections = this.sections(offers, false)
+  private read(kept: KeptSetup, now: SetupOffers): Reading {
+    // Never more than its card was written with. What can't be done any more is left out, but for what was given already.
+    const offers = both(cardOf(kept), now)
+    const sections = this.deps.sections.map((section) => section.offering?.(offers, false, doneIn(kept, section.id)) ?? section)
+    const gave = kept.done.includes('creator') ? kept.gave ?? cardOf(kept) : offers
     const plan = readPlan(kept.asked, sections)
     const bots = new Map(this.deps.bots().map((bot) => [bot.id, bot.name]))
     const names: SetupNames = {
@@ -392,7 +432,7 @@ export class GroupSetups {
     const shown = { ...plan, channels: plan.channels.map((c) => ({ ...c, name: names.channel(c.key) })) }
     // Only the bot that proposed it, when it is in the Group it makes: never one that the plan names for it.
     const creator = this.deps.creators && 'name' in plan.group ? plan.bots.find((bot) => bot.mousseBotId === kept.mousseBotId)?.key : undefined
-    const lines = planLines(shown, kept.groupName, names, sections, kept.there, creator && { key: creator, reads: offers.reads, work: offers.work }, ({ instanceId, model }) => {
+    const lines = planLines(shown, kept.groupName, names, sections, kept.there, creator && { key: creator, reads: gave.reads, work: gave.work }, ({ instanceId, model }) => {
       const known = this.deps.models().find((one) => one.instanceId === instanceId && one.model === model)
       if (!known) throw new SetupPlanError(`The model ${model} can't be used for a Group bot here now. group_setup_read lists those that can.`)
       return known.label
@@ -414,15 +454,23 @@ export class GroupSetups {
         id: `asked:${bot.key}`, text: `Set who can ask ${names.bot(bot.key)}`, run: (run) => this.letAsk(run, bot)
       })),
       ...(creator ? [{
-        id: 'creator', text: offers.reads || offers.work ? `Give ${names.bot(creator)} your say in this Group` : `Let ${names.bot(creator)} propose changes to this Group`,
+        id: 'creator', text: gave.reads || gave.work ? `Give ${names.bot(creator)} your say in this Group` : `Let ${names.bot(creator)} propose changes to this Group`,
         run: async (run: Run) => {
           const { account, groupId, memberId, botId, opId, still } = this.place(run, 'creator')
-          this.deps.creators!.give({ account, groupId, memberId, botId: botId(creator), mousseBotId: kept.mousseBotId, opId, reads: offers.reads, work: offers.work }, still)
+          this.deps.creators!.give({ account, groupId, memberId, botId: botId(creator), mousseBotId: kept.mousseBotId, opId, reads: gave.reads, work: gave.work }, still)
+          this.note(run, { gave: { reads: gave.reads, work: gave.work } })
         }
       }] : []),
       ...sectionSteps(plan, names, sections).map((step): Step => ({ ...step, run: (run) => step.run(this.place(run, step.id)) }))
     ]
-    return { plan, offers, names, lines, steps, digest: setupDigest(kept.setupId, kept.account, plan, lines) }
+    const asleep = new Map<string, SetupLine[]>()
+    if (creator && kept.done.includes('creator')) asleep.set(CREATOR_TITLE, [
+      ...(gave.reads && !now.reads ? [{ text: `${names.bot(creator)} can’t read your other channels right now. ${NOT_NOW}` }] : []),
+      ...(gave.work && !now.work ? [{ text: `${names.bot(creator)} can’t give work to other channels right now. ${NOT_NOW}` }] : [])
+    ])
+    for (const section of sections)
+      if (plan.sections[section.id] !== undefined) asleep.set(section.title, section.asleep?.(plan.sections[section.id], names, now, doneIn(kept, section.id)) ?? [])
+    return { plan, offers, asleep, names, lines, steps, digest: setupDigest(kept.setupId, kept.account, plan, lines) }
   }
 
   private place(run: Run, stepId: string): SetupStepRun {
@@ -645,7 +693,7 @@ export class GroupSetups {
     run.kept = next
   }
 
-  private show(kept: KeptSetup): GroupSetup {
+  private show(kept: KeptSetup, now: SetupOffers): GroupSetup {
     const { setupId, mousseBotId, groupName, createdAt, stopped } = kept
     const groupId = this.groupOf(kept)
     const base = {
@@ -654,7 +702,7 @@ export class GroupSetups {
     }
     let reading: Reading
     try {
-      reading = this.read(kept)
+      reading = this.read(kept, now)
     } catch (error) {
       if (!(error instanceof SetupPlanError) && !(error instanceof DomainRpcError)) console.warn('[groups] a setup can not be shown')
       // It names a bot that is gone, or this Mousse reads the plan another way: nobody can say yes to it.
@@ -667,7 +715,8 @@ export class GroupSetups {
     })
     const next = steps.find((step) => step.state === 'waiting')
     if (next && kept.state === 'running' && !stopped) next.state = 'running'
-    return { ...base, state: kept.state, digest: reading.digest, lines: reading.lines, steps }
+    return { ...base, state: kept.state, digest: reading.digest, steps,
+      lines: reading.lines.map(({ title, lines }) => ({ title, lines: [...lines, ...(reading.asleep.get(title) ?? [])] })) }
   }
 }
 

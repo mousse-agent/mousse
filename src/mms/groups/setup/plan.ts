@@ -110,6 +110,7 @@ export function readPlan(value: unknown, sections: readonly GroupSetupSection[])
 }
 
 /** Everything the owner agrees to, in the order it happens. */
+export const CREATOR_TITLE = 'The bot that makes this Group'
 /** How a model is called for people. */
 export type ModelName = (route: { instanceId: string; model: string }) => string
 
@@ -144,7 +145,7 @@ export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupN
   if (creator) {
     const name = names.bot(creator.key)
     lines.push({
-      title: 'The bot that makes this Group',
+      title: CREATOR_TITLE,
       lines: [
         { text: `${name} makes this Group for you. When you ask it something there, it can propose changes to this Group. Each of them still needs your yes.`, grants: true },
         ...(creator.reads ? [{ text: `When you ask it something, it reads every channel you can read, also later ones, and decides what it tells in its own channel. That can be something from a channel that people there can’t read. It doesn’t ask you each time.`, grants: true as const }] : []),

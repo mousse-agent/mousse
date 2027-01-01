@@ -4,7 +4,7 @@ import { isSetupKey, type GroupSetupPlan, type SetupKey } from '../../../shared/
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
-import type { GroupSetupSection, SetupStepRun } from '../setup/section'
+import { NOT_NOW, type GroupSetupSection, type SetupStepRun } from '../setup/section'
 import { mustBe, type ChannelReads } from './ChannelReads'
 
 export interface ChannelAccessSectionDeps {
@@ -144,10 +144,14 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
         }))
       ]
     },
-    offering({ reads }, fresh) {
+    asleep: ({ reads }, names, now, done) => now.reads ? [] : reads.filter(({ bot }) => done.has(`reads:${bot}`)).map(({ bot }) => ({
+      text: `${names.bot(bot)} doesn’t read other channels right now. ${NOT_NOW} Channel info shows what you allowed, and Stop ends it.`
+    })),
+    offering({ reads }, fresh, done = new Set()) {
       if (reads) return section
       const { reads: _, ...properties } = schema.properties
-      const people = (part: SetupAccess): SetupAccess => ({ people: part.people, reads: [] })
+      const given = ({ bot }: SetupChannelReads) => done.has(`reads:${bot}`)
+      const possible = (part: SetupAccess): SetupAccess => ({ people: part.people, reads: part.reads.filter(given) })
       return {
         ...section,
         schema: { ...schema, properties },
@@ -157,12 +161,12 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
           return all
         },
         lines: (part, names) => [
-          ...section.lines(people(part), names),
-          ...part.reads.map(({ bot, channels }) => ({
-            text: `Left out: ${names.bot(bot)} can’t read ${and(channels.map((key) => `#${names.channel(key)}`))}. That doesn’t work with this version of Mousse yet.`
+          ...section.lines(possible(part), names),
+          ...part.reads.filter((one) => !given(one)).map(({ bot, channels }) => ({
+            text: `Left out: ${names.bot(bot)} can’t read ${and(channels.map((key) => `#${names.channel(key)}`))}. That doesn’t work with this version of Mousse or this Group’s server yet.`
           }))
         ],
-        steps: (part, names) => section.steps(people(part), names)
+        steps: (part, names) => section.steps(possible(part), names)
       }
     }
   }

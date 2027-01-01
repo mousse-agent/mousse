@@ -26,6 +26,8 @@ export type KeptSetup = {
   createdAt: number
   /** What could be done when its card was written. What can be done later was not on it, so a yes never covers that. Missing: from before this was kept. */
   offers?: Partial<SetupOffers>
+  /** What the bot that made the Group was given, once that step is done. Later cards say the same of it, whatever works by then. */
+  gave?: { reads: boolean; work: boolean }
   state: GroupSetupState
   /** The digest its owner said yes to. */
   approved?: string

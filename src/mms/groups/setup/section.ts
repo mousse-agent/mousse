@@ -1,5 +1,8 @@
 import type { GroupSetupPlan, SetupKey, SetupLine } from '../../../shared/groupSetup'
 
+/** Said of what was given and can't be done now. */
+export const NOT_NOW = 'That doesn’t work with this version of Mousse or this Group’s server now. It works again by itself once both can.'
+
 /**
  * What can be done here now. Two come from what the Groups client here can hold to who was checked, which reading other channels needs. `reads`: bots' answers
  * (`groups.bots.reply.guarded`). `sums`: summaries of other channels (`groups.send.guarded`). `work`: bots can give work to other channels (`HANDOFFS_ON`).
@@ -62,7 +65,10 @@ export interface GroupSetupSection<T = unknown> {
   steps(part: T, names: SetupNames): SectionStep[]
   /**
    * The same part where not all of it can be done. `fresh`: a new plan, which may not ask for the rest. One that was proposed
-   * before says what is left out, and has no step for it. Absent: nothing of this part depends on that.
+   * before says what is left out, and has no step for it. What is in `done`, by step ID, was given already and stays as its
+   * card said it. Absent: nothing of this part depends on that.
    */
-  offering?(offers: SetupOffers, fresh: boolean): GroupSetupSection<T>
+  offering?(offers: SetupOffers, fresh: boolean, done?: ReadonlySet<string>): GroupSetupSection<T>
+  /** What was given already and does nothing now. It is shown with the lines and is no part of a yes, as it gives nothing. */
+  asleep?(part: T, names: SetupNames, now: SetupOffers, done: ReadonlySet<string>): SetupLine[]
 }

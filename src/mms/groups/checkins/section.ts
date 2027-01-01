@@ -5,7 +5,7 @@ import type { ScheduleTime } from '../../../shared/groupSchedules'
 import { isSetupKey, type SetupBot, type SetupKey, type SetupLine } from '../../../shared/groupSetup'
 import { refusal } from '../bots/responderWire'
 import type { ChannelSchedules } from '../schedules/ChannelSchedules'
-import type { GroupSetupSection, SectionStep, SetupNames } from '../setup/section'
+import { NOT_NOW, type GroupSetupSection, type SectionStep, type SetupNames } from '../setup/section'
 import { validScheduleTime } from '../validation'
 
 export interface CheckinsSectionDeps {
@@ -186,10 +186,14 @@ export function createCheckinsSection({ schedules }: CheckinsSectionDeps): Group
         }
       }))
     ],
-    offering({ sums }, fresh) {
+    asleep: ({ rollups }, names, now, done) => now.sums ? [] : rollups.filter((one) => done.has(`rollup:${one.key}`)).map(({ to }) => ({
+      text: `The summary for #${names.channel(to)} isn’t posted right now. ${NOT_NOW} Channel info shows its schedule.`
+    })),
+    offering({ sums }, fresh, done = new Set()) {
       if (sums) return section
       const { rollups: _, ...properties } = schema.properties
-      const own = (part: Read): Read => ({ checkins: part.checkins, rollups: [] })
+      const given = ({ key: name }: Read['rollups'][number]) => done.has(`rollup:${name}`)
+      const possible = (part: Read): Read => ({ checkins: part.checkins, rollups: part.rollups.filter(given) })
       return {
         ...section,
         schema: { ...schema, properties },
@@ -199,12 +203,12 @@ export function createCheckinsSection({ schedules }: CheckinsSectionDeps): Group
           return all
         },
         lines: (part, names) => [
-          ...section.lines(own(part), names),
-          ...part.rollups.map(({ from, to }): SetupLine => ({
-            text: `Left out: no summary of ${channels(from, names)} is posted in #${names.channel(to)}. That doesn’t work with this version of Mousse yet.`
+          ...section.lines(possible(part), names),
+          ...part.rollups.filter((one) => !given(one)).map(({ from, to }): SetupLine => ({
+            text: `Left out: no summary of ${channels(from, names)} is posted in #${names.channel(to)}. That doesn’t work with this version of Mousse or this Group’s server yet.`
           }))
         ],
-        steps: (part, names) => section.steps(own(part), names)
+        steps: (part, names) => section.steps(possible(part), names)
       }
     }
   }

@@ -4,7 +4,7 @@ import { DomainRpcError, type DomainHandlerRegistry } from '../../protocol/domai
 import type { LargeReplies } from '../largeReplies'
 import type { GroupSetups } from './GroupSetups'
 
-type Service = Pick<GroupSetups, 'list' | 'approve' | 'end'>
+type Service = Pick<GroupSetups, 'listed' | 'approve' | 'end'>
 const setupId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 const rules: { [M in keyof GroupSetupCalls]: Record<string, (value: unknown) => boolean> } = {
   'groups.setup.list': { mousseBotId: (value) => typeof value === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(value) },
@@ -50,10 +50,7 @@ export function registerSetups(domains: DomainHandlerRegistry, resolve: (profile
       }
     })
   }
-  register('groups.setup.list', async (service, { mousseBotId }) => {
-    await service.look()
-    return { setups: service.list(mousseBotId) }
-  })
+  register('groups.setup.list', async (service, { mousseBotId }) => ({ setups: await service.listed(mousseBotId) }))
   register('groups.setup.approve', (service, params) => service.approve(params))
   register('groups.setup.end', (service, params) => service.end(params.setupId))
 }
