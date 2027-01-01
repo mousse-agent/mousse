@@ -188,6 +188,26 @@ describe('an applet as the person left it (read_applet, part screen)', () => {
     expect((await look({ saved, saves: true })).text).not.toMatch(/as it starts/)
   })
 
+  it('reads its pictures from the web only in a turn that may read the web, and says when they are left out', async () => {
+    for (const [web, want] of [[true, 1], [false, 0]] as const) {
+      const fetched: string[] = []
+      const tool = appletTools({
+        appletPreview: () => ({ preview: async () => ({ result: PAGE }) }),
+        webPictures: () => ({ get: async (_scope: unknown, address: string) => { fetched.push(address); return { path: '/kept', size: 1, mimeType: 'image/png' } } }) as unknown as WebPictures
+      }).find((t) => t.name === 'read_applet')!
+      const pictured = validateAppletSubmission({ schemaVersion: 1, title: 'House', description: 'D', html: '<img src="https://pictures.example/house.png">', css: '', js: '' })
+      const { text } = await tool.handler({ part: 'screen' }, {
+        caller: { threadId: 't1', runId: 'r1', provider: 'pi', accessLevel: 'manage' },
+        turn: { turnToken: 'tok', ...appTurn({ threadId: 't1', runId: 'r1', settingsEnabled: (name) => web || name !== 'web_fetch', onReadApplet: () => ({}), onSeeApplet: () => ({ threadId: 't1', source: pictured, look: { appletId: 'a1', title: 'House', saves: false } }) }) },
+        toolCallId: 'c1',
+        signal: new AbortController().signal,
+        transport: 'mcp'
+      })
+      expect(fetched).toHaveLength(want)
+      expect(/left out/.test(text)).toBe(!web)
+    }
+  })
+
   it('still tells what was saved when there is no picture: the model reads none, or this computer draws none', async () => {
     const blind = await look({ saved, saves: true }, { toolImages: false })
     expect(blind.images).toBeUndefined()

@@ -325,8 +325,9 @@ export function appletNames(applets: ReadonlyArray<{ appletId: string; title: st
 /**
  * What an agent reads when it looks at an applet: whether this is how the person left it, the page's text, what was
  * saved in it, and what broke. `unavailable`: why this computer could not draw it; what was saved is still there.
+ * `missing`: how many of its pictures from the web are not drawn.
  */
-export function formatAppletLook(look: AppletLook, seen: { result: AppletPreviewHostResult } | { unavailable: string }, picture: 'asked' | 'unreadable'): string {
+export function formatAppletLook(look: AppletLook, seen: { result: AppletPreviewHostResult } | { unavailable: string }, picture: 'asked' | 'unreadable', missing = 0): string {
   const lines = [`applet ${appletNames([look])}${look.others ? `, the one used last. If they mean another, look at that one by its appletId: ${appletNames(look.others)}` : ''}`]
   if (look.saved) lines.push(`as the person left it (last saved ${look.saved.at}); anything done since and not saved is not in it`)
   else if (look.saves) lines.push('as it starts: nothing has been saved in it yet, so nobody has used it, or not far enough to save')
@@ -339,6 +340,7 @@ export function formatAppletLook(look: AppletLook, seen: { result: AppletPreview
     for (const error of frame?.errors ?? []) lines.push(`! error: ${error}`)
     const text = frame?.text
     if (text?.text) lines.push('text:', text.text, ...(text.truncated ? ['… the rest of the text was cut'] : []))
+    if (missing) lines.push(`! ${missing} of its pictures from the web could not be read here and are left out; the person may see them`)
     const image = seen.result.image
     if (picture === 'unreadable') lines.push('picture: none, this model cannot read images in tool results')
     else lines.push(image ? `picture: ${image.width}×${image.height}${image.cropped ? `, cut at ${APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT}px` : ''}` : 'picture: none, it could not be taken')

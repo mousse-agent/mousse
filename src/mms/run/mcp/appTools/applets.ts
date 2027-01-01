@@ -97,8 +97,8 @@ export interface AppletPreviewer {
 /** How long a preview waits for its pictures from the web, all together. */
 const PREVIEW_PICTURES_MS = 15_000
 
-/** Whether a draft's pictures may be read for its preview: a turn that may not use `web_fetch` reads none, as nobody asked to see it yet. */
-const mayReadDraftPictures = (turn: AppToolTurn): boolean => turn.settingsEnabled('web_fetch') && (!turn.bot || turn.bot.appTools.has('web_fetch'))
+/** Whether a turn may have an applet's pictures read to draw it: one that may not use `web_fetch` reads none, as nobody may have opened the applet yet. */
+const mayReadPictures = (turn: AppToolTurn): boolean => turn.settingsEnabled('web_fetch') && (!turn.bot || turn.bot.appTools.has('web_fetch'))
 
 /**
  * The pictures from the web an applet shows, kept with the thread it is (or will be) published in, and why each other
@@ -285,8 +285,7 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
       }
       const { source, look } = seen
       const previewer = host.appletPreview?.()
-      // Its chat shows these pictures already, so drawing them here tells the web nothing new.
-      const { pictures } = previewer ? await previewPictures(source, seen.threadId, host.webPictures?.(), ctx.signal) : { pictures: [] }
+      const { pictures, missing } = await previewPictures(source, seen.threadId, previewer && mayReadPictures(ctx.turn) ? host.webPictures?.() : undefined, ctx.signal)
       const outcome: AppletPreviewOutcome = previewer
         ? await previewer.preview({
             source: { html: source.html, css: source.css, js: source.js, ...(source.data !== undefined ? { data: source.data } : {}) },
@@ -299,7 +298,7 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
           }, ctx.signal)
         : { unavailable: 'This computer cannot draw applets here.' }
       const image = 'result' in outcome && ctx.turn.toolImages ? outcome.result.image : undefined
-      return { text: formatAppletLook(look, outcome, ctx.turn.toolImages ? 'asked' : 'unreadable'), ...(image ? { images: [{ data: image.png, mimeType: 'image/png' }] } : {}) }
+      return { text: formatAppletLook(look, outcome, ctx.turn.toolImages ? 'asked' : 'unreadable', missing.size), ...(image ? { images: [{ data: image.png, mimeType: 'image/png' }] } : {}) }
     }
   }, {
     name: PREVIEW_APPLET_TOOL.name,
@@ -336,7 +335,7 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
       const previewer = host.appletPreview?.()
       if (!previewer) return { text: 'Preview is not available here. Publish without it.' }
       const { appearance, label } = previewAppearance(host.appearance?.()?.get())
-      const { pictures, missing } = await previewPictures(submission, ctx.turn.threadId, mayReadDraftPictures(ctx.turn) ? host.webPictures?.() : undefined, ctx.signal)
+      const { pictures, missing } = await previewPictures(submission, ctx.turn.threadId, mayReadPictures(ctx.turn) ? host.webPictures?.() : undefined, ctx.signal)
       const outcome = await previewer.preview({
         source: { html: submission.html, css: submission.css, js: submission.js, ...(submission.data !== undefined ? { data: submission.data } : {}) },
         appearance,
