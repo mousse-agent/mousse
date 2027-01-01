@@ -49,8 +49,9 @@ export function PromptEditor({ name, text: saved, max, empty, edited, locked = f
   const setDraft = (text: string | null) => {
     write(text)
     if (keep === undefined) return
-    if (text === null) unsaved.delete(keep)
-    else unsaved.set(keep, text)
+    if (text !== null) unsaved.set(keep, text)
+    // Not what was written since in an editor that was opened again while this one saved.
+    else if (unsaved.get(keep) === draft) unsaved.delete(keep)
   }
   const [busy, setBusy] = useState<'save' | 'reset' | null>(null)
   const [error, setError] = useState<string | null>(null)

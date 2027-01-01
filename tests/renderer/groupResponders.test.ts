@@ -640,6 +640,16 @@ it('keeps instructions that could not be saved after the channel was left', asyn
   await leaveSaving()
   await act(async () => ends[1]!(true))
   expect(await comeBack()).toBeUndefined()
+  // Written on while the one before is still being saved: that one's end takes none of it.
+  await click("Edit Notes's prompt")
+  await type("Notes's prompt", 'First words')
+  await leaveSaving()
+  await comeBack()
+  await type("Notes's prompt", 'First words and more')
+  await act(async () => ends[2]!(true))
+  await act(() => useGroupsStore.getState().open('atlas', 'design'))
+  expect(await comeBack()).toBe('First words and more')
+  await click('Cancel')
 })
 
 /** Notes runs on Studio, which has a model that this computer doesn't. */
