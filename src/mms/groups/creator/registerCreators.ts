@@ -3,7 +3,7 @@ import type { GroupCreatorCalls } from '../../../shared/groupCreator'
 import { DomainRpcError, type DomainHandlerRegistry } from '../../protocol/domainRegistry'
 import type { GroupCreators } from './GroupCreators'
 
-type Service = Pick<GroupCreators, 'shown' | 'end'>
+type Service = Pick<GroupCreators, 'shown' | 'end' | 'reading'>
 type Fields = Record<string, unknown>
 
 const only = (value: unknown, keys: string[]): value is Fields =>
@@ -16,7 +16,7 @@ export function registerCreators(domains: DomainHandlerRegistry, resolve: (profi
   function register<M extends keyof GroupCreatorCalls>(
     method: M,
     valid: (params: unknown) => params is GroupCreatorCalls[M][0],
-    call: (service: Service, params: GroupCreatorCalls[M][0]) => GroupCreatorCalls[M][1]
+    call: (service: Service, params: GroupCreatorCalls[M][0]) => GroupCreatorCalls[M][1] | Promise<GroupCreatorCalls[M][1]>
   ) {
     domains.register<GroupCreatorCalls[M][0]>({
       method,
@@ -41,7 +41,10 @@ export function registerCreators(domains: DomainHandlerRegistry, resolve: (profi
   }
   register('groups.creator.read',
     (params): params is GroupCreatorCalls['groups.creator.read'][0] => only(params, ['groupId']) && group(params.groupId),
-    (service, { groupId }) => service.shown(groupId))
+    async (service, { groupId }) => {
+      const reading = await service.reading()
+      return { ...service.shown(groupId), ...(reading ? { reading } : {}) }
+    })
   register('groups.creator.end',
     (params): params is GroupCreatorCalls['groups.creator.end'][0] =>
       only(params, ['groupId', 'account', 'botId']) && group(params.groupId) && typeof params.account === 'string' &&

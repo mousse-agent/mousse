@@ -2204,7 +2204,15 @@ export class MmsProfileServices {
       const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
       return current === owner ? owner : undefined
     }
+    /** What the Groups client offers now. A list that is empty means that it did not start. */
+    const clientOffers = async (op: string) => {
+      const listed = await this.groups.listed()
+      if (!listed.length) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+      return listed.includes(op)
+    }
+    const reading = () => clientOffers('groups.bots.reply.guarded')
     this.channelReads = new ChannelReads({
+      reading,
       groups: this.groups,
       owner: groupsOwnerNow,
       root: join(this.homeDir, 'groups', 'access'),
@@ -2256,6 +2264,7 @@ export class MmsProfileServices {
       codec: createSecretCodec
     })
     this.groupCreators = new GroupCreators({
+      reading,
       profileId: this.profileId,
       root: join(this.homeDir, 'groups', 'creators'),
       codec: createSecretCodec,
@@ -2409,6 +2418,7 @@ export class MmsProfileServices {
         creators: this.groupCreators,
         models: () => responderModels(harness).list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
         responders: this.groupResponders,
+        offers: async () => ({ reads: await reading(), sums: await clientOffers('groups.send.guarded') }),
         sections: setupSections({
           settings: createSettingsSection({ groups: this.groups }),
           access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),

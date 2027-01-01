@@ -155,7 +155,7 @@ async function scheduled(save: Promise<unknown>): Promise<void> {
 /** Everything here posts as the owner again and again, so every line is one that `grants`. */
 export function createCheckinsSection({ schedules }: CheckinsSectionDeps): GroupSetupSection<Read> {
   const channels = (keys: readonly SetupKey[], names: SetupNames) => keys.map((one) => `#${names.channel(one)}`).join(', ')
-  return {
+  const section: GroupSetupSection<Read> = {
     id: 'checkins',
     title: 'Check-ins and summaries',
     schema,
@@ -185,6 +185,29 @@ export function createCheckinsSection({ schedules }: CheckinsSectionDeps): Group
           await scheduled(schedules.saveRollup({ groupId, channelId: channelId(to), memberId, account, opId, from: from.map((one) => channelId(one)), ...route, when }, still))
         }
       }))
-    ]
+    ],
+    offering({ sums }, fresh) {
+      if (sums) return section
+      const { rollups: _, ...properties } = schema.properties
+      const own = (part: Read): Read => ({ checkins: part.checkins, rollups: [] })
+      return {
+        ...section,
+        title: 'Check-ins',
+        schema: { ...schema, properties },
+        read(part, plan) {
+          const all = read(part, plan, schedules)
+          if (fresh && all.rollups.length) throw new Error('Summaries of other channels don’t work here yet. Leave out rollups.')
+          return all
+        },
+        lines: (part, names) => [
+          ...section.lines(own(part), names),
+          ...part.rollups.map(({ from, to }): SetupLine => ({
+            text: `Left out: no summary of ${channels(from, names)} is posted in #${names.channel(to)}. That doesn’t work with this version of Mousse yet.`
+          }))
+        ],
+        steps: (part, names) => section.steps(own(part), names)
+      }
+    }
   }
+  return section
 }

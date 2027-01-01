@@ -423,7 +423,8 @@ it('only a live local window sees or ends them', async () => {
   const domains = new DomainHandlerRegistry()
   const list = vi.fn(() => ({ account: 'local', bots: [] }))
   const revoke = vi.fn(() => ({}))
-  registerAccess(domains, async () => ({ list, revoke }))
+  const reading = vi.fn(async () => false)
+  registerAccess(domains, async () => ({ list, revoke, reading }))
   const context = (overrides: Partial<DomainConnectionContext> = {}) => ({
     connection: { id: 'local', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 }, ...overrides }
   }) as HandlerContext
@@ -438,4 +439,15 @@ it('only a live local window sees or ends them', async () => {
   expect(revoke).not.toHaveBeenCalled()
   await domains.dispatch(context(), 'groups.access.revoke', end)
   expect(revoke).toHaveBeenCalledWith(end)
+  // Whether it works is asked each time.
+  expect(await domains.dispatch(context(), 'groups.access.list', { groupId: GROUP })).toEqual({ account: 'local', bots: [] })
+  reading.mockResolvedValue(true)
+  expect(await domains.dispatch(context(), 'groups.access.list', { groupId: GROUP })).toEqual({ account: 'local', bots: [], reading: true })
+})
+
+it.each<[string, (() => Promise<boolean>) | undefined, boolean]>([
+  ['the client can', async () => true, true], ['it can’t', async () => false, false],
+  ['that can’t be told', async () => { throw no('unavailable') }, false], ['nobody says', undefined, false]
+])('reading works only when it is known to: %s', async (_, offered, works) => {
+  expect(await new ChannelReads({ groups: at.groups, owner: () => account, root, codec: () => vault, reading: offered }).reading()).toBe(works)
 })

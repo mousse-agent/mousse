@@ -3,7 +3,7 @@ import type { GroupAccessCalls } from '../../../shared/groupAccess'
 import { DomainRpcError, type DomainHandlerRegistry } from '../../protocol/domainRegistry'
 import type { ChannelReads } from './ChannelReads'
 
-type Service = Pick<ChannelReads, 'list' | 'revoke'>
+type Service = Pick<ChannelReads, 'list' | 'revoke' | 'reading'>
 type Fields = Record<string, (value: unknown) => boolean>
 
 const id = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -19,7 +19,7 @@ const valid = (value: unknown, fields: Fields) =>
 
 /** Only a local window sees and takes away what bots may read. Nothing here gives a bot anything: only a setup's card does. */
 export function registerAccess(domains: DomainHandlerRegistry, resolve: (profileId: string) => Promise<Service>) {
-  function register<M extends keyof GroupAccessCalls>(method: M, call: (service: Service, params: GroupAccessCalls[M][0]) => GroupAccessCalls[M][1]) {
+  function register<M extends keyof GroupAccessCalls>(method: M, call: (service: Service, params: GroupAccessCalls[M][0]) => GroupAccessCalls[M][1] | Promise<GroupAccessCalls[M][1]>) {
     domains.register<GroupAccessCalls[M][0]>({
       method,
       scope: 'profile',
@@ -45,6 +45,9 @@ export function registerAccess(domains: DomainHandlerRegistry, resolve: (profile
       }
     })
   }
-  register('groups.access.list', (service, { groupId }) => service.list(groupId))
+  register('groups.access.list', async (service, { groupId }) => {
+    const reading = await service.reading()
+    return { ...service.list(groupId), ...(reading ? { reading } : {}) }
+  })
   register('groups.access.revoke', (service, params) => service.revoke(params))
 }

@@ -174,7 +174,7 @@ Object.assign(window, {
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
         if (method.startsWith('groups.channelTools.')) return sampleTools.request(method, input)
-        if (method === 'groups.access.list' && crossReads) return structuredClone({ account: 'account-mina', bots: crossReads })
+        if (method === 'groups.access.list' && crossReads) return structuredClone({ account: 'account-mina', bots: crossReads, reading: true })
         if (method === 'groups.access.revoke' && crossReads) {
           const { botId, channelId } = input as { botId: string; channelId: string }
           crossReads = crossReads.map((bot) => bot.botId === botId ? { ...bot, reads: bot.reads.filter((read) => read.channelId !== channelId) } : bot)

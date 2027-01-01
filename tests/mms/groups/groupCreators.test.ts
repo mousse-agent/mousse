@@ -45,6 +45,16 @@ it('is the bot that made the Group, also after a restart, and no other bot or Gr
   expect(await creators.check(OTHER, LEAD)).toBeUndefined()
 })
 
+it('keeps whether its owner’s yes covered reading, and one from before that was kept did not', async () => {
+  creators.give({ ...step, reads: true }, yes)
+  expect(await start().check(GROUP, CEO)).toMatchObject({ reads: true })
+  expect(creators.shown(GROUP).creator).toMatchObject({ reads: true })
+  rmSync(root, { recursive: true, force: true })
+  start().give(step, yes)
+  expect((await creators.check(GROUP, CEO))!.reads).toBeUndefined()
+  expect(creators.shown(GROUP).creator).not.toHaveProperty('reads')
+})
+
 it.each([
   ['its owner no longer owns the Group', () => { info.role = 'admin' }],
   ['its owner is somebody else there', () => { info.myMemberId = hex(11) }],

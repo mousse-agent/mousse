@@ -165,7 +165,9 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const account = this.mine()
     const schedules = this.listed(account, place).flatMap(({ kept, ...shown }): RollupSchedule[] =>
       kept.rollup ? [{ ...shown, ...kept.rollup }] : [])
-    return { account, schedules }
+    // Not known counts as no.
+    const others = await this.deps.groups.capabilities().then((all) => all.includes('groups.send.guarded'), () => false)
+    return { account, schedules, ...(others ? { others } : {}) }
   }
 
   private listed(account: string, place: SchedulePlace) {

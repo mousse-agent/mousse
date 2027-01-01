@@ -1940,6 +1940,9 @@ it('answers a question whose refused answer waited over a restart, where the ser
 
 describe('the bot that made the Group', () => {
   let made: GroupCreators
+  /** Whether the card said that it reads every channel. */
+  let saidReads: boolean
+  beforeEach(() => { saidReads = true })
   /** Helper answers in #help and made this Group. #general says a secret, and nobody approved a read of it. */
   async function maker(answer: Parameters<typeof withTools>[0] = async ({ given }) => (given?.text.includes('secret') ? 'it is secret' : 'hello')) {
     const { botId, asked, responders } = await withTools(answer)
@@ -1950,7 +1953,7 @@ describe('the bot that made the Group', () => {
       personal: (_groupId, id) => (id === botId ? 'local' : undefined),
       changed: (groupId) => { for (const one of running) one.permissionsChanged(groupId) }
     }))
-    start().give({ account: 'acc1', groupId: GROUP, memberId: ME, botId, mousseBotId: 'local', opId: 'made' }, () => true)
+    start().give({ account: 'acc1', groupId: GROUP, memberId: ME, botId, mousseBotId: 'local', opId: 'made', reads: saidReads }, () => true)
     await settled()
     group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
     const end = () => made.end({ groupId: GROUP, account: 'acc1', botId })
@@ -2002,6 +2005,15 @@ describe('the bot that made the Group', () => {
     }],
     ['whether it made the Group can not be told', (botId) => {
       creators = { check: async () => { throw no('storage_unavailable') } }
+      group.mention(botId, ME, 'q')
+    }],
+    ['the card it was made with did not say that it reads them', async (botId) => {
+      saidReads = false
+      made.end({ groupId: GROUP, account: 'acc1', botId })
+      rmSync(join(root, '..', 'creators'), { recursive: true, force: true })
+      made.give({ account: 'acc1', groupId: GROUP, memberId: ME, botId, mousseBotId: 'local', opId: 'again', reads: false }, () => true)
+      await settled()
+      expect(await made.check(GROUP, botId)).toMatchObject({ version: 1 })
       group.mention(botId, ME, 'q')
     }],
     ['another bot made the Group', (botId) => {

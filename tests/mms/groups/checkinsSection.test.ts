@@ -65,6 +65,30 @@ it('hands on whether the owner’s yes still holds', async () => {
   expect(asked).toBe(false)
 })
 
+describe('where summaries of other channels can not be posted', () => {
+  const both = { checkins: [checkin], rollups: [rollup] }
+  it('a new plan can have check-ins alone, and is not offered the rest', () => {
+    const own = section().offering!({ reads: true, sums: false }, true)
+    expect(JSON.stringify(own.schema)).not.toContain('rollups')
+    expect(() => own.read(both, plan)).toThrow(/Leave out rollups/)
+    expect(own.steps(own.read({ checkins: [checkin] }, plan), names).map(({ id }) => id)).toEqual(['checkin:morning'])
+  })
+
+  it('one from before says what is left out, and has no step for it', () => {
+    const own = section().offering!({ reads: true, sums: false }, false)
+    const part = own.read(both, plan)
+    expect(own.steps(part, names).map(({ id }) => id)).toEqual(['checkin:morning'])
+    const left = own.lines(part, names).at(-1)!
+    expect(left.text).toMatch(/^Left out: no summary of #design, #site is posted in #lead/)
+    expect(left.grants).toBeUndefined()
+  })
+
+  it('and nothing changes where they can', () => {
+    const own = section()
+    expect(own.offering!({ reads: false, sums: true }, true).steps(own.read(both, plan), names)).toHaveLength(2)
+  })
+})
+
 describe('a plan that is refused, with what to fix', () => {
   it.each<[string, unknown, RegExp]>([
     ['nothing in it', {}, /at least one/],

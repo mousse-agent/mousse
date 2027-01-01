@@ -36,7 +36,9 @@ let service: ChannelReads
 let online: boolean
 let profile = 0
 /** The bot that made the Group, as the service tells it. */
-let creator: { account: string; creator?: { botId: string; since: number } } | undefined
+let creator: { account: string; creator?: { botId: string; since: number; reads?: true } } | undefined
+/** Bots can read other channels with this Groups client. */
+let reading: boolean
 /** Holds the answer to the next list back. */
 let hold: Promise<void> | undefined
 
@@ -87,6 +89,7 @@ beforeEach(async () => {
   online = true
   hold = undefined
   creator = undefined
+  reading = true
   start()
   await approve('one')
   ;(window as { mousse?: unknown }).mousse = {
@@ -97,9 +100,9 @@ beforeEach(async () => {
           const wait = hold
           hold = undefined
           await wait
-          return answer
+          return { ...answer, ...(reading ? { reading } : {}) }
         }
-        if (method === 'groups.creator.read' && creator) return creator
+        if (method === 'groups.creator.read' && creator) return { ...creator, ...(reading ? { reading } : {}) }
         if (method === 'groups.access.revoke') return service.revoke(toIds(input as GroupAccessCalls['groups.access.revoke'][0]))
         throw Object.assign(new Error(), { code: 'method_not_available' })
       }
@@ -183,7 +186,7 @@ it('never lets an earlier answer show what was stopped since', async () => {
 })
 
 it('names the bot that made the Group in each channel, for the account it is for, and leads to where that ends', async () => {
-  creator = { account: 'local', creator: { botId: 'notes', since: 0 } }
+  creator = { account: 'local', creator: { botId: 'notes', since: 0, reads: true } }
   await stopAll()
   await open('design')
   expect(host.textContent).toContain('Reads every channel you can')
@@ -195,6 +198,43 @@ it('names the bot that made the Group in each channel, for the account it is for
   await reopen('design')
   expect(row()).toBe(false)
 })
+
+it('says of each that it doesn’t work yet while it does not, with a Stop that works, and comes back by itself', async () => {
+  creator = { account: 'local', creator: { botId: 'notes', since: 0, reads: true } }
+  reading = false
+  await open()
+  expect(host.textContent).toContain('May read #design, but that doesn’t work yet')
+  expect(host.textContent).toContain('May read every channel you can, but that doesn’t work yet')
+  expect(host.textContent).not.toMatch(/Reads (#design|every)/)
+  reading = true
+  await reopen()
+  expect(host.textContent).toContain('Reads #design')
+  expect(host.textContent).toContain('Reads every channel you can')
+  reading = false
+  await reopen()
+  await stop()
+  expect(button()).toBeNull()
+  expect(service.list(idOf('atlas')).bots).toEqual([])
+})
+
+it('names no bot as a reader of all channels whose owner never said yes to that', async () => {
+  creator = { account: 'local', creator: { botId: 'notes', since: 0 } }
+  await stopAll()
+  await open()
+  expect(row()).toBe(false)
+})
+
+it.each([[true, true, /read every channel/], [true, false, /propose changes/], [false, true, /propose changes/]])(
+  'Group settings say what the bot that made the Group can do now (yes to reading: %s, works: %s)', async (said, works, words) => {
+    creator = { account: 'local', creator: { botId: 'notes', since: 0, ...(said ? { reads: true as const } : {}) } }
+    reading = works
+    const { GroupCreatorPart } = await import('../../src/renderer/components/groups/GroupCreatorPart')
+    await act(async () => root.render(createElement(GroupCreatorPart, { groupId: 'atlas', bots: api.group.bots })))
+    await settle()
+    expect(host.textContent).toMatch(words)
+    if (!said || !works) expect(host.textContent).not.toMatch(/every channel|give your bots work/)
+    expect(host.querySelector('button')!.textContent).toBe('End')
+  })
 
 it('keeps a read whose bot left the Group in the list, so that it can still be ended', async () => {
   api.group.bots = api.group.bots.filter((bot) => bot.botId !== 'notes')

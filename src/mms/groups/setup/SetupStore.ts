@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
 import type { GroupSetupState } from '../../../shared/groupSetup'
+import type { SetupOffers } from './section'
 import { atomicWriteFileSync, fsyncDirectorySync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
 import type { SecretCodec } from '../../providers/secretCodec'
@@ -23,6 +24,8 @@ export type KeptSetup = {
   /** The plan's bots, by key, that were in that Group already when this was proposed, in the channel the plan names. */
   there: string[]
   createdAt: number
+  /** What could be done when its card was written. What can be done later was not on it, so a yes never covers that. Missing: from before this was kept. */
+  offers?: SetupOffers
   state: GroupSetupState
   /** The digest its owner said yes to. */
   approved?: string

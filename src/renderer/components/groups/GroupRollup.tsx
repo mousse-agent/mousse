@@ -126,6 +126,7 @@ function Rollups({ view, listed, state, scheduled }: { view: GroupView; listed: 
           one={one}
           title={one.from ? 'Summary of ' + channelsOf(view, one.from) : 'Scheduled summary'}
           about={models.find((m) => keyOf(m) === keyOf(one))?.label}
+          blocked={one.from && !state.listed?.others ? 'Doesn’t post now: summaries of other channels don’t work with this version of Mousse yet.' : undefined}
           state={state}
           canEdit={models.length > 0 && canPost}
           onEdit={() => setOpen({ schedule: one })}
@@ -168,7 +169,8 @@ function RollupScheduleDialog({
   /** Other channels it sums up. None: this one. */
   const [from, setFrom] = useState<string[]>(schedule?.from ?? [])
   // One that was chosen and can't be seen any more stays listed, so that it can be taken out.
-  const others = [...new Set([...group.channels.map((one) => one.channelId), ...(schedule?.from ?? [])])].filter((id) => id !== channel.channelId)
+  // While summaries of other channels don't work here, none can be added.
+  const others = [...new Set([...(state.listed?.others ? group.channels.map((one) => one.channelId) : []), ...(schedule?.from ?? [])])].filter((id) => id !== channel.channelId)
   /** Sent and never answered. It is finished exactly as it was sent, so it is never made twice. */
   const [sent, setSent] = useState<RollupScheduleChange>()
   const [saving, setSaving] = useState(false)
