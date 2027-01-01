@@ -8,6 +8,7 @@ import { openReplies, useReplies } from '../../stores/groupReplies'
 import type { ProfileChat } from '../../stores/profileGroups'
 import type { GroupView } from '../../stores/groupsStore'
 import { ownWords, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
+import { useDetails } from './groupDetails'
 import type { GroupReply } from './groupMentions'
 import { RepliesLine, ReplyTo } from './RepliesLine'
 
@@ -21,6 +22,8 @@ export function useReplyBranches(chat: ProfileChat, view: GroupView, copy: Group
   const { channelId } = channel
   const at = useReplies((s) => s.at)
   const open = at?.groupId === groupId && at.channelId === channelId ? at.messageId : undefined
+  // Under the details of somebody the panel is not what is open.
+  const covered = !!useDetails(view)
   const sending = useStore(chat.outbox.store, (s) => s.channels.get(chat.key(view)) ?? NONE)
   const messages = copy?.messages
   const show = useCallback((messageId: string, reply?: string) => openReplies({ groupId, channelId, messageId, reply }), [groupId, channelId])
@@ -41,7 +44,7 @@ export function useReplyBranches(chat: ProfileChat, view: GroupView, copy: Group
       const mine = message.parentId ? NONE : sending.filter((m) => m.input.parentId === message.messageId)
       const hidden = privately(message)
       if (!message.replies && !mine.length && !hidden) return null
-      const isOpen = open === message.messageId
+      const isOpen = !covered && open === message.messageId
       return (
         <>
           <RepliesLine replies={message.replies} outgoing={mine} group={group} open={isOpen} onOpen={() => (isOpen ? openReplies(undefined) : show(message.messageId))} />
@@ -49,7 +52,7 @@ export function useReplyBranches(chat: ProfileChat, view: GroupView, copy: Group
         </>
       )
     },
-    [sending, privately, open, group, show]
+    [sending, privately, open, covered, group, show]
   )
   // Those the open panel shows wait for its own list to have them.
   const own = useMemo(() => ({ shows: (input: GroupSend) => isInList(input, MAIN_LIST), settles: (input: GroupSend) => !input.parentId || input.parentId !== open }), [open])

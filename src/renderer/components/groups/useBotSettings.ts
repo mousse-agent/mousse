@@ -33,6 +33,8 @@ export function useBotSettings(bot: Responder | undefined, responders: GroupResp
     try {
       const done = await responders.save({ ...settings, ...change }, botId)
       if (done === 'saved') setSaved({ over: listed.current, change: { instanceId, model, instructions, ...(look ? { look } : {}) } })
+      // What was written stays for when it is opened again.
+      if (done === 'left') return 'It wasn’t saved.'
       if (typeof done === 'string') return
       if (!done.unanswered) return done.error
       setProblem(done.error)

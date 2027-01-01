@@ -10,7 +10,7 @@ import { useSidebarSearchMatches } from '../../hooks/useThreadMessageMatches'
 import { FilterLines } from '../sidebar/ThreadFilterBar'
 import { BotsFilterMenu } from './BotsFilterMenu'
 import { useAppStore } from '../../stores/appStore'
-import { useChatsStore } from '../../stores/chatsStore'
+import { openBotSettings, useChatsStore } from '../../stores/chatsStore'
 import { botFaceState, useBotsPolling, useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { BotHoverCard } from '../bots/BotHoverCard'
@@ -111,8 +111,7 @@ function botRowAction(bot: BotSummary, action: BotRowAction, checklistHidden: bo
   else if (action === 'mute') void store.setMark(bot.id, 'muted', !marks.muted)
   else if (action === 'hide') void store.setMark(bot.id, 'hidden', !marks.hidden)
   else if (action === 'checklist') setBotChecklistHidden(bot.id, !checklistHidden)
-  // About is a panel of the bot's chat: the chat opens first.
-  else if (action === 'about') void useChatsStore.getState().openBot(bot.id).then(() => { if (useChatsStore.getState().activeBotId === bot.id) useBotsStore.setState({ aboutOpen: true }) })
+  else if (action === 'about') void openBotSettings(bot.id)
   else if (action === 'rename' || action === 'look' || action === 'delete') useBotsStore.setState({ dialog: { kind: action, botId: bot.id }, error: null })
   else if (action === 'pause') void (summaryPresence(bot).state === 'paused' ? store.resume(bot.id) : store.pause(bot.id))
   else if (action === 'private') void store.setPrivate(bot.id, privateEntry(bot).on)

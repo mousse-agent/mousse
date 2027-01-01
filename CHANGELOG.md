@@ -6,12 +6,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Press a name or a picture in a Group and its details open on the right: a person with their role and bots, or a bot with its settings. For your own bot, Open its settings there has everything else.
+- Type @ in a Group to find your own bots that are not in it yet. Pick one and choose who can use it, and it is added and tagged. A bot's whole name typed out now tags it too.
 - When you open or close something in an applet at the end of a chat, what you clicked stays under your pointer, and the applet grows along with it. Before, the whole chat jumped.
 - In the sidebar, projects with the most threads now come first and ones without threads last. The order changes at most once a day and only while you are away. A project you drag stays where you put it, and pinned ones stay on top.
 - A project without threads no longer opens to an empty list in the sidebar. It has a grey name and a dotted bubble, and a press on it starts a thread there.
 - When you ask agents to discuss something, each now answers alone first and then reads the others' full answers instead of a summary. Ask for separate answers and they stay separate.
 - The agent you talk to now gets its helpers' answers whole, up to 20,000 characters. Before, it saw only the start of a long one.
-- People in Groups now have their picture. The one of your Mousse ID is there by itself, and on your own card you can choose another one for one Group.
+- People in Groups now have their picture. The one of your Mousse ID is there by itself, and in your own profile there you can choose another one for one Group.
 - In the sidebar the name of a channel now has the whole row. Its info button shows on the row you point at.
 - Photos in Groups have round corners on every side, and a press beside a wide photo no longer opens it.
 - In Groups, type @ to mention people as well as bots, or @channel for everyone in the channel. A message that mentions you stands out, and its notification no longer gets lost when others come right after it.

@@ -100,6 +100,10 @@
 .group-replies-panel > header:has(> .group-replies-back) {
   justify-content: flex-start;
 }
+.group-agent > header > .group-replies-back {
+  max-width: 100%;
+  margin-left: 0;
+}
 .group-replies-back {
   order: -1;
   display: flex;
@@ -286,7 +290,7 @@
   background: color-mix(in srgb, var(--text-primary) 6%, var(--surface-elevated));
 }
 
-/* Without room for both: the channel stays laid out under the replies, so it is where it was when they close. */
+/* Without room for both: the channel stays laid out under what lies over it, so it is where it was when that closes. */
 .group-workspace[data-covered] {
   position: relative;
 }
@@ -294,7 +298,7 @@
   display: flex;
   visibility: hidden;
 }
-.group-workspace[data-covered] > .group-details.group-replies-panel {
+.group-workspace[data-covered] > :is(.group-agent, .group-details.group-replies-panel) {
   position: absolute;
   inset: 0;
   width: 100%;

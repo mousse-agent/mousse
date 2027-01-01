@@ -117,6 +117,12 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   }
 }))
 
+/** A bot's own Agent settings. They are a panel of its chat, which opens first. */
+export async function openBotSettings(botId: string): Promise<void> {
+  await useChatsStore.getState().openBot(botId)
+  if (useChatsStore.getState().activeBotId === botId) useBotsStore.setState({ aboutOpen: true })
+}
+
 // A bot of another computer that leaves the list (this device lost access to it) closes its chat here, with the thread
 // of it shown in the pane.
 useBotsStore.subscribe((next, previous) => {

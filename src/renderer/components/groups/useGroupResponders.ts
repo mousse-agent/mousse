@@ -34,7 +34,8 @@ const unanswered = new Map<string, Sent>()
 const slot = (account: string, place: ResponderPlace, botId = '') =>
   JSON.stringify([account, place.groupId, place.channelId, place.memberId, botId])
 
-export type SaveOutcome = 'saved' | 'closed' | { error: string; unanswered: boolean }
+/** `closed`: for the account before. `left`: not saved, and nobody is there to hear why. */
+export type SaveOutcome = 'saved' | 'closed' | 'left' | { error: string; unanswered: boolean }
 /** Where a new bot is made: for whom, and on which other computer (left out: this one). `resume`: it is known to be paused there. */
 export type SaveOn = { account: string; node?: string; name?: string; resume?: true }
 /** Where a bot that is there is changed: on the computer that runs it. */
@@ -169,15 +170,15 @@ export function useGroupResponders(view: GroupView) {
     const moved = !!change.node && refused === 'not_found' ? `${on?.name ?? 'That computer'} doesn’t run this bot any more.` : undefined
     const known = done || answered(refused) || (notThere && !before)
     if (known) unanswered.delete(key)
-    if (shown.current !== at) return 'closed'
     if (done) {
+      if (shown.current !== at) return 'saved'
       // The bot is there. The list and the Group say so once they are read, which nobody waits for.
       void load()
       void useGroupsStore.getState().reread()
       return 'saved'
     }
-    const now = await load()
-    if (shown.current !== at) return 'closed'
+    const now = shown.current === at ? await load() : undefined
+    if (shown.current !== at) return 'left'
     // Somebody else signed in: what was written belongs to the account before.
     if (now && now.account !== change.account) {
       setAlert({ at, text: OTHER_ACCOUNT + (known ? ', so nothing was saved.' : '.') })

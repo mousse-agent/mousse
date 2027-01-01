@@ -1,4 +1,7 @@
-import { useLayoutEffect, type KeyboardEvent, type RefObject } from 'react'
+import { createContext, useLayoutEffect, type KeyboardEvent, type RefObject } from 'react'
+
+/** The channel that a panel lies over, where there is no room for both: the way back is named after it. */
+export const OverChannel = createContext<string | undefined>(undefined)
 
 /** Focuses the close button of a panel that opened, and gives focus back when it closes. */
 export function usePanelFocus(close: RefObject<HTMLElement | null>) {

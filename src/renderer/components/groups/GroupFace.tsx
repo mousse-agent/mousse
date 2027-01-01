@@ -62,7 +62,7 @@ export function GroupChip({ id, group }: { id: string; group: GroupPeople }) {
   )
 }
 
-/** The picture and the name of a row in a list of people or bots. Both open the card. */
+/** The picture and the name of a row in a list of people or bots. Both open the details. */
 export function whoRow(group: GroupPeople, who: { memberId: string; name: string } | GroupInfo['bots'][number], title: ReactNode = who.name) {
   // A reader names the bot that brings them in, and is a person all the same.
   const id = 'memberId' in who ? who.memberId : who.botId

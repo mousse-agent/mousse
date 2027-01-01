@@ -79,11 +79,11 @@ async function face(messageId) {
   return shown?.startsWith('data:image/webp;base64,') ? sha256(Buffer.from(shown.split(',')[1], 'base64')) : shown
 }
 const shows = (messageId, wanted, ms = 20_000) => until(`the app shows ${wanted}`, ms, async () => (await face(messageId)) === wanted || undefined)
-const openCard = async (messageId) => {
+const openDetails = async (messageId) => {
   await desktop.js(`document.querySelector('article[data-message-id="${messageId}"] .group-row-side button').click()`)
-  await until('the card is open', 5000, async () => (await desktop.js(`!!document.querySelector('.group-card')`)) || undefined)
+  await until('the details are open', 5000, async () => (await desktop.js(`!!document.querySelector('.group-person-picture')`)) || undefined)
 }
-const actions = () => desktop.js(`[...document.querySelectorAll('.group-card .settings-btn')].map((b) => b.innerText)`)
+const actions = () => desktop.js(`[...document.querySelectorAll('.group-person-picture .settings-btn')].map((b) => b.innerText)`)
 
 try {
   let groupId, channelId, JO, MINA, minas, jos
@@ -131,7 +131,7 @@ try {
   await check('without a picture both have their letter, and a member without a Mousse ID can add one', async () => {
     await shows(minas, 'M')
     await shows(jos, 'J')
-    await openCard(jos)
+    await openDetails(jos)
     await until('a picture can be added', 10_000, async () => (await actions()).join() === 'Add a picture for this Group' || undefined)
     await desktop.press('Escape', 27)
     await picture('pictures-1-letters')
@@ -160,9 +160,9 @@ try {
 
   await check('Jo chooses another picture for this Group: its middle square is there, and stays when the Mousse ID changes', async () => {
     writeFileSync(place('wide.png'), await drawn('#1d4ed8', 'image/png', 900, 400))
-    await openCard(jos)
-    must((await actions()).join() === 'Another picture for this Group', 'the card offers ' + (await actions()))
-    const { result } = await desktop.send('Runtime.evaluate', { expression: `document.querySelector('.group-card input[type=file]')` })
+    await openDetails(jos)
+    must((await actions()).join() === 'Another picture for this Group', 'the details offer ' + (await actions()))
+    const { result } = await desktop.send('Runtime.evaluate', { expression: `document.querySelector('.group-person-picture input[type=file]')` })
     await desktop.send('DOM.setFileInputFiles', { files: [place('wide.png')], objectId: result.objectId })
     await until('the way back is offered', 10_000, async () => (await actions()).join() === 'Another picture for this Group,Back to my main picture' || undefined)
     await picture('pictures-4-another')
@@ -179,11 +179,11 @@ try {
   })
 
   await check('Back to my main picture gives the one the Mousse ID has now, and that one is followed again', async () => {
-    await openCard(jos)
-    await desktop.click('Back to my main picture', 10_000, '.group-card')
+    await openDetails(jos)
+    await desktop.click('Back to my main picture', 10_000, '.group-person-picture')
     await minaSees(JO, sha256(second))
     await shows(jos, sha256(second))
-    must((await actions()).join() === 'Another picture for this Group', 'the card offers ' + (await actions()))
+    must((await actions()).join() === 'Another picture for this Group', 'the details offer ' + (await actions()))
     await desktop.press('Escape', 27)
     plus.choosePicture('Jo', first)
     await desktop.request('netEngine.plus.refresh', {})

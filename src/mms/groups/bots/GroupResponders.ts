@@ -430,12 +430,14 @@ export class GroupResponders {
     const unrun = await this.unrun(at, account, info, channel, still)
     if (!still()) throw refusal('unavailable')
     bots.push(...unrun)
+    const personal = [...this.runs.values()].flatMap(({ kept }) => (kept.personal && kept.groupId === at.groupId ? { botId: kept.botId, mousseBotId: kept.personal.mousseBotId } : []))
     const providers = this.deps.models.providers?.()
     return {
       account,
       models: this.deps.models.list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
       ...(providers ? { providers } : {}),
-      bots
+      bots,
+      ...(personal.length ? { personal } : {})
     }
   }
 
@@ -807,8 +809,9 @@ export class GroupResponders {
     queueMicrotask(() => {
       this.telling = false
       const models = JSON.stringify(this.deps.models.list())
-      const now = new Map([...this.runs.values()].filter(({ kept }) => !kept.personal).map((run) =>
-        [run.kept.botId, { groupId: run.kept.groupId, as: JSON.stringify([this.stateOf(run), run.kept.saves.at(-1)?.opId, models]) }]))
+      // Of a personal one only which bot it is can be read here.
+      const now = new Map([...this.runs.values()].map((run) =>
+        [run.kept.botId, { groupId: run.kept.groupId, as: run.kept.personal?.mousseBotId ?? JSON.stringify([this.stateOf(run), run.kept.saves.at(-1)?.opId, models]) }]))
       const before = this.told
       this.told = now
       const groups = new Set([...before, ...now].flatMap(([botId, { groupId }]) =>

@@ -594,6 +594,64 @@ it('keeps a change that was saved when another follows before the bots are read 
   expect(talk().value).toBe('openai/mini')
 })
 
+it('keeps the instructions being written while a person’s details take their place', async () => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  await editInstructions('Half a sentence')
+  const details = (at: Parameters<typeof openBotSheet>[0]) => act(async () => openBotSheet(at))
+  await details({ groupId: 'atlas', memberId: 'jo' })
+  expect(agent()?.querySelector('textarea') ?? null).toBeNull()
+  await details({ groupId: 'atlas', botId: 'notes', page: 'prompt' })
+  await settle()
+  expect(agent()!.querySelector('textarea')!.value).toBe('Half a sentence')
+  await click('Cancel')
+  expect(agent()!.querySelector('textarea')).toBeNull()
+  await details(undefined)
+  await details({ groupId: 'atlas', botId: 'notes', page: 'prompt' })
+  await settle()
+  expect([agent()!.querySelector('textarea'), agent()!.textContent!.includes('Old')]).toEqual([null, true])
+})
+
+it('keeps instructions that could not be saved after the channel was left', async () => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  await editInstructions('A new sentence')
+  const at = { groupId: 'atlas', botId: 'notes', page: 'prompt' as const }
+  const ends: ((saved: boolean) => void)[] = []
+  const leaveSaving = async () => {
+    answerSave(() => new Promise((resolve, reject) => ends.push((saved) => (saved ? resolve({}) : reject(Object.assign(new Error(), { code: 'stale_revision' }))))))
+    await click('Save')
+    await act(() => useGroupsStore.getState().open('atlas', 'design'))
+    expect(agent()).toBeNull()
+  }
+  const comeBack = async () => {
+    await settle()
+    await act(() => useGroupsStore.getState().open('atlas', 'general'))
+    await act(async () => openBotSheet(at))
+    await settle()
+    return agent()!.querySelector('textarea')?.value
+  }
+  await leaveSaving()
+  await act(async () => ends[0]!(false))
+  expect(await comeBack()).toBe('A new sentence')
+  // Saved after all, there is nothing to keep.
+  await leaveSaving()
+  await act(async () => ends[1]!(true))
+  expect(await comeBack()).toBeUndefined()
+  // Written on while the one before is still being saved: that one's end takes none of it.
+  await click("Edit Notes's prompt")
+  await type("Notes's prompt", 'First words')
+  await leaveSaving()
+  await comeBack()
+  await type("Notes's prompt", 'First words and more')
+  await act(async () => ends[2]!(true))
+  await act(() => useGroupsStore.getState().open('atlas', 'design'))
+  expect(await comeBack()).toBe('First words and more')
+  await click('Cancel')
+})
+
 /** Notes runs on Studio, which has a model that this computer doesn't. */
 const onStudio = (state: 'ready' | 'paused' = 'ready') => {
   service.state.computers = [{ node: 'studio', name: 'Studio' }]
