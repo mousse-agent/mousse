@@ -19,12 +19,14 @@ export interface GroupCreatorsDeps {
   /** Which personal bot this computer runs as that bot of that Group. */
   personal: (groupId: string, botId: string) => string | undefined
   changed: (groupId: string) => void
+  /** Whether bots can read other channels here now. Rejects while that can't be told. */
+  reading?: () => Promise<boolean>
 }
-type Creator = { botId: string; mousseBotId: string; memberId: string; since: number }
+type Creator = { botId: string; mousseBotId: string; memberId: string; since: number; reads?: true }
 /** `used`: the setup steps that gave it. One that runs again brings back nothing that was ended since. */
 type Kept = { v: 1; profile: string; account: string; groupId: string; version: number; creator?: Creator; used: string[] }
 /** Whether a bot has it, as checked now. `still` says at any later moment whether that holds: look right before an effect. */
-export type CreatorProof = { version: number; still(): boolean }
+export type CreatorProof = { version: number; still(): boolean; /** Its owner's yes covered reading every channel they can. */ reads?: true }
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 
@@ -58,7 +60,7 @@ export class GroupCreators {
     if (info.groupId !== groupId || info.role !== 'owner' || info.myMemberId !== creator.memberId) return undefined
     if (!info.bots.some((bot) => bot.botId === botId && bot.ownerMemberId === creator.memberId && !bot.inactive)) return undefined
     if (!holds()) return undefined
-    return { version: kept.version, still: holds }
+    return { version: kept.version, still: holds, ...(creator.reads ? { reads: true as const } : {}) }
   }
 
   /** Whether it is kept as that bot, for what a turn is offered. It allows nothing: `check` does. */
@@ -72,21 +74,26 @@ export class GroupCreators {
   }
 
   /** The step of an approved setup that made this Group. The same step again changes nothing, also after it was ended. */
-  give(input: { account: string; groupId: string; memberId: string; botId: string; mousseBotId: string; opId: string }, still: () => boolean, now = Date.now()): void {
+  give(input: { account: string; groupId: string; memberId: string; botId: string; mousseBotId: string; opId: string; /** The card said that it reads every channel. */ reads?: boolean }, still: () => boolean, now = Date.now()): void {
     const { account, groupId, memberId, botId, mousseBotId, opId } = input
     if (!still() || this.mine() !== account) throw refusal('withdrawn')
     const kept = this.load(account, groupId) ?? { v: 1, profile: this.deps.profileId, account, groupId, version: 0, used: [] }
     if (kept.used.includes(opId)) return
     // A Group is made once, so it has one of these at most.
     if (kept.used.length) throw refusal('access_denied')
-    this.save({ ...kept, version: kept.version + 1, creator: { botId, mousseBotId, memberId, since: now }, used: [opId] })
+    this.save({ ...kept, version: kept.version + 1, creator: { botId, mousseBotId, memberId, since: now, ...(input.reads ? { reads: true as const } : {}) }, used: [opId] })
+  }
+
+  /** Not known counts as no. */
+  async reading(): Promise<boolean> {
+    return (await this.deps.reading?.().catch(() => false)) ?? false
   }
 
   shown(groupId: string): GroupCreatorShown {
     const account = this.mine()
     try {
       const creator = this.load(account, groupId)?.creator
-      return { account, ...(creator ? { creator: { botId: creator.botId, since: creator.since } } : {}) }
+      return { account, ...(creator ? { creator: { botId: creator.botId, since: creator.since, ...(creator.reads ? { reads: true as const } : {}) } } : {}) }
     } catch {
       return { account, unreadable: true }
     }

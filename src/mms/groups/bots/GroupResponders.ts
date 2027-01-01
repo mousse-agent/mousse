@@ -1243,7 +1243,8 @@ export class GroupResponders {
         const asks = (!passedOn || !!chain) && (await this.asks())
         if (!still()) continue
         const live = () => still() && (!creator || creator.still()) && (!chain || chain.still())
-        const asCreator = (grant: string) => (creator ? operation('elsewhere', grant, 'creator', String(creator.version), ...(chain ? ['continued', chain.pin] : [])) : undefined)
+        // Only where its owner's yes covered reading: else it reads what was approved, as any bot.
+        const asCreator = (grant: string) => (creator?.reads ? operation('elsewhere', grant, 'creator', String(creator.version), ...(chain ? ['continued', chain.pin] : [])) : undefined)
         const checkedAs = (grant: string) => {
           const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant))
           if (untold && old && !as && old.proof?.grant !== grant) throw refusal('cannot_check')
@@ -1297,7 +1298,7 @@ export class GroupResponders {
           run.kept = { ...run.kept, instanceId, model }
           return {
             still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant),
-            began, creator: creator && { memberId: hostId, channelId, still: creator.still }, guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
+            began, creator: creator?.reads && { memberId: hostId, channelId, still: creator.still }, guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
             alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
         }
