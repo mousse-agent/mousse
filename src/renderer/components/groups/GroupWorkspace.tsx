@@ -368,7 +368,7 @@ function GroupWorkspaceContent({
           error && <p role="alert">{error}</p>
         )}
         {chat ? (
-          <GroupConversation key={chat.key(view)} chat={chat} view={view} covered={covered} />
+          <GroupConversation key={chat.key(view)} chat={chat} view={view} covered={covered} hidden={narrow && details} />
         ) : (
           <div className="chat-workspace-empty group-identity">
             <span className="group-symbol">

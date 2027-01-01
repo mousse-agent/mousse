@@ -613,6 +613,35 @@ it('keeps the instructions being written while a person’s details take their p
   expect([agent()!.querySelector('textarea'), agent()!.textContent!.includes('Old')]).toEqual([null, true])
 })
 
+it('keeps instructions that could not be saved after the channel was left', async () => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  await editInstructions('A new sentence')
+  const at = { groupId: 'atlas', botId: 'notes', page: 'prompt' as const }
+  const ends: ((saved: boolean) => void)[] = []
+  const leaveSaving = async () => {
+    answerSave(() => new Promise((resolve, reject) => ends.push((saved) => (saved ? resolve({}) : reject(Object.assign(new Error(), { code: 'stale_revision' }))))))
+    await click('Save')
+    await act(() => useGroupsStore.getState().open('atlas', 'design'))
+    expect(agent()).toBeNull()
+  }
+  const comeBack = async () => {
+    await settle()
+    await act(() => useGroupsStore.getState().open('atlas', 'general'))
+    await act(async () => openBotSheet(at))
+    await settle()
+    return agent()!.querySelector('textarea')?.value
+  }
+  await leaveSaving()
+  await act(async () => ends[0]!(false))
+  expect(await comeBack()).toBe('A new sentence')
+  // Saved after all, there is nothing to keep.
+  await leaveSaving()
+  await act(async () => ends[1]!(true))
+  expect(await comeBack()).toBeUndefined()
+})
+
 /** Notes runs on Studio, which has a model that this computer doesn't. */
 const onStudio = (state: 'ready' | 'paused' = 'ready') => {
   service.state.computers = [{ node: 'studio', name: 'Studio' }]

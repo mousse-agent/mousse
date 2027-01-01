@@ -161,6 +161,15 @@ it('lie over the replies they were opened from, which are there again after', as
   await press(picture(LEO))
   await press(named('Reply', row(LEO)))
   await until(() => expect([details(), replies()!.textContent!.includes(LEO)]).toEqual([null, true]))
+  // Nobody sees them under details, so they are read anew only when they show again.
+  await press(picture(KIM))
+  const { chat } = useGroupsStore.getState(), reads = vi.spyOn(chat!.history, 'open')
+  const ofReplies = () => reads.mock.calls.filter(([, list]) => list).length
+  vi.spyOn(chat!.history, 'live').mockReturnValue(false)
+  await act(async () => chat!.store.setState((s) => ({ revision: s.revision + 1 })))
+  expect(ofReplies()).toBe(0)
+  await escape()
+  await until(() => expect(ofReplies()).toBe(1))
 })
 
 it('keep what was being changed under them', async () => {
@@ -191,11 +200,16 @@ it('lie over the channel in a narrow window, name the way back, and count nothin
     const shown = vi.spyOn(useGroupsStore.getState().chat!.history, 'show')
     await press(picture(KIM))
     expect([covered(), named('Close Profile', details()!)]).toEqual([true, undefined])
-    expect(shown).not.toHaveBeenCalled()
+    // Nor by being asked for anew, which counts as read: that waits.
+    const reads = vi.spyOn(useGroupsStore.getState().chat!.history, 'open')
+    const anew = () => act(async () => useGroupsStore.getState().chat!.store.setState((s) => ({ revision: s.revision + 1 })))
+    await anew()
+    expect([shown.mock.calls, reads.mock.calls]).toEqual([[], []])
     await press(named('Back to #design', details()!))
     expect([covered(), details()]).toEqual([false, null])
     // The messages are on screen again only now.
     expect(shown).toHaveBeenCalledTimes(1)
+    await until(() => expect(reads).toHaveBeenCalled())
   } finally {
     width.mockRestore()
   }
@@ -489,6 +503,23 @@ it('name the bot that was added, where it was asked for, also when it is another
   const { view } = useGroupsStore.getState()
   await act(async () => useGroupsStore.setState({ view: { ...view!, group: { ...view!.group, bots: [...added, { botId: 'own', name: 'Study notes', ownerMemberId: 'sam', online: true }] }, channel: { ...view!.channel, botIds: [...view!.channel.botIds, 'own'] } } }))
   await until(() => expect([box().value, chips()]).toEqual(['Ask @Study notes about it', ['Study notes']]))
+})
+
+it('name no bot that comes late in words that are for somebody alone by then', async () => {
+  await start('sam')
+  await act(() => useGroupsStore.getState().open('atlas', 'general'))
+  await until(() => expect(named('Private')).toBeTruthy())
+  await write(textbox('Message #general'), 'Ask @trav')
+  await until(() => expect(offered()).toHaveLength(1))
+  await act(async () => void textbox('Message #general').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  await until(() => expect(named('Add Travel planner')).toHaveProperty('disabled', false))
+  const bots = api.group.bots
+  await press(named('Add Travel planner'))
+  await until(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+  await press(named('Private'))
+  const { view } = useGroupsStore.getState()
+  await act(async () => useGroupsStore.setState({ view: { ...view!, group: { ...view!.group, bots: [...bots, { botId: 'own', name: 'Travel planner', ownerMemberId: 'sam', online: true }] }, channel: { ...view!.channel, botIds: [...view!.channel.botIds, 'own'] } } }))
+  expect([textbox('Ask privately').value, chips()]).toEqual(['Ask @trav', []])
 })
 
 it('offer none of my bots where I can’t add one', async () => {

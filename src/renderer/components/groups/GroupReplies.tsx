@@ -54,7 +54,7 @@ function Replies({ chat, view, at, over, hidden }: { chat: ProfileChat; view: Gr
   const { channelId } = channel
   const { messageId: parentId, reply } = at
   const id = chat.key(view)
-  const { failed, unread, retry } = useRepliesRead(chat, view, parentId)
+  const { failed, unread, retry } = useRepliesRead(chat, view, parentId, hidden)
   const copy = useShownChannel(chat, view)?.copy
   const held = copy?.lists.get(parentId)
   // While the channel starts over, what was here stays.

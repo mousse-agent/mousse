@@ -79,7 +79,7 @@ export function useBotElsewhere(view: GroupView, botId: string, wanted: boolean,
     reload: load as unknown as GroupResponders['reload'],
     save: async (...sent: Parameters<GroupResponders['save']>) => {
       const done = await responders.save(sent[0], sent[1], runsOn(listed.bots[0]!, listed.account))
-      if (done !== 'closed') void load()
+      if (done !== 'closed' && done !== 'left') void load()
       return done
     },
     pause: (bot: Responder) => responders.pause(bot).then(load),

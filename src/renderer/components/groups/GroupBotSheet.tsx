@@ -835,8 +835,8 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   }
   /** Sent, and never answered: it is finished first, exactly as it was sent. */
   const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'> | undefined>(left)
-  /** Remote add saved on main and awaiting a terminal answer or reconnect retry. */
-  const [remoteSent, setRemoteSent] = useState<{ node: string; computer: string; spaceId: string; request: GroupComputerAddRequest }>()
+  /** Remote add saved on main and awaiting a terminal answer or reconnect retry. `before`: from before this was opened. */
+  const [remoteSent, setRemoteSent] = useState<{ node: string; computer: string; spaceId: string; request: GroupComputerAddRequest; before?: true }>()
   const busy = useBotSheet((s) => !!s.adding)
   const addingOn = useBotSheet((s) => s.addingOn)
   const [problem, setProblem] = useState(left ? CANT_CONFIRM : '')
@@ -848,11 +848,16 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   )
   useEffect(() => {
     if (!sent && !remoteSent && pendingForGroup && !remote.outcomes.has(pendingForGroup.request.opId)) {
-      setRemoteSent({ node: pendingForGroup.node, computer: pendingForGroup.computer, spaceId: pendingForGroup.spaceId, request: pendingForGroup.request })
+      setRemoteSent({ node: pendingForGroup.node, computer: pendingForGroup.computer, spaceId: pendingForGroup.spaceId, request: pendingForGroup.request, before: true })
       setChosen(`remote:${pendingForGroup.node}:${pendingForGroup.request.mousseBotId}`)
       setProblem((prev) => prev || CANT_CONFIRM)
     }
   }, [sent, remoteSent, pendingForGroup, remote.outcomes])
+  /** To whoever asked for one here. One that was asked for before this was opened is not theirs. */
+  const tellAdded = (botId: string) => {
+    const { at } = useBotSheet.getState()
+    if (at && 'add' in at) at.added?.(botId)
+  }
   const recoveredOutcome = remoteSent ? remote.outcomes.get(remoteSent.request.opId) : undefined
   useEffect(() => {
     if (!remoteSent || !recoveredOutcome) return
@@ -860,6 +865,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     if (recoveredOutcome.state === 'added') {
       void useGroupsStore.getState().reread()
       permissionsChanged({ groupId, what: 'audience' })
+      if (!remoteSent.before && recoveredOutcome.botId) tellAdded(recoveredOutcome.botId)
       onClose()
       return
     }
@@ -1079,17 +1085,17 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
         setRemoteSent(undefined)
         void useGroupsStore.getState().reread()
         permissionsChanged({ groupId, what: 'audience' })
-        at.added?.(answer.botId)
+        if (!remoteSent?.before) tellAdded(answer.botId)
         onClose()
         return
       }
       if (answer.state === 'unknown') {
-        setRemoteSent({ node: targetNode, computer: targetComputer, spaceId: targetSpaceId, request })
+        setRemoteSent({ ...remoteSent, node: targetNode, computer: targetComputer, spaceId: targetSpaceId, request })
         setProblem(CANT_CONFIRM)
         return
       }
       if (answer.state === 'offline') {
-        setRemoteSent({ node: targetNode, computer: targetComputer, spaceId: targetSpaceId, request })
+        setRemoteSent({ ...remoteSent, node: targetNode, computer: targetComputer, spaceId: targetSpaceId, request })
         setProblem(elsewhereWords({ computer: targetComputer, state: 'offline' }))
         return
       }
@@ -1144,7 +1150,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     }
     void useGroupsStore.getState().reread()
     permissionsChanged({ groupId, what: 'audience' })
-    at.added?.(answer.done.botId)
+    if (!left || sent !== left) tellAdded(answer.done.botId)
     if (answer.done.placed === false && answer.done.placement) {
       setSent(undefined)
       return setAdded({ botName, placement: answer.done.placement })

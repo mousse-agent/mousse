@@ -1148,15 +1148,17 @@ export function GroupChannelPreview({
   )
 }
 
-/** `covered`: the panel beside it lies over it. */
+/** `covered`: the panel beside it lies over it. `hidden`: and is somebody's details, so nothing of it is read meanwhile. */
 export function GroupConversation({
   chat,
   view,
-  covered = false
+  covered = false,
+  hidden = false
 }: {
   chat: ProfileChat
   view: GroupView
   covered?: boolean
+  hidden?: boolean
 }) {
   const { channel, group } = view
   const id = chat.key(view)
@@ -1172,6 +1174,12 @@ export function GroupConversation({
   /** The channel refuses to be read although the Group answered: nothing is written to it either. */
   const [closed, setClosed] = useState(false)
   const retry = useRef(() => {})
+  const under = useRef(hidden)
+  under.current = hidden
+  const shows = useRef(() => {})
+  useEffect(() => {
+    if (!hidden) shows.current()
+  }, [hidden])
 
   useEffect(() => {
     let live = true
@@ -1181,7 +1189,7 @@ export function GroupConversation({
     // while when that can help. A refusal waits for the list or the live connection, as another request that worked
     // says nothing about it.
     let owed: 'words' | 'openings' | undefined
-    // Reading marks as read: while nobody can see the window it waits until it shows again, whatever asked for it.
+    // Reading marks as read: while nobody can see the channel it waits until it shows again, whatever asked for it.
     let held = false
     let refusedShown = false
     const read = () => {
@@ -1189,7 +1197,7 @@ export function GroupConversation({
         again = true
         return
       }
-      held = pageHidden()
+      held = pageHidden() || under.current
       if (held) return
       owed = undefined
       reading = true
@@ -1242,10 +1250,11 @@ export function GroupConversation({
       !!owed && (now[owed] !== before[owed] || now.openings !== before.openings)
     const visible = () => {
       if (document.visibilityState === 'hidden') return
-      // Without live updates, coming back to the window is what brings new messages.
+      // Without live updates, coming back to it is what brings new messages.
       if (held || owed || !chat.history.live(id)) read()
     }
     read()
+    shows.current = visible
     document.addEventListener('visibilitychange', visible)
     const stop = chat.store.subscribe((now, before) => {
       // A refused channel is read again only after its wait: MMS drops what it kept on a refusal, and says so here.

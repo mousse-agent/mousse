@@ -75,7 +75,8 @@ export function useGroupMentions(view: GroupView, draft: GroupDraft, edit: (text
   const [added, setAdded] = useState<{ id: string; start: number; words: string }>()
   const there = added && known.get(added.id)
   const arrived = useMemo(() => {
-    if (!added || !there) return undefined
+    // The box may be for somebody alone by now, or for a change to a message: nobody joins those unasked.
+    if (!added || !adds || !there) return undefined
     const { id, start } = added
     // Its name may have been typed out meanwhile. Words that are gone name nobody.
     const end = ['@' + there.name, added.words]
@@ -83,7 +84,7 @@ export function useGroupMentions(view: GroupView, draft: GroupDraft, edit: (text
       .map((words) => start + words.length)
       .find((end) => !/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(end)))
     return end === undefined ? undefined : { start, end, id, name: there.name }
-  }, [added, there, text])
+  }, [added, adds, there, text])
   useEffect(() => {
     if (there && !arrived) setAdded(undefined)
   }, [there, arrived])
