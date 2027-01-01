@@ -52,6 +52,8 @@ export interface DelegateTaskInput {
    * Absent: it starts with none of the caller's conversation. Not with `computer`.
    */
   fork?: DelegateFork
+  /** The caller's subagents whose last answers Mousse adds after the prompt, word for word. */
+  includeAnswers?: string[]
 }
 
 export interface DelegateFork {
@@ -81,7 +83,7 @@ export interface SubagentRef {
 export interface DelegationToolHost {
   delegateTask(input: DelegateTaskInput, call: DelegationToolCall): Promise<unknown>
   /** With `queue` the follow-up waits behind what else is queued there; without, it goes ahead of what a person queued. */
-  continueSubagent(input: { subagent: string; prompt: string; queue?: true }, call: DelegationToolCall): Promise<unknown>
+  continueSubagent(input: { subagent: string; prompt: string; queue?: true; includeAnswers?: string[] }, call: DelegationToolCall): Promise<unknown>
   answerSubagent(input: { subagent: string; requestId: string; answers: Record<string, string | string[]> }, call: DelegationToolCall): Promise<unknown> | unknown
   /** `acknowledge: false`: the read is not the thread's own turn (a native helper's call), so the result stays unacknowledged. */
   taskStatus(input: SubagentRef, options?: { acknowledge?: false }): Promise<unknown> | unknown
@@ -93,6 +95,23 @@ export interface DelegationToolHost {
   listComputers(): Promise<unknown> | unknown
   /** The agents and models a subagent or thread may run on, here or on `computer` (`model_list`). */
   listModels?(input: { computer?: string }): Promise<unknown> | unknown
+}
+
+/** `includeAnswers` of `thread_create` (kind "subagent") and `thread_send` to a subagent: answers travel whole, never retyped by the caller. */
+export const INCLUDE_ANSWERS_SCHEMA = {
+  type: 'array',
+  items: { type: 'string' },
+  description: 'Your subagents whose answers this subagent should read, by title (or childThreadId). Mousse adds the last one you got from each after your text, word for word: never copy or summarize an answer yourself. Its own answer is left out.'
+} satisfies JsonSchema
+
+/** `includeAnswers` on a call that does not give one of a thread's own subagents work: refused, never dropped unsaid. */
+export const INCLUDE_ANSWERS_ELSEWHERE = 'includeAnswers goes with work for one of your own subagents. Nothing was sent.'
+
+/** The `includeAnswers` of a call, checked; absent when it names nobody. */
+export function includedAnswers(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.some((ref) => typeof ref !== 'string' || !ref.trim())) throw new Error('includeAnswers must be a list of your subagents\' titles')
+  return value.length ? (value as string[]).map((ref) => ref.trim()) : undefined
 }
 
 /** Tool schemas for subagent operations. */
@@ -179,6 +198,7 @@ async function dispatchDelegationTool(host: DelegationToolHost, toolCall: ToolCa
       if (args.effort !== undefined && args.model === undefined) throw new Error('effort needs model: name the model (model_list shows yours as current) with its reasoning level')
       const fork = delegateFork(args.fork)
       if (fork && args.computer !== undefined) throw new Error('fork starts a subagent on this computer only: leave computer out, or fork out.')
+      const includeAnswers = includedAnswers(args.includeAnswers)
       const title = requireString(args, 'title', 'thread_create kind "subagent" needs title: a short role-like name, such as "API reviewer", that you address it by later.').trim()
       return host.delegateTask({ prompt, title, workspace, wake: args.wake as DelegateTaskInput['wake'],
         instanceId: args.instanceId as string | undefined, model: args.model as string | undefined, role: args.role as string | undefined,
@@ -186,13 +206,17 @@ async function dispatchDelegationTool(host: DelegationToolHost, toolCall: ToolCa
         ...(args.readOnly === true ? { readOnly: true } : {}),
         ...(args.computer !== undefined ? { computer: (args.computer as string).trim() } : {}),
         ...(args.maxMinutes !== undefined ? { maxMinutes: args.maxMinutes as number } : {}),
-        ...(fork ? { fork } : {}) }, call)
+        ...(fork ? { fork } : {}),
+        ...(includeAnswers ? { includeAnswers } : {}) }, call)
     }
-    case 'continue_subagent':
+    case 'continue_subagent': {
+      const includeAnswers = includedAnswers(args.includeAnswers)
       return host.continueSubagent({
         subagent: requireString(args, 'subagent', 'thread_send needs subagent: its title, childThreadId or delegationId'),
-        prompt: requireString(args, 'prompt', 'thread_send needs content (prompt): the follow-up to send')
+        prompt: requireString(args, 'prompt', 'thread_send needs content (prompt): the follow-up to send'),
+        ...(includeAnswers ? { includeAnswers } : {})
       }, call)
+    }
     case 'answer_subagent': {
       const answers = args.answers
       if (!answers || typeof answers !== 'object' || Array.isArray(answers) ||
@@ -321,8 +345,9 @@ export function delegationTools(host: DelegationToolsHost): MousseTool[] {
   return DELEGATION_TOOLS.map((definition) => {
     // All three act on the caller's own thread or subagent, which the host's handler checks; they stay `actsAsCaller`
     // rather than loosening the thread-writing scope check for other tools.
-    if (definition.name === 'delegate_task' || definition.name === 'continue_subagent' || definition.name === 'answer_subagent')
-      return tool(definition, { clientRequestId: CLIENT_REQUEST_ID_SCHEMA })
+    if (definition.name === 'delegate_task' || definition.name === 'continue_subagent')
+      return tool(definition, { includeAnswers: INCLUDE_ANSWERS_SCHEMA, clientRequestId: CLIENT_REQUEST_ID_SCHEMA })
+    if (definition.name === 'answer_subagent') return tool(definition, { clientRequestId: CLIENT_REQUEST_ID_SCHEMA })
     return tool(definition, {})
   })
 }

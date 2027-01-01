@@ -3,11 +3,11 @@ import type { SubagentNoticeItem } from '../../../shared/subagents'
 import { isQuestionAnswerRow, type QuestionAnswerPayload } from '../OpenQuestions'
 import { isAgentNoteRow, isChildQuestionRow, isMonitorEventRow, isThreadWakeRow, type ThreadWakePayload, type AgentNotePayload, type ChildLacksPayload, type ChildQuestionPayload, type ChildResultPayload, type InboxRecord, type MonitorEventPayload, type MonitorKind } from '../types'
 
-/** Characters of one subagent's result a notice shows (issue #142: the result is inlined once). */
-export const NOTICE_TASK_CHARS = 4_000
-
-/** Characters of results one notice shows in all. */
-export const NOTICE_WAKE_CHARS = 16_000
+/**
+ * Characters of results one notice shows in all (issue #142: a result is inlined once). One that does not fit is left
+ * out whole, never cut: half an answer reads like all of it.
+ */
+export const NOTICE_RESULT_CHARS = 20_000
 
 /** What a notice may name besides the rows: a subagent's current title and what it is asking. */
 export interface NoticeContext {
@@ -38,11 +38,11 @@ function head(text: string): string {
 /**
  * The notice for a batch of inbox rows; server-authored, never model-supplied. Each subagent row is one
  * `<mousse_notice>` with the task's delegation id as its `ref`. A finished task names its subagent by
- * title and thread and quotes the result, inlined once: up to `NOTICE_TASK_CHARS` per task and
- * `NOTICE_WAKE_CHARS` in all. One that was cut points at `task_status` for the rest.
+ * title and thread and quotes the whole result, inlined once, while the results fit `NOTICE_RESULT_CHARS`. One that
+ * does not fit is named with its length and the call that reads it.
  */
 export function planWakeNotice(rows: readonly InboxRecord[], context: NoticeContext = {}): PlannedNotice {
-  let budget = NOTICE_WAKE_CHARS
+  let budget = NOTICE_RESULT_CHARS
   const items: SubagentNoticeItem[] = []
   const lines = rows.map((row) => {
     if (row.kind !== 'child_result') return noticeText(row, context, items)
@@ -51,17 +51,15 @@ export function planWakeNotice(rows: readonly InboxRecord[], context: NoticeCont
     const title = context.titleOf?.(payload.childThreadId) ?? null
     const who = title ? `Subagent "${title}" (thread ${payload.childThreadId})` : `Subagent thread ${payload.childThreadId}`
     const body = (result.runStatus === 'completed' ? result.text : result.text || result.error) ?? ''
-    const allowed = Math.max(0, Math.min(NOTICE_TASK_CHARS, budget))
-    const shown = body.slice(0, allowed)
-    budget -= shown.length
-    const fullyShown = shown.length === body.length
+    const fullyShown = body.length <= budget
+    if (fullyShown) budget -= body.length
     items.push({ delegationId: payload.delegationId, childThreadId: payload.childThreadId, title, runStatus: result.runStatus, fullyShown })
     const parts: NoticePart[] = [result.runStatus === 'completed'
       ? `${who} finished its task.`
       : `${who} ended its task (${result.runStatus}${result.error && result.text ? `: ${head(result.error)}` : ''}).`]
-    if (shown.trim()) parts.push(quoted('subagent result', shown))
-    else if (fullyShown) parts.push('It left no message.')
-    if (!fullyShown) parts.push(`The result is cut at ${shown.length} of ${body.length} characters; call thread_wait with delegationId ${payload.delegationId} for the rest.`)
+    if (!fullyShown) parts.push(`Its result is ${body.length} characters, too long to show here. Read it with thread_wait, delegationId ${payload.delegationId}.`)
+    else if (body.trim()) parts.push(quoted('subagent result', body))
+    else parts.push('It left no message.')
     // The files and Git state it left, outside the text budget: Mousse merges nothing, the parent brings them in.
     const workspace = context.resultReport?.(payload)
     if (workspace) parts.push(workspace)

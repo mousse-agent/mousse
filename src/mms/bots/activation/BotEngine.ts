@@ -128,7 +128,7 @@ import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots
 import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
 import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, openQuestionsBlock, questionStillOpenText, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_ANSWERED_ANOTHER_TEXT, QUESTION_HAS_ANSWER_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, workAnswersLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
-import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
+import { CARD_SHOWN_TEXT, MAX_AUTOMATION_DOES_CHARS, type BotAutomationCard, type BotCard, type BotReminderDid, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
 import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
@@ -808,11 +808,11 @@ const MAX_REMINDER_TEXT_CHARS = 2_000
 export const rowReminder = (reminder: Pick<BotReminderRow, 'wake' | 'workId' | 'snoozedFrom'>): boolean => !reminder.wake && !reminder.workId && !reminder.snoozedFrom
 
 /**
- * An automation's card: its name and line (`label`), and its said words and its time apart (`say`, `time`), whole, so a
- * row never has to take them back out of a line that may be cut.
+ * An automation's card: its name and line (`label`), and its said words and its time apart (`say`, `time`, `when`),
+ * whole, so a row never has to take them back out of a line that may be cut. `did`: what the turn did to it.
  */
-const automationCard = (schedule: Pick<BotScheduleEntry, 'jobId' | 'name' | 'label' | 'say' | 'cadence'>): BotCard =>
-  ({ type: 'automation', jobId: schedule.jobId, name: schedule.name, label: schedule.label, ...(schedule.say !== undefined ? { say: schedule.say } : {}), time: schedule.cadence })
+const automationCard = ({ jobId, name, label, say, cadence, when }: Pick<BotScheduleEntry, 'jobId' | 'name' | 'label' | 'say' | 'cadence' | 'when'>, did?: BotReminderDid): BotAutomationCard =>
+  ({ type: 'automation', jobId, name, label, ...(say !== undefined ? { say } : {}), time: cadence, ...(when.kind === 'interval' || when.kind === 'cron' ? { when } : {}), ...(did ? { did } : {}) })
 
 /** How long after the owner cancels a reminder from its row Undo can bring it back (the row offers it for 5 s). */
 const REMINDER_UNDO_MS = 60_000
@@ -15520,10 +15520,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       add: (botId, schedule, from) => {
         const added = this.addSchedule(botId, schedule, 'bot', this.starterOfId(from), from ? this.timerOwnerSet(botId, from) : false, this.ownerBegan(from))
         // Shown as a row when the message has room for it; else its chip says it.
-        const shown = from ? keepMousseCard(from, automationCard(added)) : false
+        const shown = from ? keepMousseCard(from, automationCard(added, 'set')) : false
         return { scheduleId: added.scheduleId, label: added.label, ...(shown ? { card: true as const } : {}) }
       },
-      remove: (botId, scheduleId) => this.removeSchedule(botId, scheduleId),
+      remove: (botId, scheduleId, from) => {
+        const schedule = from ? this.host.schedules?.get(botId, scheduleId) : undefined
+        const removed = this.removeSchedule(botId, scheduleId)
+        // Only the bot's own, as in a list; with its instructions, which nothing else holds now.
+        if (removed && from && schedule?.createdBy === 'bot') {
+          const does = schedule.say === undefined ? (this.host.memory?.hiding(botId)(schedule.prompt) ?? schedule.prompt).trim().slice(0, MAX_AUTOMATION_DOES_CHARS) : ''
+          keepMousseCard(from, { ...automationCard(schedule, 'removed'), ...(does ? { does } : {}) })
+        }
+        return removed
+      },
       done: (threadId, why) => this.completeSchedule(threadId, why),
       // Listed in the chat, each shows on the turn's message as the same row a new one does: live, with Pause and Cancel.
       list: (botId, from) => {
@@ -15645,7 +15654,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const added = this.addReminder(botId, from, input)
         // Shown as a row when the message has room for it; else its chip says it. Never a snoozed copy or a wake.
         const reminder = this.store.reminder(added.reminderId)
-        const shown = !!reminder && rowReminder(reminder) && keepMousseCard(from, { type: 'reminder', reminderId: added.reminderId, text: reminder.text, dueAt: added.dueAt })
+        const shown = !!reminder && rowReminder(reminder) && keepMousseCard(from, { type: 'reminder', reminderId: added.reminderId, text: reminder.text, dueAt: added.dueAt, ...(added.already ? {} : { did: 'set' }) })
         return { ...added, ...(shown ? { card: true as const } : {}) }
       },
       // Wakes are listed with them: a wake on an event shows what it waits for, and its time is when it gives up. Listed
@@ -15660,11 +15669,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           ...(reminder.wake ? { wake: reminder.event ? (reminder.fired ? 'happened; you wake soon' : wakeEventLabel(reminder.event)) : 'at its time' } : {})
         }))
       },
-      cancel: (botId, reminderId) => {
+      cancel: (botId, reminderId, from) => {
         const reminder = this.store.reminder(reminderId)
         if (!reminder || reminder.botId !== botId) return false
         const cancelled = this.store.settleReminder(reminderId, 'cancelled')
         if (cancelled) {
+          if (from && rowReminder(reminder)) keepMousseCard(from, { type: 'reminder', reminderId, text: reminder.text, dueAt: reminder.dueAt, did: 'removed' })
           // A background command kept for the owner's card goes with its wake: the card no longer lets it through.
           this.runner.drop(reminderId)
           if (reminder.snoozedFrom) {

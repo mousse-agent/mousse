@@ -11,6 +11,7 @@ app.on('window-all-closed', () => {})
 setTimeout(() => app.exit(1), 60000).unref()
 const delay = (ms: number) => new Promise(done => setTimeout(done, ms))
 const WIDTH = 900
+const NARROW = 440
 
 async function main() {
   await app.whenReady()
@@ -32,6 +33,15 @@ async function main() {
   // A few frames, and the rows' fade (.12s) done.
   const settle = async () => { await execute('qa.frames(4)'); await delay(180) }
   const pointer = (x: number, y: number) => window.webContents.sendInputEvent({ type: 'mouseMove', x, y })
+  const on = async (id: string, selector: string, index = 0) => { const { x, y } = await execute<{ x: number; y: number }>(`qa.point(${JSON.stringify(id)}, ${JSON.stringify(selector)}, ${index})`); pointer(x, y); return { x, y } }
+  const press = async (id: string, selector: string, index = 0) => {
+    const at = await on(id, selector, index)
+    for (const type of ['mouseDown', 'mouseUp'] as const) window.webContents.sendInputEvent({ type, ...at, button: 'left', clickCount: 1 })
+    await settle()
+    await execute('qa.still()')
+    pointer(WIDTH - 4, 4)
+    await settle()
+  }
   const capture = async (name: string) => { if (process.env.MOUSSE_BOT_REMINDER_ROWS_CAPTURE) writeFileSync(join(directory, `${name}.png`), (await window.webContents.capturePage()).toPNG()) }
   try {
     await window.loadURL(`http://127.0.0.1:${(server.address() as { port: number }).port}`)
@@ -47,16 +57,18 @@ async function main() {
     await settle()
     pointer(WIDTH - 4, 4)
     await settle()
-    await capture('rest')
+    await capture('closed')
     const times = await execute('qa.times()')
+    const closed = await execute<unknown[]>('qa.rows()')
+    await press('m2', '.bot-reminders-toggle')
+    await capture('open')
     const rest = await execute<Array<Record<string, unknown>>>('qa.rows()')
     const wordsLeft = await execute<number>('qa.wordsLeft()')
     const bubbleBefore = await execute<number>('qa.bubbleHeight("m2")')
-    // A real pointer on each row, then off it: the row lights, its buttons show, its height and its reply's stay.
+    // A real pointer on each row, then off it: its buttons show, its height and its reply's stay.
     const hover: Array<Record<string, unknown>> = []
     for (let index = 0; index < rest.length; index++) {
-      const { x, y } = await execute<{ x: number; y: number }>(`qa.rowPoint(${index})`)
-      pointer(x, y)
+      await on('m2', '.bot-reminder-name', index)
       await settle()
       if (index === 0) await capture('hover-soon')
       hover.push({ ...(await execute<Array<Record<string, unknown>>>('qa.rows()'))[index], bubble: await execute<number>('qa.bubbleHeight("m2")') })
@@ -67,11 +79,30 @@ async function main() {
     // The countdown ticks: a second later it says less.
     await delay(1100)
     const ticked = await execute('qa.rows()')
+    // One reminder's words, then the reply's steps, both inside what the line opened.
+    await press('m2', '.bot-reminder-name', 1)
+    const worded = await execute('qa.rows()')
+    await capture('words')
+    await press('m2', '.bot-reminders-worked .bot-worked')
+    const steps = await execute('qa.steps("m2")')
+    await press('m2', '.bot-reminders-toggle')
+    const shut = await execute<unknown[]>('qa.rows()')
+    await press('m7', '.bot-reminders-toggle')
+    const changes = await execute('qa.rows("m7")')
+    await capture('changes')
+    // The same reply in a narrow chat, as with a side panel open.
+    await execute(`qa.render(${NARROW})`)
+    await settle()
+    const narrow = await execute('qa.crowded("m7")')
+    await capture('narrow')
+    await execute(`qa.render(${WIDTH})`)
+    await settle()
+    const wide = await execute('qa.crowded("m7")')
     const filled = await execute<number>('qa.fill()')
     await settle()
     await capture('filled')
     const wrapped = await execute('qa.times()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ times, rest, wordsLeft, bubbleBefore, hover, after, ticked, filled, wrapped, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ times, closed: closed.length, rest, worded, steps, shut: shut.length, changes, narrow, wide, wordsLeft, bubbleBefore, hover, after, ticked, filled, wrapped, pageErrors: await execute('qa.errors()'), rendererErrors }))
     await execute('qa.unmount()')
   } finally {
     window.destroy()

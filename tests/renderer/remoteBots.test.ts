@@ -1029,6 +1029,7 @@ describe('what it keeps on its own computer, done from here', () => {
     const bot = remote()
     fake.details[bot.id] = { summary: bot, permissions: [], runs: [{ id: 's1', label: 'every hour', kind: 'schedule', jobId: 'job-1' }] }
     await open(bot, [message(1, { id: 'c1', text: `Set up.\n\n${plainCards(cards)}`, plainFrom: 'Set up.'.length, cards })])
+    await click(transcript().querySelector('.bot-reminders-toggle'))
     expect(transcript().querySelector('[data-testid="bot-reminder-row"]')?.textContent).toContain('Inbox digest')
     expect(transcript().querySelector('dl')?.textContent).toContain('Unread')
     await click([...transcript().querySelectorAll('button')].find((element) => element.getAttribute('aria-label') === 'Pause Inbox digest'))

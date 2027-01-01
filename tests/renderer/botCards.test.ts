@@ -2,8 +2,8 @@
 /**
  * Cards on a bot's message (#1123), in the chat the owner uses: facts drawn as the same key-value card a reply's list of
  * bold keys is, a checklist, progress and a gallery of pictures (once, in the card, with the chat's preview), each from
- * the app's own components with the bot's words as text; the reminders it set or listed, as rows with Pause, Cancel and
- * Undo; a layout of the bot's own HTML in its own frame (what is let
+ * the app's own components with the bot's words as text; the reminders it set, changed, removed or listed, as one
+ * line that opens a row for each, with Pause, Cancel and Undo, and the reply's steps under them; a layout of the bot's own HTML in its own frame (what is let
  * into it: bot-html-card-electron.test.ts); a message from a service with no cards shows its text; and Mousse's line about
  * settings the bot changed: one, several, many, its Undo, one that fails, and where there is none.
  */
@@ -181,14 +181,17 @@ describe('cards in the bot chat', () => {
 
 describe('reminder rows under a reply', () => {
   const T0 = new Date('2026-12-18T00:30:00').getTime()
-  const DERMA = 'Derma stamp time 🪡 Clean scalp, stamp, then no minoxidil tonight.'
+  const KITE = 'Kite flying time 🪁 Bring the long string, tape and lamps tonight.'
   /** As the bot names one from its words: the first 59 characters and an ellipsis. */
-  const CUT = `${DERMA.slice(0, 59).trimEnd()}…`
-  const AUTOMATION: BotChatCard = { type: 'automation', jobId: 'job-1', name: CUT, label: `Says “${DERMA}” · every Thursday · 21:00`, say: DERMA, time: 'every Thursday · 21:00' }
-  const run = (over: Partial<BotDetail['runs'][number]> = {}) => ({ id: 's1', label: AUTOMATION.type === 'automation' ? AUTOMATION.label : '', kind: 'schedule' as const, jobId: 'job-1', name: CUT, say: DERMA, when: { kind: 'cron' as const, expr: '0 21 * * 4' }, nextAt: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...over })
+  const CUT = `${KITE.slice(0, 59).trimEnd()}…`
+  const AUTOMATION: BotChatCard = { type: 'automation', jobId: 'job-1', name: CUT, label: `Says “${KITE}” · every Thursday · 21:00`, say: KITE, time: 'every Thursday · 21:00' }
+  const run = (over: Partial<BotDetail['runs'][number]> = {}) => ({ id: 's1', label: AUTOMATION.type === 'automation' ? AUTOMATION.label : '', kind: 'schedule' as const, jobId: 'job-1', name: CUT, say: KITE, when: { kind: 'cron' as const, expr: '0 21 * * 4' }, nextAt: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...over })
   const rows = () => [...bubbleOf('c1').querySelectorAll<HTMLElement>('[data-testid="bot-reminder-row"]')]
   const row = (index = 0) => rows()[index]!
   const button = (name: string, within: Element = row()) => [...within.querySelectorAll('button')].find((entry) => entry.getAttribute('aria-label')?.startsWith(name) || entry.textContent === name)
+  const line = () => bubbleOf('c1').querySelector<HTMLButtonElement>('.bot-reminders-toggle')!
+  /** Opens the reminders of the reply, as a press on its line does. */
+  const openRows = async () => { await act(async () => { line().click() }); await act(async () => { await Promise.resolve() }) }
   const restOf = (item: Element) => item.querySelector('.bot-reminder-time-rest')!.textContent
   /** Fake time from T0; the chat settles by running what is due now. */
   const fakeTime = () => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); vi.setSystemTime(T0) }
@@ -200,15 +203,22 @@ describe('reminder rows under a reply', () => {
     await act(async () => root.render(createElement(ChatWorkspace)))
     await act(async () => useChatsStore.getState().openBot(shop.id))
     for (let turn = 0; turn < 5; turn += 1) await pass(0)
+    await openRows()
+    for (let turn = 0; turn < 5; turn += 1) await pass(0)
   }
+  const openWithRows = async (messages: BotChatMessage[]) => { await open(messages); await openRows(); await settle() }
   afterEach(() => { act(() => resetCancels()); vi.useRealTimers() })
 
   const called = (name: string) => fake.calls.filter(([each]) => each === name).map(([, ...args]) => args)
 
-  it('shows the name once, in full, with no "Says" line or "Automation" label; Pause pauses it, and the row reads paused and offers Resume', async () => {
+  it('shows its name, and a press on that all it says, with no "Says" line or "Automation" label; Pause pauses it, and the row reads paused and offers Resume', async () => {
     fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
-    await open([carded(1, 'Set up.', [AUTOMATION])])
-    expect(row().querySelector('.bot-reminder-text')!.textContent).toBe(DERMA)
+    await openWithRows([carded(1, 'Set up.', [AUTOMATION])])
+    const name = row().querySelector<HTMLButtonElement>('button.bot-reminder-name')!
+    expect(name.textContent).toMatch(/^Kite flying time 🪁 .*…$/)
+    expect(row().textContent).not.toContain('tonight')
+    await act(async () => { name.click() })
+    expect([name.getAttribute('aria-expanded'), row().querySelector('.bot-reminder-detail')!.textContent]).toEqual(['true', KITE])
     expect(bubbleOf('c1').textContent).not.toContain('Says')
     expect(bubbleOf('c1').textContent).not.toContain('Automation')
     expect(restOf(row())).toMatch(/^Thu /)
@@ -228,10 +238,10 @@ describe('reminder rows under a reply', () => {
     fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
     await openFaked([carded(1, 'Set up.', [AUTOMATION])])
     await act(async () => { button('Cancel')!.click() })
-    const line = row().querySelector('[role="status"]')!
-    expect(line.textContent).toContain(`Cancelled ${DERMA}`)
+    const undo = row().querySelector('[role="status"]')!
+    expect(undo.textContent).toMatch(/^Cancelled Kite flying time/)
     expect(called('setSchedulePaused')).toEqual([['shop', 's1', true]])
-    await act(async () => { button('Undo', line)!.click() })
+    await act(async () => { button('Undo', undo)!.click() })
     await pass(0)
     expect(called('setSchedulePaused').slice(1)).toEqual([['shop', 's1', false]])
     expect(row().querySelector('[role="status"]')).toBeNull()
@@ -251,7 +261,7 @@ describe('reminder rows under a reply', () => {
 
   it('says in the row why Pause or Resume did not work, until the next try', async () => {
     fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
-    await open([carded(1, 'Set up.', [AUTOMATION])])
+    await openWithRows([carded(1, 'Set up.', [AUTOMATION])])
     vi.mocked(fake.client.setSchedulePaused).mockRejectedValueOnce(new Error('Studio Mac is offline.'))
     await act(async () => { button('Pause')!.click() })
     await settle()
@@ -291,8 +301,8 @@ describe('reminder rows under a reply', () => {
   it('Cancel cancels a reminder at once, so it is not said meanwhile; Undo brings it back', async () => {
     fakeTime()
     const dueAt = new Date(T0 + 30 * 60_000).toISOString()
-    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch' }] }
-    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch', dueAt }])])
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Library' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Library', dueAt }])])
     await act(async () => { button('Cancel')!.click() })
     expect(called('cancelReminder')).toEqual([['shop', 'rem_1']])
     await act(async () => { button('Undo')!.click() })
@@ -319,7 +329,7 @@ describe('reminder rows under a reply', () => {
   it('waits for the bot\'s runs before an automation can be cancelled, and gives the owner\'s own no buttons', async () => {
     const loaded = Promise.withResolvers<BotDetail>()
     vi.mocked(fake.client.get).mockReturnValue(loaded.promise)
-    await open([carded(1, 'Set up.', [AUTOMATION, { type: 'reminder', reminderId: 'rem_1', text: 'Tea', dueAt: new Date(Date.now() + 7_200_000).toISOString() }])])
+    await openWithRows([carded(1, 'Set up.', [AUTOMATION, { type: 'reminder', reminderId: 'rem_1', text: 'Tea', dueAt: new Date(Date.now() + 7_200_000).toISOString() }])])
     expect(button('Cancel')!.disabled).toBe(true)
     // A reminder's card names it, so it needs no waiting.
     expect(button('Cancel', row(1))!.disabled).toBe(false)
@@ -327,15 +337,15 @@ describe('reminder rows under a reply', () => {
     await act(async () => { loaded.resolve(detail) })
     await settle()
     // Made in Automations, or snoozed by the owner: shown, with nothing to press.
-    expect(rows().map((item) => [item.dataset.state, item.querySelectorAll('button').length])).toEqual([['on', 0], ['on', 0]])
+    expect(rows().map((item) => [item.dataset.state, item.querySelectorAll('.bot-reminder-action').length])).toEqual([['on', 0], ['on', 0]])
   })
 
   it('counts down within the hour, "in 1:35" then "in 42s", and shows the time it goes off on hover', async () => {
     fakeTime()
     const dueAt = new Date(T0 + 95_000).toISOString()
     const later = new Date(T0 + 2 * 3_600_000).toISOString()
-    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch 🧘' }, { id: 'rem_2', dueAt: later, text: 'Water the plants' }] }
-    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch 🧘', dueAt }, { type: 'reminder', reminderId: 'rem_2', text: 'Water the plants', dueAt: later }])])
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Library 📚' }, { id: 'rem_2', dueAt: later, text: 'Water the plants' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Library 📚', dueAt }, { type: 'reminder', reminderId: 'rem_2', text: 'Water the plants', dueAt: later }])])
     expect(restOf(row(0))).toBe('in 1:35')
     expect(row(0).dataset.soon).toBeDefined()
     expect(row(0).querySelector('.bot-reminder-time-hover')!.textContent).toMatch(/^Today /)
@@ -352,8 +362,8 @@ describe('reminder rows under a reply', () => {
   it('a one-off reminder has Cancel and no Pause; once said, it fades with nothing to press', async () => {
     fakeTime()
     const dueAt = new Date(T0 + 30 * 60_000).toISOString()
-    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Stretch' }] }
-    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Stretch', dueAt }])])
+    fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [{ id: 'rem_1', dueAt, text: 'Library' }] }
+    await openFaked([carded(1, 'Set.', [{ type: 'reminder', reminderId: 'rem_1', text: 'Library', dueAt }])])
     expect(button('Pause')).toBeUndefined()
     expect(button('Cancel')).toBeDefined()
     fake.details.shop = { summary: shop, permissions: [], runs: [], reminders: [] }
@@ -363,16 +373,45 @@ describe('reminder rows under a reply', () => {
     expect(button('Cancel')).toBeUndefined()
   })
 
+  it('is one line in place of the reply\'s time worked, which then opens its steps under the rows; nothing is read until it opens', async () => {
+    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
+    await open([carded(1, 'Set up.', [{ type: 'facts', rows: [{ label: 'Next', value: 'Thursday' }] }, { ...AUTOMATION, did: 'set' } as BotChatCard], { workedMs: 13_000, chips: [{ icon: 'read', text: 'read', highlight: 'garden.md' }] })])
+    expect([line().textContent, line().getAttribute('aria-expanded')]).toEqual(['1 reminder set', 'false'])
+    expect(bubbleOf('c1').querySelector('dl')).not.toBeNull()
+    expect([rows().length, bubbleOf('c1').querySelector('.bot-worked'), called('get').length]).toEqual([0, null, 0])
+    await openRows()
+    await settle()
+    expect([rows().length, line().getAttribute('aria-expanded')]).toEqual([1, 'true'])
+    const worked = bubbleOf('c1').querySelector<HTMLButtonElement>('.bot-worked')!
+    expect(worked.textContent).toBe('Worked for 13s')
+    await act(async () => { worked.click() })
+    expect(bubbleOf('c1').querySelector('.bot-rail')!.textContent).toContain('garden.md')
+    await act(async () => { line().click() })
+    expect(rows()).toHaveLength(0)
+  })
+
+  it('says what it did to each when that differs; one it removed still opens its instructions, and has no Cancel', async () => {
+    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
+    const old: BotChatCard = { type: 'automation', jobId: 'job-old', name: CUT, label: 'every Monday · 08:00', say: KITE, when: { kind: 'cron', expr: '0 8 * * 1' }, did: 'removed' }
+    await openWithRows([carded(1, 'Done.', [old, { type: 'reminder', reminderId: 'rem_gone', text: 'Call mum', dueAt: new Date(Date.now() + 7_200_000).toISOString(), did: 'removed' },
+      { type: 'automation', jobId: 'job-plants', name: 'Plant check', label: 'every day · 08:00', does: 'Plant check\nRead garden.md, then name the driest one.', when: { kind: 'cron', expr: '0 8 * * *' }, did: 'removed' }, { ...AUTOMATION, did: 'set' } as BotChatCard])])
+    expect(line().textContent).toBe('3 reminder changes')
+    expect(rows().map((item) => [item.querySelector('.bot-reminder-change')!.textContent!.replace(/ \d.*,/, ' …,'), item.dataset.state, Boolean(button('Cancel', item))])).toEqual([['Was Mon …, now', 'on', true], ['Removed', 'gone', false], ['Removed', 'gone', false]])
+    await act(async () => { rows()[2]!.querySelector<HTMLButtonElement>('button.bot-reminder-name')!.click() })
+    expect(rows()[2]!.querySelector('.bot-reminder-detail')!.textContent).toBe('Read garden.md, then name the driest one.')
+  })
+
   it('a reply that lists them shows every one as a row of one list, live', async () => {
-    fake.details.shop = { summary: shop, permissions: [], runs: [run(), run({ id: 's2', jobId: 'job-2', name: 'Minoxidil time 💧', say: 'Minoxidil time 💧', when: { kind: 'cron', expr: '0 9 * * *' }, paused: true, nextAt: undefined })], reminders: [] }
-    await open([carded(1, 'You have three.', [
+    fake.details.shop = { summary: shop, permissions: [], runs: [run(), run({ id: 's2', jobId: 'job-2', name: 'Fish tank time 🐠', say: 'Fish tank time 🐠', when: { kind: 'cron', expr: '0 9 * * *' }, paused: true, nextAt: undefined })], reminders: [] }
+    await openWithRows([carded(1, 'You have three.', [
       AUTOMATION,
-      { type: 'automation', jobId: 'job-2', name: 'Minoxidil time 💧', label: 'Says “Minoxidil time 💧” · every day · 09:00' },
+      { type: 'automation', jobId: 'job-2', name: 'Fish tank time 🐠', label: 'Says “Fish tank time 🐠” · every day · 09:00' },
       { type: 'reminder', reminderId: 'rem_gone', text: 'Call mum', dueAt: new Date(Date.now() + 3_600_000).toISOString() }
     ])])
     const lists = bubbleOf('c1').querySelectorAll('ul[aria-label="Reminders"]')
     expect(lists).toHaveLength(1)
-    expect(rows().map((item) => [item.querySelector('.bot-reminder-title')!.textContent, item.dataset.state])).toEqual([[DERMA, 'on'], ['Minoxidil time 💧', 'paused'], ['Call mum', 'gone']])
+    expect(line().textContent).toBe('3 reminders')
+    expect(rows().map((item) => [item.querySelector('.bot-reminder-name')!.textContent!.slice(0, 16), item.dataset.state])).toEqual([[KITE.slice(0, 16), 'on'], ['Fish tank time 🐠'.slice(0, 16), 'paused'], ['Call mum', 'gone']])
     expect(restOf(row(1))).toBe('paused')
     expect(row(1).querySelector('.bot-reminder-time-hover')!.textContent).toMatch(/^Daily /)
     expect(restOf(row(2))).toBe('cancelled')
@@ -382,7 +421,7 @@ describe('reminder rows under a reply', () => {
 
   it('one removed since shows removed, with nothing to press', async () => {
     fake.details.shop = { summary: shop, permissions: [], runs: [] }
-    await open([carded(1, 'Set up.', [AUTOMATION])])
+    await openWithRows([carded(1, 'Set up.', [AUTOMATION])])
     expect(row().dataset.state).toBe('gone')
     expect(restOf(row())).toBe('removed')
     expect(button('Pause')).toBeUndefined()

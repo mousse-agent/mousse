@@ -54,6 +54,8 @@ import { BotActionCard } from './BotActionCard'
 import { BotGroupSetupCard } from './BotGroupSetupCard'
 import { botFileAskTitle, useBotFileAccess } from '../../stores/botFileAccessStore'
 import { BotReminderReplies } from './BotReminderReplies'
+import { BotReminderRows, BotRemindersToggle } from './BotReminderRows'
+import { reminderEntries } from './reminderRows'
 import { onBotMessageRequest, takeBotMessage } from '../../lib/botMessageLink'
 import { BotSecretRequests } from './BotSecretRequests'
 import { SecformCard } from '../secrets/SecformCard'
@@ -664,6 +666,10 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   const steps = message.chips
   const commands = cards?.filter((card) => watcherInSteps(card, hiddenWatchers))
   const hasSteps = steps.length > 0 || Boolean(commands?.length)
+  // The reminders it set, changed, removed or listed: one line where its time worked stands, which then shows under them.
+  const reminders = useMemo(() => reminderEntries(cards), [cards])
+  const hasReminders = reminders.length > 0
+  const [remindersOpen, setRemindersOpen] = useState(false)
   // This turn saved something to memory (its "remembered" chip): a tag under the bubble opens it in Memory.
   const saved = steps.find(savedMemory)
   // An open ask says what it wants in the bubble; its buttons are in the needs-you slot.
@@ -713,6 +719,8 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       ...(fileCount ? { files: fileCount } : {})
     }
   }, [applets, shownImages.length, shownFiles.length])
+  const worked = hasSteps && <WorkedToggle brief={!hasReminders} ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />
+  const stepsFold = hasSteps && <BotStepsFold open={stepsOpen} bubble={bubble} onMove={stepsMove}><BotSteps rail botId={bot.id} chips={steps} commands={commands} /></BotStepsFold>
   const line = <div className="bot-message-line">
     <div ref={bubble} data-mousse="assistant-message" className={`bot-bubble${pictures ? ' has-media' : ''}${pictures && !words && !lostChips.length && !cards ? ' is-media-only' : ''}`}>
       {from && <span className="bot-from-name">
@@ -731,12 +739,16 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       {shownFiles.length > 0 && <BotFilePreviews files={shownFiles} messageId={message.id} />}
       {/* A bot of another computer's action acts there (`act`); while that computer is away there is nothing to act on. */}
       {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
-      {(hasSteps || message.cut || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
+      {(hasSteps || hasReminders || message.cut || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {/* The steps behind one quiet word: "32s" when the bot's computer knows how long it worked, else "Steps". */}
-        {hasSteps && <WorkedToggle brief ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
+        {hasReminders ? <BotRemindersToggle entries={reminders} open={remindersOpen} onToggle={() => setRemindersOpen((open) => !open)} /> : worked}
         {message.cut ? <span className="bot-cut-mark"><span title="This reply stopped before it was finished.">Stopped</span>{onRetry && !away && <> · <button type="button" onClick={onRetry}>Retry</button></>}</span> : time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
       </div>}
-      {hasSteps && <BotStepsFold open={stepsOpen} bubble={bubble} onMove={stepsMove}><BotSteps rail botId={bot.id} chips={steps} commands={commands} /></BotStepsFold>}
+      {hasReminders ? <BotStepsFold open={remindersOpen} bubble={bubble} onMove={stepsMove}>
+        <BotReminderRows botId={bot.id} entries={reminders} bubble={bubble} onMove={stepsMove} />
+        {hasSteps && <div className="bot-reminders-worked">{worked}</div>}
+        {stepsFold}
+      </BotStepsFold> : stepsFold}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}
       {/* While its bot's computer is away there is nothing to react to or answer. */}
       {!live && <BotMessageMenu speechKey={`bot:${message.id}`} botId={bot.id} words={words} attachments={readAloudAttachments} copied={copied} reaction={message.reaction} {...(away ? {} : { onReact: react, onReply: () => onReply(message) })} />}

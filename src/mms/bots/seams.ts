@@ -141,7 +141,8 @@ export interface BotToolHost {
   schedules: {
     /** `from`: the turn that adds it; its next message shows the automation as a card (`card`). */
     add(botId: string, s: { when: BotSchedule['when']; prompt?: string; say?: string; until?: string; onlyIfChanged?: import('./pageChecks').PageSetting }, from?: string): { scheduleId: string; label: string; card?: true }
-    remove(botId: string, scheduleId: string): boolean
+    /** `from`: the chat turn that removes it; its next message shows it as removed. */
+    remove(botId: string, scheduleId: string, from?: string): boolean
     /** The calling thread ends only the schedule on its own activation. */
     done?(threadId: string, why: string): void
     /** `from`: the chat turn that lists them; its next message shows each as a card, as `add` does. */
@@ -290,7 +291,8 @@ export interface BotToolHost {
      * lists them; its next message shows each reminder (not a wake) as a card.
      */
     list(botId: string, from?: string): Array<{ reminderId: string; dueAt: string; text: string; ownerSet?: boolean | null; work?: string; wake?: string }>
-    cancel(botId: string, reminderId: string): boolean
+    /** `from`: the chat turn that cancels it; its next message shows it as removed. */
+    cancel(botId: string, reminderId: string, from?: string): boolean
   }
   /**
    * `wake`: the bot carries on by itself in its own chat, at a time (`dueAt`) or once `event` happens, giving up after

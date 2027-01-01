@@ -13,7 +13,7 @@ beforeEach(async () => {
   await f.bots.reconcileOnStartup()
 })
 afterEach(() => { vi.restoreAllMocks(); f.close() })
-const add = (say = false) => f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, ...(say ? { say: 'Take your pills' } : { prompt: 'Inbox check' }), until: localTime(T0 + 7 * MIN) }, 'owner')
+const add = (say = false) => f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, ...(say ? { say: 'Wind the clock' } : { prompt: 'Inbox check' }), until: localTime(T0 + 7 * MIN) }, 'owner')
 const ownRun = () => f.store.listActivations(botId).find(row => row.trigger.kind === 'schedule')!
 const notices = () => chatOf(f, botId).filter(row => row.systemLine).map(row => row.text)
 

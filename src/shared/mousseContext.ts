@@ -99,6 +99,14 @@ export function message(head: { from: string; reply?: MousseReply }, text: strin
   return `<mousse_message from="${attr(head.from) || 'someone'}"${head.reply ? ` reply="${head.reply}"` : ''}>\n${defuse(text)}\n</mousse_message>`
 }
 
+/** A subagent's answer as `includeAnswers` adds it to a message: one line of Mousse's, then the answer quoted whole. */
+const ADDED_ANSWER = /^<mousse_notice kind="subagent_result"[^>\n]*>\n([^\n]*)\n\n<quoted from="[^"\n]*">\n([\s\S]*?)\n<\/quoted>\n<\/mousse_notice>$/gm
+
+/** An agent's message as a person reads it in the app: the answers added to it keep every word and lose their tags. */
+export function withoutAnswerTags(text: string): string {
+  return text.replace(ADDED_ANSWER, '$1\n\n$2')
+}
+
 const CONTEXT_TAG = /^<mousse_(?:notice|message)(?![\w-])/
 const CONTEXT_LINE = /^\[Mousse(?:\]| workflow admission\]| references data=")/
 // Exclude retired system headers when compacting stored history so their text cannot become a user directive.

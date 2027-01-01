@@ -118,6 +118,7 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 .bot-conversation { --bot-column: min(calc(100% - 32px), 1200px, max(78%, calc(44% + 510px))); }
 /* The transcript fills the chat column above the composer, and scrolls inside it. */
 .bot-transcript-area {
+  container: bot-transcript / inline-size;
   position: relative;
   display: flex;
   flex: 1;

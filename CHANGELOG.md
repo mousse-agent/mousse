@@ -9,6 +9,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In Groups, a scheduled question that is due just as Mousse starts now waits until your bot is listening, so it is no longer left without an answer.
 - Ask your bot to set up a whole Group: its channels, your bots in them, and check-ins. You see everything on one card, and nothing is made until you allow it there.
 - In a Group, you can choose which of your tools a bot may use when another of your bots asks it, in the bot's Agent settings under Tools.
+- When you ask agents to discuss something, each now answers alone first and then reads the others' full answers instead of a summary. Ask for separate answers and they stay separate.
+- The agent you talk to now gets its helpers' answers whole, up to 20,000 characters. Before, it saw only the start of a long one.
 - People in Groups now have their picture. The one of your Mousse ID is there by itself, and on your own card you can choose another one for one Group.
 - In the sidebar the name of a channel now has the whole row. Its info button shows on the row you point at.
 - Photos in Groups have round corners on every side, and a press beside a wide photo no longer opens it.
@@ -23,6 +25,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Stop on a Codex thread, and switching off Run commands or Full commands for a bot, now also end commands still running in the background.
 - Removing Run commands or Full commands from a bot, or turning off Allow everything, now stops work that uses them right away, and the work carries on without them. Pausing a bot also ends the commands its work left running.
 - Extra features you turn on in Codex's own config are for your own threads; bots on Codex work without them.
+- Reminders a bot sets, changes or removes now take one small line under its reply, such as "3 reminders set". Press it for their names and times, and press a name for everything it says.
 - Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
 - You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
 - Ask a bot for work in one of your projects and it can start there by the project's name, without going through your project list first. It never picks a project with a similar name.

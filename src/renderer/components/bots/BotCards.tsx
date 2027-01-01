@@ -5,8 +5,6 @@ import type { BotChecklistCard, BotChecklistState, BotChatGalleryCard, BotFactsC
 import { BotLink, KeyValueRows } from './BotFiles'
 import { BotReplyMedia } from './BotReplyMedia'
 import type { ReplyImage } from './botReplyImages'
-import { BotReminderRows } from './BotReminderRows'
-import type { ReminderRowCard } from './reminderRows'
 import { BotHtmlCard } from './BotHtmlCard'
 import { BotOfferRow } from './BotOfferCard'
 import { BotSandboxCardRow } from './BotSandboxSettings'
@@ -87,24 +85,13 @@ function GalleryCard({ card, messageId }: { card: BotChatGalleryCard; messageId?
 }
 
 /**
- * A message's cards, in the order the bot made them; the automations and reminders it set or listed as rows, one list
- * for each run of them (`BotReminderRows`), and an offered message with its Send where it is for this computer
- * (`BotOfferRow`; `messageId` and `seq` name its row, `at` when it was made, `remote` a bot of another computer).
+ * A message's cards, in the order the bot made them, without its reminders (the bubble's last line opens those,
+ * `BotReminderRows`), and an offered message with its Send where it is for this computer (`BotOfferRow`; `messageId`
+ * and `seq` name its row, `at` when it was made, `remote` a bot of another computer).
  */
 export function BotCards({ cards, botId, messageId, seq, at, remote = false }: { cards: readonly BotChatCard[]; botId?: string; messageId?: string; seq?: number; at?: string; remote?: boolean }) {
-  if (!cards.some((card) => card.type !== 'watcher')) return null
-  const isRow = (card: BotChatCard): card is ReminderRowCard => card.type === 'automation' || card.type === 'reminder'
   const drawn: ReactNode[] = []
   cards.forEach((card, index) => {
-    if (isRow(card)) {
-      // The first of a run of rows draws them all.
-      if (index > 0 && isRow(cards[index - 1]!)) return
-      if (!botId) return
-      const run: ReminderRowCard[] = []
-      for (let next = index; next < cards.length && isRow(cards[next]!); next++) run.push(cards[next] as ReminderRowCard)
-      drawn.push(<BotReminderRows key={index} botId={botId} cards={run} />)
-      return
-    }
     if (card.type === 'facts') drawn.push(<FactsCard key={index} card={card} />)
     else if (card.type === 'checklist') drawn.push(<ChecklistCard key={index} card={card} />)
     else if (card.type === 'progress') drawn.push(<ProgressCard key={index} card={card} />)
@@ -113,7 +100,7 @@ export function BotCards({ cards, botId, messageId, seq, at, remote = false }: {
     else if (card.type === 'sandbox' && botId) drawn.push(<BotSandboxCardRow key={index} botId={botId} card={card} {...(messageId !== undefined ? { cardKey: `${messageId}#${index}` } : {})} />)
     else if (card.type === 'offer' && botId) drawn.push(<BotOfferRow key={index} card={card} botId={botId} remote={remote} {...(messageId !== undefined ? { messageId } : {})} {...(seq !== undefined ? { seq } : {})} {...(at !== undefined ? { at } : {})} />)
   })
-  return <div className="bot-cards">{drawn}</div>
+  return drawn.length > 0 && <div className="bot-cards">{drawn}</div>
 }
 
 /**
