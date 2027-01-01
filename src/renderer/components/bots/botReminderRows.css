@@ -72,7 +72,9 @@ button.bot-reminder-name { cursor: pointer; }
 button.bot-reminder-name::after { content: ''; position: absolute; inset: 0; border-radius: 8px; }
 button.bot-reminder-name:is(:hover, :focus, :focus-visible) { outline: none; background: none; }
 button.bot-reminder-name:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
-.bot-reminder-name > .bot-reminders-chevron { display: inline-block; margin-left: 4px; vertical-align: -2px; color: var(--text-secondary); }
+/* The arrow takes no width, so it never goes to a line of its own: it lies in this padding and the gap after it. */
+button.bot-reminder-name { padding-right: 8px; }
+.bot-reminder-name > .bot-reminders-chevron { display: inline-block; margin: 0 -16px 0 4px; vertical-align: -2px; color: var(--text-secondary); }
 .bot-reminder-line:not(:hover, :has(:focus-visible)) > .bot-reminder-name[aria-expanded='false'] > .bot-reminders-chevron { opacity: 0; }
 
 .bot-reminder-actions {
