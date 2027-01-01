@@ -920,7 +920,7 @@ async function runGroupSetupScenario() {
     await desktop.armConsent()
     await desktop.click('Try again')
     const waits = await until('the setup is under way without its server', 45_000, async () => { const now = await setup(); return now.state === 'running' && now.steps.some(({ state }) => state === 'uncertain' || state === 'running') ? now : undefined })
-    await until('the card shows how far it came', 15_000, async () => /Setting up/.test(await card()) || undefined)
+    await until('the card shows how far it came', 15_000, async () => /Setting up|isn’t finished yet/.test(await card()) || undefined)
     await picture('setup-4-under-way')
     must(waits.steps.filter(({ state }) => state === 'done').length === 5, `it is ${told(waits)}`)
     await desktop.stop()

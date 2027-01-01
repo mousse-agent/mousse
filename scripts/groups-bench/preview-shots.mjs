@@ -18,6 +18,7 @@ const SHOTS = [
   { name: 'group-setup-dark', query: 'view=setup&theme=dark', shows: 'Atlas wants to set up Launch team' },
   { name: 'group-setup-light', query: 'view=setup&theme=light', shows: 'Atlas wants to set up Launch team' },
   { name: 'group-setup-stopped', query: 'view=setup&state=stopped&theme=dark', shows: 'Launch team isn’t finished' },
+  { name: 'group-setup-waits', query: 'view=setup&state=waits&theme=dark', shows: 'Launch team isn’t finished yet' },
   { name: 'creator-dark', query: 'view=settings&part=bots&creator=1&theme=dark', shows: 'Bot that made this Group' },
   { name: 'creator-light', query: 'view=settings&part=bots&creator=1&theme=light', shows: 'Bot that made this Group' },
   { name: 'bot-tools-dark', query: 'view=permissions&as=sam&tools=on&theme=dark', shows: 'search_mail' },
