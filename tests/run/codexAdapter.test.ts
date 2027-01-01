@@ -1090,7 +1090,10 @@ describe('CodexAdapter', () => {
       return { server, shell }
     }
 
-    function stoppedTurn(controller: AbortController): ReplayTransport {
+    /** Stop also has Codex end what it still runs for the thread: a command that replaced its shell is in no list. */
+    const cleaned = (id: number) => [out({ id, method: 'thread/backgroundTerminals/clean', params: { threadId: T } }), inn({ id, result: {} })]
+
+    function stoppedTurn(controller: AbortController, stops = true): ReplayTransport {
       return transport(
         [
           ...handshake(),
@@ -1101,7 +1104,8 @@ describe('CodexAdapter', () => {
           out({ id: 6, method: 'turn/interrupt', params: { threadId: T, turnId: 'turn-1' } }),
           inn({ id: 6, result: {} }),
           // Codex settles the turn at once and never reports the command as ended: it is still running.
-          completed('interrupted')
+          completed('interrupted'),
+          ...(stops ? cleaned(7) : [])
         ],
         () => controller.abort(new Error('stopped by the user'))
       )
@@ -1146,7 +1150,7 @@ describe('CodexAdapter', () => {
     it('kills nothing for another thread\'s Stop', async () => {
       const { server, shell } = await appServer()
       const controller = new AbortController()
-      const replay = stoppedTurn(controller)
+      const replay = stoppedTurn(controller, false)
       const codex = serviceOn(replay, server.pid!)
       const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
       await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
@@ -1219,7 +1223,9 @@ describe('CodexAdapter', () => {
         out({ id: 6, method: 'turn/interrupt', params: { threadId: T, turnId: 'turn-1' } }),
         inn({ id: 6, result: {} }),
         // Codex settles the turn and never reports the command as ended: it keeps it as a background terminal.
-        completed('interrupted')
+        completed('interrupted'),
+        out({ id: 7, method: 'thread/backgroundTerminals/clean', params: { threadId: T } }),
+        inn({ id: 7, result: {} })
       ],
       () => controller.abort(new Error('stopped by the user'))
     )
@@ -1964,6 +1970,7 @@ describe('a bot turn on Codex', () => {
   function botIn(files: string) {
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = []
     const bot = {
+      allSkills: true,
       workspace: { roots: [files], access: 'write', writeRoots: [files], scratch: join(home, 'scratch'), files },
       check: (call: { kind: string; tool: string; args: Record<string, unknown> }) => {
         calls.push({ tool: call.tool, args: call.args })
@@ -2034,6 +2041,25 @@ describe('a bot turn on Codex', () => {
       completed('completed')
     ])
     await new CodexAdapter(() => service(replay)).startTurn(input({ prompt: 'go' }), recordingSink(), control(), { ...host(), bot: { ...bot, lane, appTools: new Set(['web_search', 'web_fetch']) } as never })
+    replay.assertDone()
+  })
+
+  // What the owner tries out in their own Codex is not for a bot: it may add a tool nobody has looked at (`config_tools`
+  // lets the model read and change Codex's settings).
+  it('the optional features the owner has on are off for a bot, but for how Codex signs in and connects; what Codex has on by itself stays', async () => {
+    const { bot } = botIn(home)
+    const features = { config_tools: true, brand_new: { enabled: true }, respect_system_proxy: true, shell_snapshot: true, artifact: false, gone: true }
+    const replay = transport([
+      ...handshake(),
+      out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id: 4, result: { config: { mcp_servers: {}, features }, layers: [] } }),
+      out({ id: 5, method: 'experimentalFeature/list', params: { limit: 1000 } }),
+      inn({ id: 5, result: { data: ['config_tools', 'brand_new', 'respect_system_proxy', 'shell_snapshot', 'artifact', 'not_on'].map((name) => ({ name, enabled: true, defaultEnabled: name === 'shell_snapshot' })) } }),
+      ...threadStart(6, botParams({ config: { ...NO_COMMANDS, 'features.config_tools': false, 'features.brand_new': false, model_provider: 'openai' } })),
+      ...turnStart(7, 'go'),
+      completed('completed')
+    ])
+    await new CodexAdapter(() => service(replay)).startTurn(input({ prompt: 'go' }), recordingSink(), control(), { ...host(), bot: bot as never })
     replay.assertDone()
   })
 
@@ -2353,7 +2379,7 @@ describe('a bot turn on Codex', () => {
     for (const dir of [files, docs, ref, scratch]) mkdirSync(dir, { recursive: true })
     const bot = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation',
-      permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [docs, ref], access: 'read', writeRoots: [docs], scratch, files } },
+      permissions: { tools, appTools: [], mcp: [], skills: [], allSkills: true, workspace: { roots: [docs, ref], access: 'read', writeRoots: [docs], scratch, files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null,
       sandbox: { policy, computer: 'this computer', runner: async () => policy, ...(startFailed ? { startFailed } : {}) }

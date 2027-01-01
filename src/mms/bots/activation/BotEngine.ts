@@ -7,7 +7,7 @@ import { BOT_ASKS_FIRST_INSTRUCTIONS, BOT_ASKS_FIRST_CHAT_INSTRUCTIONS, BOT_ASKS
 import { dataFrame } from '../../../shared/bots/personal/dataFrames'
 import { pageChangePath, writePageChange, removePageChange } from '../pageChangeFiles'
 import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
-import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
+import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, ownWorkStanding, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
 import { BOT_RELAY_OWNER_ONLY_TEXT, BOT_TURN_KINDS, turnRefusals, turnRights, type BotTurnRights } from './turnKinds'
 import { CHAT_REPLY_WAIT_MS, chatSideOf, fastNotice, hiddenChatActivity, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
 import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow, type GroupStill } from '../actions/BotActions'
@@ -55,8 +55,8 @@ import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotOwnerWait, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, BotWaitingFile, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { BOT_UPDATE_HOLD_MS, CUT_WORDS_MARK, launchedActive, type BotBrowserAskCard, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
 import type { RemoteWork, RemoteWorkEnd } from '../remoteWorkRuns'
-import { askWork, endedLine, jobAskerOf, jobStateOf, jobStep, runOwners, workOf, type JobThreadView, type RunOwner, type WorkClaim } from '../jobs'
-import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
+import { askWork, endedLine, jobAskerOf, jobStateOf, jobStep, runOwners, standingOf, workOf, type JobThreadView, type RunOwner, type WorkClaim } from '../jobs'
+import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure, type WorkStanding } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
 import {
   BOT_ASK_DENY_COOLDOWN_MS,
@@ -489,6 +489,8 @@ export interface BotEngineHost {
   remoteWakeThread?(threadId: string, starter: Starter): Promise<WakeThreadState & { problem?: string }>
   /** Follows the runs that do bots' work on other computers; each end comes back through `remoteWorkEnded`. */
   followRemoteWork?(work: readonly RemoteWork[]): void
+  /** How a thread on another computer stands now (a qualified id), as `BotEngine.jobStanding` reads it. Absent: no other computer can be read. */
+  remoteStanding?(threadId: string): WorkStanding
   /**
    * A pull request's state, read through a project of the owner's whose repository is `repo` ("owner/name"). `none` when
    * no project is; `problem` when it could not be read. `fresh`: as read from then on. Absent: no wakes on pull requests here.
@@ -533,6 +535,11 @@ export interface BotEngineHost {
    * from; what it reaches on other computers is stopped there as from them.
    */
   stopThread?(threadId: string, starter: Starter, opts?: { onlyLaunched?: readonly string[]; launchedSince?: string }): Promise<unknown> | void
+  /**
+   * Ends what a thread's runtime still runs there, as the end of `stopThread` does, and nothing else: no run is stopped,
+   * no queue held. Absent: nothing is ended.
+   */
+  endCommands?(threadId: string): Promise<unknown>
   /**
    * Whether private work thread `threadId` of the bot may take other work now: nothing of `runId`, the last dispatch
    * there, still runs, waits, is unsaved or is being stopped, in Mousse or in the agent it ran on. Synchronous, so the
@@ -1403,10 +1410,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** A running turn never gets a permission back after Off, even if On or Remove follows before its next call. */
   private readonly permissionSwitches = new Map<string, Map<string, number>>()
   /**
-   * Turns this engine stopped because the owner switched "run commands" off for their bot while they held it, by
-   * activation: each goes on in a new turn without it (`advance`), told why.
+   * Turns this engine stopped because the owner took commands away from their bot while they held them, by activation:
+   * each goes on in a new turn without them (`advance`), told why.
    */
   private readonly switchCuts = new Set<string>()
+  /** Bots whose commands are being ended (`endCommands`): no turn of theirs is carried on before that is done (`continueWith`). */
+  private readonly commandsEnding = new Map<string, Promise<void>>()
   /** Activations whose live turn reached the end of its window (`endWindow`): its run's end carries the work on. */
   private readonly windowEnds = new Set<string>()
   /**
@@ -1850,11 +1859,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Stops a running turn that started with "run commands" when the owner has just switched it off for the bot
-   * (`setPermission`): a runtime opens commands once for the whole turn (Codex runs the commands it trusts without
+   * Stops a running turn that started with commands the owner has just taken away from the bot (`commandsTaken`), or
+   * under a looser sandbox: a runtime opens commands once for the whole turn (Codex runs the commands it trusts without
    * asking, and a command already running runs on), so a refusal at the next call is not enough. The turn ends the way a
    * wall ends a dispatch (its turn and consults are aborted, and the run ends `bot_wall`), and the activation goes on in
-   * a new turn without it once the run has ended (`advance`). The chat line is `setPermission`'s.
+   * a new turn without it once the run has ended (`advance`). The abort alone leaves a command running on Codex, which
+   * keeps it in the background: `endCommands` ends those.
    */
   private cutForSwitch(activationId: string, live: LiveDispatch): void {
     const row = this.store.activation(activationId)
@@ -1862,6 +1872,50 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.switchCuts.add(activationId)
     live.controller.abort(new BotWallAbort('bot_permission_off'))
     this.changed({ botId: row.botId, activationId })
+  }
+
+  /**
+   * The owner took Run commands or Full commands away, whichever way (the switch, Remove, Allow everything off): every
+   * running turn that holds what its work no longer gets is cut, with its consults and subagents, and goes on without it
+   * under the grant as it is now. What the bot's work left running ends too. Whether a turn was cut.
+   */
+  private commandsTaken(botId: string): boolean {
+    let cut = false
+    const grant = this.store.activeGrant(botId)
+    for (const [activationId, live] of this.live) {
+      const row = this.store.activation(activationId)
+      if (!grant || row?.botId !== botId || live.controller.signal.aborted) continue
+      const shell = this.turnHoldsCommands(row)
+      const fullCommands = this.turnHoldsFullCommands(row)
+      if ([live.powers, ...live.consultPowers.values()].every((held) => (shell || !held.shell) && (fullCommands || !held.fullCommands))) continue
+      if (row.grantDigest !== grant.digest) this.store.regrant(botId, row.grantDigest, grant.digest, this.published(botId).revision!, activationId)
+      this.cutForSwitch(activationId, live)
+      cut = true
+    }
+    this.endCommands(botId)
+    return cut
+  }
+
+  /**
+   * Ends what the bot's turns left running in their runtimes, as a Stop does, when the owner takes commands away, tightens
+   * the sandbox or pauses the bot: on every thread of its work (its consults' and subagents' too) whose turn was just cut,
+   * or where none runs now. A turn that goes on is left alone. The bot's work is carried on once this is done.
+   */
+  private endCommands(botId: string): void {
+    const runs = this.host.runs()
+    if (!runs || !this.host.endCommands) return
+    const ending: Promise<unknown>[] = []
+    for (const { threadId, role } of this.store.botThreads(botId)) {
+      if (role !== 'activation' && role !== 'subagent' && role !== 'context') continue
+      const running = runs.listRuns(threadId, { limit: 5 }).find((run) => run.status !== 'queued' && !TERMINAL_RUN_STATUSES.has(run.status))
+      if (running && !this.live.get(this.liveRuns.get(running.runId) ?? '')?.controller.signal.aborted) continue
+      ending.push(this.host.endCommands(threadId).catch((error: unknown) => console.warn("a bot's commands could not be ended", { botId, threadId, error: error instanceof Error ? error.message : String(error) })))
+    }
+    if (!ending.length) return
+    const ended = Promise.all([this.commandsEnding.get(botId), ...ending]).then(() => {
+      if (this.commandsEnding.get(botId) === ended) this.commandsEnding.delete(botId)
+    })
+    this.commandsEnding.set(botId, ended)
   }
 
   // -- Definitions ------------------------------------------------------------------------------
@@ -5896,6 +5950,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
           if (live.powers.shell || [...live.consultPowers.values()].some((powers) => powers.shell)) this.cutForSwitch(activationId, live)
         }
+        this.endCommands(botId)
         // The runner's commands that started under the looser setting stop, and their wake says why (`revoked`); any
         // other stops as before.
         for (const id of fenced.stale) {
@@ -8374,17 +8429,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const which = namedPowerOf(permission)
       // A switch on a permission supplied only by Allow everything leaves the grant unchanged.
       if (implicit && which === 'shell') this.approvedCommands.delete(botId)
-      // A consult runs under its main dispatch's abort: one that holds commands stops the dispatch, consults and all.
       // Full commands off: what started with it may be running a destructive command now, so it stops as for commands.
-      const full = 'tool' in permission && permission.tool === FULL_COMMANDS_TOOL
-      const power = full ? 'fullCommands' as const : 'shell' as const
-      if (which === 'shell' || full) for (const [activationId, live] of this.live) {
-        if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
-        if (live.powers[power] || [...live.consultPowers.values()].some((powers) => powers[power])) {
-          this.cutForSwitch(activationId, live)
-          stopped = true
-        }
-      }
+      if (which === 'shell' || ('tool' in permission && permission.tool === FULL_COMMANDS_TOOL)) stopped = this.commandsTaken(botId)
       if (which === 'threads') this.withdrawThreadMessages(botId)
     }
     // Switched on, it says it can again only when it does: one only Allow everything gave, switched on after Allow
@@ -8614,8 +8660,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * About → Remove (§5.4), and Allow everything off: the manifest narrows, the revision is published and the narrower grant
    * approved at once (narrowing never needs consent). A turn running under the wider grant goes on: only a call of
-   * what was taken away is refused (`authorityFor`). Queued work moves to the narrower grant. A chat turn that waits at a
-   * card ends as at any narrowing (`endUnderGrant`): its card is withdrawn and the chat is free.
+   * what was taken away is refused (`authorityFor`), and one that holds commands taken away is cut (`commandsTaken`).
+   * Queued work moves to the narrower grant. A chat turn that waits at a card ends as at any narrowing
+   * (`endUnderGrant`): its card is withdrawn and the chat is free.
    */
   narrowGrant(botId: string, narrower: (manifest: BotManifest) => BotManifest, switching = false): void {
     const entry = this.entry(botId)
@@ -8623,6 +8670,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const grant = this.store.activeGrant(botId)
     if (!published || !grant) throw new BotEngineError('bot_approval_required', 'This bot has no permissions to remove.')
     const granted = narrower(grant.manifest)
+    const held = { shell: this.holdsCommands(botId), fullCommands: this.holdsFullCommands(botId) }
     const next: BotDefinition = { ...published, permissions: intersectManifest(narrower(published.permissions), withFullTrust(granted)) }
     const revision = this.definitionCall(() => this.host.definitions.publishRevision(next))
     const digest = botManifestDigest(granted)
@@ -8646,7 +8694,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
     }
     // After the caller's transaction (Remove forgets the switch-off in it): what still waits under the wider grant ends.
-    this.store.db.afterCommit(() => this.endUnderGrant(botId, 'grant_replaced', 'local', digest, { runningGoesOn: true }))
+    this.store.db.afterCommit(() => {
+      this.endUnderGrant(botId, 'grant_replaced', 'local', digest, { runningGoesOn: true })
+      // A switch does this itself (`setPermission`), once the switch-off is kept.
+      if (!switching && ((held.shell && !this.holdsCommands(botId)) || (held.fullCommands && !this.holdsFullCommands(botId)))) this.commandsTaken(botId)
+    })
     this.changed({ botId })
   }
 
@@ -9528,6 +9580,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * run follows through `sendWithStart`, continuing the previous main run.
    */
   private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; browserResumed?: boolean; unanswered?: boolean; resumed?: true; anew?: true }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
+    const ending = this.commandsEnding.get(this.store.activation(activationId)?.botId ?? '')
+    if (ending) await ending
     const row = this.store.activation(activationId)
     if (!row || !from.includes(row.status) || this.groupTurnHeld(row)) return 'none'
     // A paused bot's chat turn answered at its wall goes on at Resume (`continueAnsweredWalls`), not now.
@@ -9745,7 +9799,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const reason = input.actionCaused ? input.actionCaused : input.answers.length && !orderedAnswers
       ? [...input.answers.map(answerLine), ...(input.askAgain ?? []).map(askAgainLine)].join(' ')
       : input.questionAnswered && input.answered && !orderedQuestion ? input.answered
-      : input.switchCut ? 'Your owner switched off a permission while you worked. Your turn stopped; carry on without it.'
+      : input.switchCut ? 'Your owner took a permission away while you worked. Your turn stopped; carry on without it.'
       : input.anew ? 'Your last turn was stopped.'
       : input.reload ? 'Your settings changed.'
         : input.restart ? 'Mousse restarted while you were working.'
@@ -12517,6 +12571,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return exact && (exact.runId === last.runId || !BOT_JOB_ENDED.has(jobStateOf(exact.status) ?? 'running')) ? exact : undefined
   }
 
+  /**
+   * How `job`, which goes on, stands now, for the lists its bot reads (`BotContextPackOptions.jobStanding`): its own run
+   * (`jobSeen`), or what its computer's lists show. Only read: the job keeps its state, and nobody is told anything.
+   */
+  jobStanding(job: BotJob): WorkStanding {
+    try {
+      if (isQualifiedId(job.threadId)) {
+        const there = this.host.remoteStanding?.(job.threadId) ?? { is: 'unknown' as const }
+        // The bot's last word with that computer on this job may be newer than its lists.
+        return there.is === 'unknown' ? { ...there, at: [there.at ?? '', job.updatedAt].sort().at(-1)! } : there
+      }
+      const seen = this.host.jobThread?.(job.threadId)
+      const own = seen && this.jobSeen(job, seen, this.workOn(job.threadId))
+      if (own) return standingOf(own)
+      // Its thread works and nothing says for whom; with nothing going there, its own work does not run either.
+      return seen && standingOf(seen).is === 'not_running' ? { is: 'not_running' } : { is: 'unknown' }
+    } catch (error) {
+      console.warn('how a bot job stands could not be read', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
+      return { is: 'unknown' }
+    }
+  }
+
   /** The one saved ask of the bot, and its attempt, that run `runId` of `threadId` is proven to work on: none when it works on several. */
   private askOfRun(botId: string, threadId: string, runId: string): { ask: string; attempt?: string } | undefined {
     const owners = this.workOn(threadId)?.owners(runId)
@@ -14857,6 +14933,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       this.changed({ botId, activationId: row.id })
     }
+    this.endCommands(botId)
     this.changed({ botId })
   }
 
@@ -16523,6 +16600,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         workId: row.id,
         title: this.workTitle(row),
         status,
+        standing: ownWorkStanding(row, this.workWaitLookups),
         ...(line.waitsFor ? { waitsFor: line.waitsFor } : {}),
         ...(line.detail ? { doing: `waiting on you · ${line.detail}` } : {}),
         ...(line.wait ? { wait: line.wait } : {}),

@@ -332,6 +332,23 @@ export const CODEX_BOT_FEATURES_OFF: readonly string[] = [
 ]
 
 /**
+ * Codex's optional features (off unless the owner switches them on in their config) that a bot's turn keeps as the owner
+ * set them: how Codex signs in and reaches the network, and what protects the computer. Every other one the owner has on
+ * is off for a bot (`codexOptionalFeaturesOff`): it is there for their own threads, and may add a tool nobody has looked at.
+ */
+export const CODEX_BOT_FEATURES_KEPT: readonly string[] = [
+  'network_proxy',
+  'respect_system_proxy',
+  'secret_auth_storage',
+  'use_agent_identity',
+  'use_xaa',
+  'credential_masking',
+  'safe_image_decoder',
+  'windows_sandbox_service',
+  'prefer_mxc'
+]
+
+/**
  * Codex's features that add a tool no bot may have but that a thread's config can't switch off: Codex reads them once
  * for its whole process (found on the real binary: the tool stays with the feature off in the thread's config). A bot's
  * turn doesn't run while the owner's own config has one on (`codexBotSettingText`); their own threads keep it.
@@ -351,6 +368,7 @@ export const CODEX_BOT_ACCOUNTED_TOOLS: Readonly<Record<string, string>> = {
   // From 0.170.0 on models with v2 subagents it comes with the model's own tools: its feature off doesn't remove it.
   'functions.send_message_to_user_async': 'a message to the person, in the model\'s own words, without waiting: reaches no file, command or network',
   web_search: 'OpenAI\'s hosted web search: reads no file of this computer',
+  tool_search: 'finds the tools kept out of the request (from 0.180.0): only ones listed here',
   apply_patch: 'changes files: each change asks, and the bot\'s authority decides by path',
   exec_command: 'a command (only with "run commands", and only while its sandbox can start or the owner turned it off): asks, and runs in its sandbox unless the owner turned it off',
   write_stdin: 'input to a command it started (only with "run commands")',
@@ -366,7 +384,16 @@ export const CODEX_BOT_ACCOUNTED_TOOLS: Readonly<Record<string, string>> = {
   'nested:read_mcp_resource': 'the same',
   'nested:clock__curr_time': 'the time',
   'clock.curr_time': 'the time (`current_time_reminder`)',
-  'collaboration.spawn_agent': 'a subagent: inherits the bot\'s tools and sandbox; Mousse answers none of its asks',
+  'nested:message_user__request_user_input': 'as request_user_input: Codex refuses it outside Plan mode',
+  'message_user.request_user_input': 'the same, found by tool_search',
+  'nested:list_agent_models': 'the names of the models a subagent may run on',
+  'functions.list_agent_models': 'the same',
+  'nested:multi_agent_v1__spawn_agent': 'a subagent, on models with v1 subagents: as collaboration.spawn_agent',
+  'nested:multi_agent_v1__send_input': 'a message to a subagent',
+  'nested:multi_agent_v1__resume_agent': 'opens a closed subagent again',
+  'nested:multi_agent_v1__wait_agent': 'waits for a subagent',
+  'nested:multi_agent_v1__close_agent': 'stops a subagent',
+  'collaboration.spawn_agent': 'a subagent: inherits the bot\'s tools and sandbox, and the bot\'s authority answers its asks',
   'collaboration.send_message': 'a message to a subagent',
   'collaboration.followup_task': 'more work for a subagent',
   'collaboration.wait_agent': 'waits for a subagent',

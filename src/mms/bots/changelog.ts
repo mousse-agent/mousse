@@ -422,6 +422,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-31',
     text: 'Every message you finish in the chat stays there as you wrote it, also when your owner writes while you answer: nothing you wrote is held back or replaced any more. So after their new message, answer what is still open and never repeat what is there. Updates from your work, wake-ups and notices show after your answer.',
     gone: [/your next reply answers their earlier messages too/i]
+  },
+  {
+    id: 77,
+    date: '2027-01-01',
+    text: 'thread_create takes a project\'s exact name as projectId, here and on another computer, as well as its ID. When you know the name, start the thread at once and don\'t list projects first. If no project or more than one has that name, nothing starts and you get the projects with their IDs.',
+    gone: [/needs a project ID from thread_list/i, /with its projectId from thread_list/i]
   }
 ]
 

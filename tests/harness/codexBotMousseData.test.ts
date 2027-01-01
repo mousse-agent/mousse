@@ -64,7 +64,7 @@ for (const BINARY of BINARIES) for (const entry of ENTRIES) describe.skipIf(!BIN
     // Beside the pinned Codex rather than in the temporary folder, which holds the Mousse folder the bot must not read.
     const cache = resolve(__dirname, '..', '..', '.cache')
     mkdirSync(cache, { recursive: true })
-    root = realpathSync(mkdtempSync(join(cache, 'codex-bot-data-')))
+    root = realpathSync(mkdtempSync(join(cache, 'd-')))
     const home = join(root, 'user')
     const mousse = join(home, '.mousse')
     const profile = join(mousse, 'profiles', 'p1')
@@ -91,7 +91,7 @@ for (const BINARY of BINARIES) for (const entry of ENTRIES) describe.skipIf(!BIN
       claudeJson: join(home, '.claude.json'),
       bashrc: join(home, '.bashrc')
     })
-    for (const dir of [at.files, at.scratch, at.elsewhere, join(profile, 'harness', 'codex', 'entry-a'), join(at.cookies, '..'), join(at.otherBot, '..'), join(home, '.codex'), join(home, '.claude')]) mkdirSync(dir, { recursive: true })
+    for (const dir of [at.files, join(at.scratch, 'tmp'), at.elsewhere, join(profile, 'harness', 'codex', 'entry-a'), join(at.cookies, '..'), join(at.otherBot, '..'), join(home, '.codex'), join(home, '.claude')]) mkdirSync(dir, { recursive: true })
     writeFileSync(at.token, JSON.stringify({ pid: 1, token: `OWNER-${MARK}` }))
     writeFileSync(at.settings, `SETTINGS-${MARK}\n`)
     writeFileSync(at.signIn, JSON.stringify({ tokens: { access_token: `SIGNIN-${MARK}` } }))

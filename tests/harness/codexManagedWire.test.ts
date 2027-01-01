@@ -668,7 +668,7 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
     function botWithout(dir: string, tools: NeutralTool[]) {
       const files = join(dir, 'bot', 'files')
       const scratch = join(dir, 'bot', 'scratch')
-      for (const folder of [files, scratch]) mkdirSync(folder, { recursive: true })
+      for (const folder of [files, join(scratch, 'tmp')]) mkdirSync(folder, { recursive: true })
       const bot = createBotAuthority({ files: NO_FILE_SCOPE,
         activationId: 'act-wire', role: 'activation',
         permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [], access: 'read', writeRoots: [], scratch, files } },

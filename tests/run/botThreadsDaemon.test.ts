@@ -206,7 +206,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
       const before = w.d.store.listAllThreads().length
       const refused = await create('no-such-project').catch((error: unknown) => error)
       expect(refused).toBeInstanceOf(McpToolError)
-      expect(refused).toMatchObject({ code: 'mousse_conflict', details: { noEffect: true }, message: expect.stringMatching(/Project no-such-project was not found\. Use a project ID from thread_list, or projectId null for No project/) })
+      expect(refused).toMatchObject({ code: 'mousse_conflict', details: { noEffect: true }, message: expect.stringMatching(/No project has the ID or the exact name "no-such-project"\..*No thread was created/) })
       expect(w.d.engine.store.getReceipt(key)).toBeNull()
       expect(w.d.store.listAllThreads()).toHaveLength(before)
     })
