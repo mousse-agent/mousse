@@ -82,6 +82,8 @@ async function pairByAddress(host: Computer, joiner: Computer, access: GivenAcce
     node = joiner.mms.netEngine.status().directJoins?.find((item) => item.join === join)?.done?.node
     expect(node).toBeDefined()
   })
+  // The joiner may hear that it is done first: until the host's entry has the new grant, it is the pairing before.
+  await eventually(() => expect(rowFor(host, joiner)?.grant).toBe(String(grantOf(host, joiner))))
   return node!
 }
 
@@ -174,10 +176,7 @@ describe('typing the address and code of a computer the Mousse ID links', { time
   it('typed again, here or there, it is the same', async () => {
     const { desk, attic } = await linked('twice')
     for (const [host, joiner] of [[attic, desk], [attic, desk], [desk, attic]] as const) {
-      const before = nodeOf(host, joiner)
       await pairByAddress(host, joiner)
-      // The one that typed it may hear that it is done first: a call to the entry it replaces would wait for that one.
-      await eventually(() => expect(nodeOf(host, joiner)).not.toBe(before))
       await bothWork(desk, attic)
     }
   })
