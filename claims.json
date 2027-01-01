@@ -2,19 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-file-cards",
-      "session": "pc-0db3bc-66e43f",
-      "machine": "pc-0db3bc",
-      "branch": "bot-file-cards",
-      "paths": [
-        "src/renderer/components/bots/BotFilePreviews.tsx",
-        "src/renderer/components/bots/botFileKinds.ts",
-        "src/mms/bridge/remote/botFiles.ts"
-      ],
-      "claimedAt": "2027-01-01T05:16:52.493Z",
-      "expiresAt": "2027-01-01T07:40:54.626Z"
-    },
-    {
       "task": "bots-skip-owner-coding-rules",
       "session": "pc-0db3bc-7a0df3",
       "machine": "pc-0db3bc",
