@@ -99,7 +99,7 @@ interface State {
   unseen: boolean
   /** The frames a fold the reader toggled takes to settle. */
   folding: number
-  /** How tall the chat was when a fold left it near its end: following waits there until something more is drawn. */
+  /** How tall the chat was when a fold left it near its end: following waits there until it, or the room for it, changes. */
   rested?: number
   seen: { botId?: string; lastSeq?: number; sent: number }
 }
@@ -304,7 +304,10 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       const element = lane()
       if (!element || s.moving === 'end') return
       // The composer below grew or gave back a line, seen here first when the chat is drawn before its size is told.
-      if (tall && element.clientHeight !== tall) glide()
+      if (tall && element.clientHeight !== tall) {
+        s.rested = undefined
+        glide()
+      }
       if (s.mode === 'follow' && !s.moving) {
         if (gliding) hold(element)
         else if (element.scrollHeight !== s.rested) {
