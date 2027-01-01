@@ -137,7 +137,7 @@ ${options.framed ? STAGE_HEAVY_DRAWINGS : ''}
   const savedScroll=${json(scrollPositions??[])};for(const position of savedScroll){let node=document.documentElement;for(const index of position.path)node=node?.children[index];if(node){node.scrollTop=position.top;node.scrollLeft=position.left}};send('ready',null)},0);
   const overflowing=node=>/visible|auto/.test(getComputedStyle(node).overflowY),root=document.documentElement;
   if(overflowing(root)&&(getComputedStyle(root).overflowY==='auto'||overflowing(document.body)))root.style.setProperty('overflow-y','scroll','important');
-  let sizeTimer,sized,changed=true,fresh=true,pressed,opens;
+  let sizeTimer,sized,changed=true,fresh=true,pressed,opens,played=[];
   const tall=()=>Math.ceil(document.documentElement.getBoundingClientRect().height),lies=node=>node.getBoundingClientRect().top+scrollY;
   const ends=animation=>animation.effect?.getComputedTiming().endTime,moving=()=>document.getAnimations().filter(animation=>animation.playState==='running'&&ends(animation)<Infinity);
   // What \`read\` finds once the animations now running are over; they go on from where they were.
@@ -148,13 +148,15 @@ ${options.framed ? STAGE_HEAVY_DRAWINGS : ''}
   const standing=()=>{const {node,text}=pressed;if(node.isConnected)return node;for(const like of [other=>other.textContent===text,()=>true]){const before=pressed.named.filter(like),now=named(node).filter(like);if(before.includes(node)&&before.length===now.length)return now[before.indexOf(node)]}};
   const stays=()=>{const node=standing();return !node?.getClientRects().length||Math.abs(lies(node)-pressed.top)<8};
   const plan=()=>{fresh=false;opens=pressed&&navigator.userActivation.isActive?atRest(()=>stays()?[sized.height,tall()].sort((a,b)=>a-b):undefined):undefined};
-  const reportSize=()=>{sizeTimer=undefined;if(!innerWidth)return;if(sized&&fresh)plan();const width=innerWidth,viewport=innerHeight,held=opens&&width===sized.width,height=held?Math.min(Math.max(tall(),opens[0]),opens[1]):tall();if(sized&&height===sized.height)return;if(sized&&!held&&!changed&&width===sized.width&&viewport!==sized.viewport)return;changed=false;sized={height,width,viewport};post('resize',held?{height,stays:true}:height)};
+  const reportSize=()=>{sizeTimer=undefined;if(!innerWidth)return;if(sized&&fresh)plan();const width=innerWidth,viewport=innerHeight,held=opens&&width===sized.width,height=held?Math.min(Math.max(tall(),opens[0]),opens[1]):tall();if(!moving().length)opens=undefined;if(sized&&height===sized.height)return;if(sized&&!held&&!changed&&width===sized.width&&viewport!==sized.viewport)return;changed=false;sized={height,width,viewport};post('resize',held?{height,stays:true}:height)};
   const change=()=>{changed=fresh=true};
   const ownMark=record=>record.type==='attributes'&&(record.attributeName==='data-mousse-icon-rendered'||record.attributeName==='class'&&String(record.oldValue??'').split(/\\s+/).filter(name=>name&&name!=='mousse-scrolling').join(' ')===[...record.target.classList].filter(name=>name!=='mousse-scrolling').join(' '));
   new MutationObserver(records=>{if(records.some(record=>!ownMark(record)))change()}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeOldValue:true,characterData:true});
   document.addEventListener('load',change,true);
-  // While the page opens, these ends are in its plan already, except for what comes after the last of them.
+  // A plan lasts as long as what moves. These ends are in it already, except for what comes after the last of them; an
+  // animation that starts later is not, and nothing else in the page need say so.
+  const begins=()=>{const now=navigator.userActivation.isActive?moving():[];if(now.some(animation=>!played.includes(animation)))change();played=now};
   for(const type of ['transitionend','animationend'])document.addEventListener(type,()=>{changed=true;if(!opens||!moving().length)fresh=true},true);
-  const sizes=new ResizeObserver(()=>{if(!sized){reportSize();return}if(fresh)plan();if(opens){sizeTimer??=setTimeout(reportSize,16);return}clearTimeout(sizeTimer);sizeTimer=setTimeout(reportSize,100)});sizes.observe(document.documentElement);sizes.observe(document.body)});
+  const sizes=new ResizeObserver(()=>{if(!sized){reportSize();return}begins();if(fresh)plan();if(opens){sizeTimer??=setTimeout(reportSize,16);return}clearTimeout(sizeTimer);sizeTimer=setTimeout(reportSize,100)});sizes.observe(document.documentElement);sizes.observe(document.body)});
 })();</script></head><body>${source.html}<style id="mousse-applet-final-style">${APPLET_HOST_STYLES}</style><script nonce="${nonce}">${script}</script></body></html>`
 }

@@ -25,7 +25,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
 
 interface At { y: number; height: number; fromEnd: number }
 interface Change { before: At; after: At }
-interface Evidence { byItself: Change; open: Change; shut: Change; note: Change; redrawn: At; next: At; late: Change; add: Change; redrawnAdd: Change; renamedAdd: Change; fill: Change; windowed: boolean; errors: string[] }
+interface Evidence { byItself: Change; open: Change; shut: Change; note: Change; redrawn: At; next: At; late: Change; parts: Change; drawnOpen: Change; styled: Change; add: Change; redrawnAdd: Change; renamedAdd: Change; fill: Change; windowed: boolean; errors: string[] }
 
 const PLACES = ['bot', 'thread', 'long-thread'] as const
 const evidence = {} as Record<(typeof PLACES)[number], Evidence>
@@ -63,7 +63,7 @@ describe.each(PLACES)('an applet at the end of a chat (%s)', (place) => {
   }
 
   it('keeps what was pressed where it is as the applet opens and closes, however late and however little', () => {
-    const { open, shut, note, redrawn, late, fill, errors, windowed } = evidence[place]
+    const { open, shut, note, redrawn, late, parts, drawnOpen, styled, fill, errors, windowed } = evidence[place]
     expect(errors).toEqual([])
     expect(windowed).toBe(place === 'long-thread')
     stays(open, 240)
@@ -73,6 +73,9 @@ describe.each(PLACES)('an applet at the end of a chat (%s)', (place) => {
     stays(note, 30)
     expect(redrawn).toEqual(note.after)
     stays(late, 180)
+    stays(parts, 150)
+    stays(drawnOpen, 90)
+    expect(styled.after.height - styled.before.height).toBe(70)
     // As tall again as its frame, and no taller each time the frame grows.
     stays(fill, fill.before.height)
   })

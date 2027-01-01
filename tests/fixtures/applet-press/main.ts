@@ -30,11 +30,15 @@ const source = {
     <button id="list">What to pack</button><div id="packed" style="overflow:hidden;height:0"></div>
     <button id="note">A note</button><div id="noted"></div>
     <button id="late">Look up the weather</button><div id="weather"></div>
+    <button id="parts">Two parts</button><div id="first"></div><div id="second"></div>
+    <button id="drawn">Drawn open</button><div id="third"></div>
+    <div id="blink" style="height:28px">Check again</div><div id="blinked"></div>
     <div id="rows"></div><button id="add">Add a row</button><button id="redrawn">Add another</button>
     <button id="fill">Fill the page</button><div id="filled"></div>`,
   css: 'button{display:block;height:28px}@keyframes appear{from{opacity:0}}',
   // The list opens and closes as a slow animation: nothing changes in the page's own markup on the way, and its height
-  // is reported more often than a page may send anything else. The weather comes long after its press. A row eases in
+  // is reported more often than a page may send anything else. The weather comes long after its press. One part fades
+  // in, and while it does a second one opens by an animation alone, as the third does by itself. A row eases in
   // above the button that added it, or comes at once with that button drawn anew: first the row is a button too, then
   // the button has other words. The last one is as tall as the frame, which older applets may still be, and its
   // parts appear one after the other meanwhile.
@@ -42,6 +46,10 @@ const source = {
     by('list').onclick=()=>{open=!open;const to=open?'240px':'0px';by('packed').animate([{height:by('packed').style.height},{height:to}],900);by('packed').style.height=to};
     by('note').onclick=()=>{by('noted').style.height=by('noted').offsetHeight?'0':'30px'};
     by('late').onclick=()=>setTimeout(()=>{by('weather').style.height='180px'},1500);
+    const grows=(id,height)=>by(id).animate([{height:'0px'},{height}],{duration:300,fill:'forwards'});
+    by('parts').onclick=()=>{by('first').style.height='30px';by('first').animate([{opacity:0},{opacity:1}],1200);setTimeout(()=>grows('second','120px'),400)};
+    by('drawn').onclick=()=>{grows('third','90px')};
+    by('blink').onclick=()=>{by('blinked').style.height='20px';requestAnimationFrame(()=>requestAnimationFrame(()=>{by('blinked').style.height='0'}))};
     const row=(kind='div')=>{const row=document.createElement(kind);row.style.height='60px';by('rows').append(row);return row};
     by('add').onclick=()=>{row().animate([{height:'0px'},{height:'60px'}],600)};
     const redrawn=()=>{const again=by('rows').querySelector('button');row(again?'div':'button');const button=by('redrawn').cloneNode(true);if(again)button.textContent='Add a third';by('redrawn').replaceWith(button);button.onclick=redrawn};by('redrawn').onclick=redrawn;
@@ -69,13 +77,15 @@ async function main() {
   try {
     await window.loadURL(`http://127.0.0.1:${(server.address() as { port: number }).port}/`)
     await page(`qa.show('${place}')`)
-    let guest: WebContents | undefined
-    for (let waited = 0; waited < 200 && !guest; waited++) {
-      guest = webContents.getAllWebContents().find((contents) => contents.getType() === 'webview' && contents.getURL().startsWith('mousse-applet:'))
-      await delay(50)
+    const shown = async () => {
+      for (let waited = 0; waited < 200; waited++) {
+        const guest = webContents.getAllWebContents().find((contents) => contents.getType() === 'webview' && contents.getURL().startsWith('mousse-applet:'))
+        if (guest) return guest
+        await delay(50)
+      }
+      throw new Error(`no applet in the ${place}`)
     }
-    if (!guest) throw new Error(`no applet in the ${place}`)
-    const applet = guest
+    let applet: WebContents = await shown()
     const top = (id: string) => inApplet(applet, `document.getElementById('${id}').getBoundingClientRect().top`) as Promise<number>
     /** Where `id` is in the window, how tall the applet is drawn, and how far the chat is from its end. */
     const at = async (id: string) => {
@@ -124,11 +134,30 @@ async function main() {
     const late = await press('late', 180)
     await page('qa.toEnd()')
     await page('qa.frames(6)')
+    const parts = await press('parts', 150)
+    await page('qa.toEnd()')
+    await page('qa.frames(6)')
+    const drawnOpen = await press('drawn', 90)
+    await page('qa.toEnd()')
+    await page('qa.frames(6)')
     const add = await press('add', 60)
     const redrawnAdd = await press('redrawn', 60)
     const renamedAdd = await press('redrawn', 60)
     const fill = await press('fill', (await at('fill')).height)
-    writeFileSync(join(directory, `${place}.json`), JSON.stringify({ byItself, open, shut, note, redrawn, next, late, add, redrawnAdd, renamedAdd, fill, windowed: await page("Boolean(document.querySelector('[data-windowed=true]'))"), errors: await page('qa.errors') }))
+    // Shown again, the applet starts as tall as it is. A press changes that for a moment only, and then a part opens by the
+    // page's styles alone, which no record of the page shows.
+    await page('qa.hide()')
+    await delay(300)
+    await page(`qa.show('${place}')`)
+    applet = await shown()
+    await drawn(await inApplet(applet, 'Math.ceil(document.documentElement.getBoundingClientRect().height)'))
+    await delay(300)
+    const { after: same } = await press('blink', 0)
+    await delay(200)
+    await inApplet(applet, "document.styleSheets[1].insertRule('#blinked{min-height:70px}')")
+    await drawn(same.height + 70)
+    const styled = { before: same, after: await at('blink') }
+    writeFileSync(join(directory, `${place}.json`), JSON.stringify({ byItself, open, shut, note, redrawn, next, late, parts, drawnOpen, styled, add, redrawnAdd, renamedAdd, fill, windowed: await page("Boolean(document.querySelector('[data-windowed=true]'))"), errors: await page('qa.errors') }))
     await page('qa.hide()')
   } finally {
     window.destroy()
