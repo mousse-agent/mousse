@@ -194,7 +194,28 @@ export interface PhoneSpeechLocalModel {
    * speech-to-text model, downloaded first when it is not there (the desktop's first-use rule). Absent on others.
    */
   recommended?: true
+  /**
+   * For a model that comes as a download per language, which is listed once: its languages. `id`, `bytes` and `state` are
+   * then those of the one a click is about: the one in use, else one that is there, else the one for that computer.
+   */
+  languages?: PhoneSpeechLanguage[]
 }
+
+/** One language of a local model, chosen, downloaded and deleted by its own id. */
+export interface PhoneSpeechLanguage {
+  id: string
+  /** The language's own label is the model's and this one. */
+  language: string
+  /** What downloading it takes; 0 when a language that is there came in the same file. */
+  bytes: number
+  /** Absent while it is not downloaded. */
+  state?: LocalModelState
+}
+
+/** `local` with each language as a model of its own, as every choice names it. */
+export const everyLocalModel = (local: readonly PhoneSpeechLocalModel[]): PhoneSpeechLocalModel[] =>
+  local.flatMap(({ languages, ...model }) =>
+    languages ? languages.map(({ id, language, bytes, state }) => ({ ...model, id, label: `${model.label} ${language}`, bytes, state: state ?? { status: 'not-downloaded' } })) : [model])
 
 export interface PhoneSpeechSelection {
   source: 'provider' | 'local'

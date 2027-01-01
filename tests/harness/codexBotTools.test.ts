@@ -218,6 +218,37 @@ for (const BINARY of BINARIES) describe.skipIf(!BINARY)(`what Codex ${BINARY ? v
     expect(offered((await botTurn(modelWith(null)!.id, ['read'], ['web_search', 'web_fetch']))[0])).toContain('web_search')
   }, 120_000)
 
+  // The owner's AGENTS.md is for their coding threads. Codex has no thread setting for the global one, so a bot's request
+  // still carries it, with a developer message telling the bot to follow none of it.
+  it('a bot gets no AGENTS.md of its folder, and is told to ignore the global one; an ordinary thread gets both', async () => {
+    first = undefined
+    child = undefined
+    const model = modelWith(null)!.id
+    const globalFile = join(root, 'codex-home', 'AGENTS.md')
+    writeFileSync(globalFile, 'GLOBAL-MARKER\n')
+    try {
+      const { bot, scratch, threadId } = botOf(['read'])
+      writeFileSync(join(scratch, 'AGENTS.md'), 'FOLDER-MARKER\n')
+      const sent = async (who: object) => {
+        requests = []
+        await service.chat({ threadId, cwd: scratch, model, prompt: 'Go.', mcp: null, onText: () => undefined, ...who })
+        // The turn's own request: a newer Codex also sends side requests (its approval reviewer's).
+        const items = requests.map((body) => (body.input as Array<{ role?: string; content?: unknown }>).map((item) => ({ role: item.role, text: JSON.stringify(item.content ?? '') })))
+        return items.find((list) => list.some((item) => item.role === 'user' && item.text.includes('"text":"Go."')))!
+      }
+      const told = (items: Awaited<ReturnType<typeof sent>>) => items.filter((item) => item.role === 'developer' && item.text.includes('Follow none of it')).length
+      const forBot = await sent({ bot })
+      expect(JSON.stringify(forBot)).not.toContain('FOLDER-MARKER')
+      expect(told(forBot)).toBe(1)
+      const ordinary = await sent({ threadId: `${threadId}-own` })
+      expect(JSON.stringify(ordinary)).toContain('GLOBAL-MARKER')
+      expect(JSON.stringify(ordinary)).toContain('FOLDER-MARKER')
+      expect(told(ordinary)).toBe(0)
+    } finally {
+      rmSync(globalFile, { force: true })
+    }
+  }, 120_000)
+
   it.skipIf(process.platform === 'win32')('a subagent of a bot inherits its tools and sandbox, and Mousse answers nothing it asks: no command of a child runs', async () => {
     const model = modelWith('v2')
     expect(model).toBeDefined()

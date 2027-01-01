@@ -7,7 +7,7 @@ import { BOT_ASKS_FIRST_INSTRUCTIONS, BOT_ASKS_FIRST_CHAT_INSTRUCTIONS, BOT_ASKS
 import { dataFrame } from '../../../shared/bots/personal/dataFrames'
 import { pageChangePath, writePageChange, removePageChange } from '../pageChangeFiles'
 import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
-import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
+import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, ownWorkStanding, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
 import { BOT_RELAY_OWNER_ONLY_TEXT, BOT_TURN_KINDS, turnRefusals, turnRights, type BotTurnRights } from './turnKinds'
 import { CHAT_REPLY_WAIT_MS, chatSideOf, fastNotice, hiddenChatActivity, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
 import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow, type GroupStill } from '../actions/BotActions'
@@ -55,8 +55,8 @@ import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotOwnerWait, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, BotWaitingFile, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { BOT_UPDATE_HOLD_MS, CUT_WORDS_MARK, launchedActive, type BotBrowserAskCard, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
 import type { RemoteWork, RemoteWorkEnd } from '../remoteWorkRuns'
-import { askWork, endedLine, jobAskerOf, jobStateOf, jobStep, runOwners, workOf, type JobThreadView, type RunOwner, type WorkClaim } from '../jobs'
-import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
+import { askWork, endedLine, jobAskerOf, jobStateOf, jobStep, runOwners, standingOf, workOf, type JobThreadView, type RunOwner, type WorkClaim } from '../jobs'
+import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure, type WorkStanding } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
 import {
   BOT_ASK_DENY_COOLDOWN_MS,
@@ -489,6 +489,8 @@ export interface BotEngineHost {
   remoteWakeThread?(threadId: string, starter: Starter): Promise<WakeThreadState & { problem?: string }>
   /** Follows the runs that do bots' work on other computers; each end comes back through `remoteWorkEnded`. */
   followRemoteWork?(work: readonly RemoteWork[]): void
+  /** How a thread on another computer stands now (a qualified id), as `BotEngine.jobStanding` reads it. Absent: no other computer can be read. */
+  remoteStanding?(threadId: string): WorkStanding
   /**
    * A pull request's state, read through a project of the owner's whose repository is `repo` ("owner/name"). `none` when
    * no project is; `problem` when it could not be read. `fresh`: as read from then on. Absent: no wakes on pull requests here.
@@ -12507,6 +12509,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return exact && (exact.runId === last.runId || !BOT_JOB_ENDED.has(jobStateOf(exact.status) ?? 'running')) ? exact : undefined
   }
 
+  /**
+   * How `job`, which goes on, stands now, for the lists its bot reads (`BotContextPackOptions.jobStanding`): its own run
+   * (`jobSeen`), or what its computer's lists show. Only read: the job keeps its state, and nobody is told anything.
+   */
+  jobStanding(job: BotJob): WorkStanding {
+    try {
+      if (isQualifiedId(job.threadId)) {
+        const there = this.host.remoteStanding?.(job.threadId) ?? { is: 'unknown' as const }
+        // The bot's last word with that computer on this job may be newer than its lists.
+        return there.is === 'unknown' ? { ...there, at: [there.at ?? '', job.updatedAt].sort().at(-1)! } : there
+      }
+      const seen = this.host.jobThread?.(job.threadId)
+      const own = seen && this.jobSeen(job, seen, this.workOn(job.threadId))
+      if (own) return standingOf(own)
+      // Its thread works and nothing says for whom; with nothing going there, its own work does not run either.
+      return seen && standingOf(seen).is === 'not_running' ? { is: 'not_running' } : { is: 'unknown' }
+    } catch (error) {
+      console.warn('how a bot job stands could not be read', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
+      return { is: 'unknown' }
+    }
+  }
+
   /** The one saved ask of the bot, and its attempt, that run `runId` of `threadId` is proven to work on: none when it works on several. */
   private askOfRun(botId: string, threadId: string, runId: string): { ask: string; attempt?: string } | undefined {
     const owners = this.workOn(threadId)?.owners(runId)
@@ -16513,6 +16537,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         workId: row.id,
         title: this.workTitle(row),
         status,
+        standing: ownWorkStanding(row, this.workWaitLookups),
         ...(line.waitsFor ? { waitsFor: line.waitsFor } : {}),
         ...(line.detail ? { doing: `waiting on you · ${line.detail}` } : {}),
         ...(line.wait ? { wait: line.wait } : {}),

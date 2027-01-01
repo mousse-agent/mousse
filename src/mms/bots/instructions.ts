@@ -199,7 +199,7 @@ export function botAllowedText(allowed: BotAllowed, lane?: BotLane, browserOffli
   if (lane === 'chat') lines.push(`In the chat, ${workKinds(allowed.off, [], 'apps on this computer')} are for your work: hand jobs that need them to work. The web and MCP tools you may use here for a quick call.`)
   // A thread the bot starts runs with full access, so it acts on threads only for what its owner asked.
   if (lane === 'chat' && allowed.threads && !off('threads'))
-    lines.push("A job in one of your owner's projects goes to a thread in that project (thread_create): it works in its own worktree on a Git project. Start, message, stop or archive your owner's threads when your owner asks for it, or to carry on a job they asked for. thread_create needs a project ID from thread_list, or null for No project.")
+    lines.push("A job in one of your owner's projects goes to a thread in that project (thread_create): it works in its own worktree on a Git project. Start, message, stop or archive your owner's threads when your owner asks for it, or to carry on a job they asked for. thread_create takes the project's exact name or its ID, or null for No project: don't list projects first when you know the name.")
   else lines.push('Use what is allowed, and groups that name no permission, without asking. Ask with permission_ask only for something marked no.')
   return lines.join('\n')
 }
@@ -380,7 +380,7 @@ export function compactBotAllowedText(allowed: BotAllowed, lane: BotLane, browse
   const lines = ['What your owner allows now (it replaces anything said earlier)', `- Yes: ${yes.join(', ') || 'nothing more'}`, ...(no.length ? [`- No (ask first): ${no.join(', ')}`] : [])]
   if (allowed.sandboxLine && allowed.shell && !off('shell')) lines.push(allowed.sandboxLine)
   if (lane === 'chat') lines.push(`In the chat, ${workKinds(allowed.off, [], 'apps')} are for your work.`)
-  if (lane === 'chat' && !off('threads')) lines.push(`A job in one of your owner's projects goes to a thread there: thread_create kind "thread" with its projectId from thread_list.${allowed.threads ? '' : ' Ask for "use your threads" first.'}`)
+  if (lane === 'chat' && !off('threads')) lines.push(`A job in one of your owner's projects goes to a thread there: thread_create kind "thread" with its exact name (or ID) as projectId.${allowed.threads ? '' : ' Ask for "use your threads" first.'}`)
   lines.push('Groups that name no permission need no asking; ask only for what is marked No.')
   return lines.join('\n')
 }

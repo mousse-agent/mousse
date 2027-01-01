@@ -9,6 +9,7 @@ import { BOT_CHANGELOG } from '../../src/mms/bots/changelog'
 import type { BotModelChange, BotToolHost } from '../../src/mms/bots/seams'
 import type { BotProfileFacts } from '../../src/mms/bots/profile'
 import { watcherMatchProblem } from '../../src/mms/bots/watchers'
+import { standingWords } from '../../src/shared/bots/personal/jobs'
 import { botTools, USE_MODEL_REFUSED, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
@@ -198,7 +199,7 @@ describe('work_start', () => {
   it('gives a piece of work its id as runId, and as workId for a bot that still calls work_note and work_stop by it', async () => {
     const bots = fakeBots('chat', { work: { list: () => SSD_SEARCH } })
     expect((await bots.call('work_start', { title: 'Research', brief: 'Compare three vacuums.' })).value).toMatchObject({ runId: 'w1', workId: 'w1' })
-    expect((await bots.call('work_list', {})).value).toMatchObject({ now: [{ runId: 'w1', workId: 'w1', title: 'SSD search' }] })
+    expect((await bots.call('work_list', {})).value).toMatchObject({ now: [{ runId: 'w1', workId: 'w1', title: 'SSD search', status: standingWords({ is: 'waits', forOwner: true }, { time: String, day: String }) }] })
   })
 
   // The system text decides what a handoff says to the owner; the result once ordered [SILENT] against it.
@@ -210,8 +211,8 @@ describe('work_start', () => {
   })
 })
 
-/** The SSD search, running, as `work_list` lists it. */
-const SSD_SEARCH = { now: [{ workId: 'w1', title: 'SSD search', status: 'running' as const, startedAt: '2026-11-13T10:00:00.000Z', kind: 'work' as const }], recent: [] }
+/** The SSD search, waiting for its owner, as `work_list` lists it. */
+const SSD_SEARCH = { now: [{ workId: 'w1', title: 'SSD search', status: 'paused' as const, standing: { is: 'waits' as const, forOwner: true as const }, startedAt: '2026-11-13T10:00:00.000Z', kind: 'work' as const }], recent: [] }
 
 describe('wake', () => {
   it('work never sets one', async () => {

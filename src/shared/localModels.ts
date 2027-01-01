@@ -36,6 +36,8 @@ export interface LocalModelManifest {
   /** Pinned commit of `repo`, so every download gets the same verified bytes. */
   revision: string
   files: readonly LocalModelFile[]
+  /** One language of a model that comes as a download per language: those with the same `of` show as one model, `name`. */
+  pack?: { of: string; name: string; code: string; language: string }
   /**
    * Figures the model window compares. Each is optional: a missing one shows as a dash and a
    * column nobody fills drops out. Only published or measured figures go here, with their source.

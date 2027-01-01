@@ -215,6 +215,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const name = path.split('/').pop() ?? path
       return { path: `/home/me/.mousse/bots/remote-files/${name}`, name, size: 1 }
     })),
+    // How large such a file is and how it starts, without copying it (`bots.remote.fileInfo`).
+    remoteFileInfo: vi.fn((botId, path) => record('remoteFileInfo', [botId, path], () => ({ size: 1 }))),
     // A folder of another computer's bot's files folder, as that computer lists it (`bots.remote.files`).
     remoteFolder: vi.fn((botId, path) => record('remoteFolder', [botId, path], () => {
       const listed = fake.remoteFolders[`${botId}\n${path}`] ?? { entries: [] }

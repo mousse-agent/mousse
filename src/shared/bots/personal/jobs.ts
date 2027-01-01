@@ -179,6 +179,40 @@ export function jobStateWords(state: BotJobState): string {
   return STATE_WORDS[state] ?? state
 }
 
+/**
+ * How a piece of a bot's work stands now, as its turn is built: read then from what runs it, never kept, and never a
+ * reason for a notice or a wake. `not_running`: nothing of it runs or waits. `unknown`: nothing can be said of it now, as
+ * the computer it runs on can't be read.
+ */
+export interface WorkStanding {
+  is: 'working' | 'queued' | 'subagents' | 'paused' | 'waits' | 'not_running' | 'unknown'
+  /** `queued`: it has what it waited for, and carries on. `waits`: for its owner's answer, and nobody else's. */
+  carriesOn?: true
+  forOwner?: true
+  /** `paused`: why ("by a usage limit"), and whether it goes on by itself; absent when that can't be told. */
+  why?: string
+  byItself?: boolean
+  /** `paused`: when it goes on by itself. `unknown`: when it was last heard from. */
+  at?: string
+}
+
+/** A standing in the words every list of a bot's work uses. `time` and `day` write a moment in the owner's time zone. */
+export function standingWords(standing: WorkStanding, { time, day }: { time(iso: string): string; day(iso: string): string }): string {
+  const { at } = standing
+  switch (standing.is) {
+    case 'working': return 'working'
+    case 'queued': return standing.carriesOn ? 'queued to carry on' : 'queued'
+    case 'subagents': return 'waiting on its subagents'
+    case 'waits': return standing.forOwner ? "waiting for the owner's answer" : 'waiting for a person'
+    case 'not_running': return 'not running'
+    case 'unknown': return `can't check${at ? `, last heard from ${day(at)}` : ''}`
+    case 'paused': {
+      const ends = standing.byItself ? `, goes on by itself${at ? ` at ${time(at)}` : ''}` : standing.byItself === false ? ', until a person continues it' : ''
+      return `paused${standing.why ? ` ${standing.why}` : ''}${ends}`
+    }
+  }
+}
+
 /** Who asked, in words for the bot. */
 export function jobAskerWords(asker: BotJobAsker): string {
   return ASKER_WORDS[asker] ?? 'you'
@@ -190,13 +224,14 @@ export function jobReport(job: BotJob): BotReport {
 }
 
 /**
- * One ledger line for the chat pack: the thread (title, link), how it stands, who asked for what, and the result line.
- * The title and lines are the thread's and the owner's words: framed as data by the pack around them.
+ * One ledger line for the chat pack: the thread (title, link), how it stands (`stands`: now, for one that goes on), who
+ * asked for what, and the result line. The title and lines are the thread's and the owner's words: framed as data by the
+ * pack around them.
  */
-export function ledgerLine(job: BotJob, when: (iso: string) => string): string {
+export function ledgerLine(job: BotJob, when: (iso: string) => string, stands = jobStateWords(job.state)): string {
   const report = jobReport(job)
   const result = report.line ? ` → ${jobLine(report.line, 120)}` : ''
-  return `- "${jobLine(job.title, 80)}" ${report.link} · ${jobStateWords(job.state)} · ${jobAskerWords(job.askedBy)} asked ${when(job.createdAt)}: ${jobLine(job.request, 100)}${result}`
+  return `- "${jobLine(job.title, 80)}" ${report.link} · ${stands} · ${jobAskerWords(job.askedBy)} asked ${when(job.createdAt)}: ${jobLine(job.request, 100)}${result}`
 }
 
 /** The ledger block's heading. */

@@ -1,4 +1,5 @@
 import { appendedAttachedFilesMarker, formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
+import { withoutQuoteSourcesNote } from '../../shared/quoteSources'
 import { parseRef } from '../../shared/ref'
 import { unqualifyId } from '../../shared/threadRef'
 
@@ -20,10 +21,13 @@ export function withSentFileNames(text: string, names: readonly string[]): strin
  * Whether `saved`, a user message in the transcript, is the message shown as `shown` since it was sent: the same text,
  * or, for a message whose files the other computer names (`shown` ends in a marker naming files without paths), the same
  * text followed by a marker naming the same files, in the same order, each with its path there. A thread link or bot tag
- * matches whether or not it names its computer.
+ * matches whether or not it names its computer, and the note of where its quotes are from counts for nothing: the queue
+ * lists a message without it, as does a computer too old to take it.
  */
-export function sameSentMessage(shown: string, saved: string): boolean {
-  if (shown === saved) return true
+export function sameSentMessage(shownAsSent: string, savedAsSent: string): boolean {
+  if (shownAsSent === savedAsSent) return true
+  const shown = withoutQuoteSourcesNote(shownAsSent)
+  const saved = withoutQuoteSourcesNote(savedAsSent)
   if (HAS_MOUSSE_LINK.test(shown) || HAS_MOUSSE_LINK.test(saved)) return sameSentFiles(withPlainLinks(shown), withPlainLinks(saved))
   return sameSentFiles(shown, saved)
 }

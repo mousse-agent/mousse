@@ -967,15 +967,18 @@ export class FakeHelper {
   probeMs?: number
   /** Requests held, by op, until a test lets them through (`hold`). */
   private readonly gates = new Map<string, Array<Record<string, any>>>()
+  private readonly passes = new Map<string, number>()
   /**
    * Holds every `op` request this helper gets (not taken up, not in `requests`) until the returned function lets
    * them through, in order: a test orders what happens around one without timers. `held(op)` counts those waiting.
    * A helper killed meanwhile drops them, as a real one's process takes them with it: let through, a held `join`
    * would still reach the other computer and could be the request its owner allows instead of the restarted one's.
+   * The first `past` requests go through.
    */
-  hold(op: string): () => void {
+  hold(op: string, past = 0): () => void {
     const waiting: Array<Record<string, any>> = []
     this.gates.set(op, waiting)
+    this.passes.set(op, past)
     return () => {
       if (this.gates.get(op) === waiting) this.gates.delete(op)
       for (const message of waiting.splice(0)) if (this.alive) this.request(message)
@@ -1468,7 +1471,9 @@ export class FakeHelper {
       }
       const message = JSON.parse(body.toString('utf8')) as Record<string, any>
       const gate = this.gates.get(String(message.op))
-      if (gate) {
+      const past = this.passes.get(String(message.op)) ?? 0
+      if (gate && past) this.passes.set(String(message.op), past - 1)
+      else if (gate) {
         gate.push(message)
         continue
       }

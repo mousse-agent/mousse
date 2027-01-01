@@ -1,4 +1,5 @@
-import type { LocalModelManifest, LocalModelStatus } from './localModels'
+import type { LocalModelFile, LocalModelManifest, LocalModelStatus } from './localModels'
+import { TINYASR_PACKS, TINYASR_REVISION, type TinyAsrPack } from './tinyasrPacks'
 
 /**
  * Dictation: the composer's microphone button records speech and types the transcript into the
@@ -26,7 +27,7 @@ export type LocalSttModelId =
   | 'parakeet-tdt-0.6b-v2'
   | 'whisper-small'
   | 'cohere-transcribe-2-nano'
-  | 'tinyasr-en-es-it-pt'
+  | `tinyasr-${string}`
 
 interface LocalSttModelBase extends LocalModelManifest {
   id: LocalSttModelId
@@ -104,7 +105,7 @@ export interface CohereAsrSttModel extends LocalSttModelBase {
 }
 
 /**
- * A TinyASR (Telegram) language pack run by the TinyASR library compiled to WebAssembly
+ * One language of a TinyASR (Telegram) pack, run by the TinyASR library compiled to WebAssembly
  * (`tinyasrRecognizer.ts`). The library needs the pack and the Silero voice-activity model from the
  * same repository, both stored unpacked from their `.gz` copies.
  */
@@ -114,8 +115,8 @@ export interface TinyAsrSttModel extends LocalSttModelBase {
   recognizer: string
   /** Silero VAD (`.onnx`) the library detects pauses with. */
   voiceActivity: string
-  /** Language codes the pack names, in its order; the first is used when the chosen one is missing. */
-  languages: readonly string[]
+  /** The language it recognizes, by the code the pack names. */
+  language: string
 }
 
 export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel | CohereAsrSttModel | TinyAsrSttModel
@@ -455,44 +456,45 @@ export const COHERE_TRANSCRIBE_2_NANO: CohereAsrSttModel = {
   ]
 }
 
-/**
- * TinyASR English, Spanish, Italian and Portuguese, the official int4 pack from Telegram's
- * `TelegramMessenger/TinyASR`. Punctuation and capitals. The library takes one language per pass and
- * never detects it: dictation uses the language chosen in Settings when the pack has it, else English.
- */
-export const TINYASR_EN_ES_IT_PT: TinyAsrSttModel = {
-  id: 'tinyasr-en-es-it-pt',
-  label: 'TinyASR English, Spanish, Italian, Portuguese',
-  description: '4 languages, smallest download',
-  // The model card's English figure is FLEURS (7.8), not the leaderboard sets, so none is shown.
-  compare: { languages: { count: 4 } },
-  // Counted from the float32 checkpoint (checkpoints/float32/en-es-it-pt); Mousse runs its int4 pack.
-  parameters: '66M',
-  license: 'Apache-2.0',
-  homepage: 'https://huggingface.co/TelegramMessenger/TinyASR',
-  repo: 'TelegramMessenger/TinyASR',
-  revision: '0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239',
-  runtime: 'tinyasr',
-  sampleRate: 16000,
-  maxSegmentSeconds: 30,
-  recognizer: 'models/en-es-it-pt.tzf',
-  voiceActivity: 'models/silero_vad.onnx',
-  languages: ['en', 'es', 'it', 'pt'],
-  files: [
-    {
-      path: 'models/silero_vad.onnx',
-      size: 2204103,
-      sha256: 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31',
-      packed: { path: 'models/silero_vad.onnx.gz', size: 1936861, sha256: '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13', encoding: 'gzip' }
-    },
-    {
-      path: 'models/en-es-it-pt.tzf',
-      size: 36923569,
-      sha256: '93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3',
-      packed: { path: 'models/en-es-it-pt.tzf.gz', size: 32201841, sha256: '7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20', encoding: 'gzip' }
-    }
-  ]
+/** Detects pauses for every TinyASR pack. */
+const SILERO_VAD: LocalModelFile = {
+  path: 'models/silero_vad.onnx',
+  size: 2204103,
+  sha256: 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31',
+  packed: { path: 'models/silero_vad.onnx.gz', size: 1936861, sha256: '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13', encoding: 'gzip' }
 }
+
+/**
+ * TinyASR, the official int4 packs from Telegram's `TelegramMessenger/TinyASR`: one model per language, as the
+ * library recognizes exactly one per pass and never detects it. Languages of one pack share its file, which
+ * `LocalModelManager` downloads and stores once. Punctuation and capitals.
+ */
+const tinyAsrModels = (pack: TinyAsrPack): TinyAsrSttModel[] =>
+  Object.entries(pack.languages).map(([code, language]) => {
+    const recognizer = `models/${pack.name}.tzf`
+    return {
+      id: `tinyasr-${code.toLowerCase().replace('_', '-').replace('å', 'a')}`,
+      label: `TinyASR ${language}`,
+      description: `${language} with punctuation`,
+      // The model card gives FLEURS and Common Voice figures, not the leaderboard sets, so none is shown.
+      compare: { languages: { count: 1, name: language } },
+      pack: { of: 'tinyasr', name: 'TinyASR', code, language },
+      parameters: `${pack.parameters}M`,
+      license: 'Apache-2.0',
+      homepage: 'https://huggingface.co/TelegramMessenger/TinyASR',
+      repo: 'TelegramMessenger/TinyASR',
+      revision: TINYASR_REVISION,
+      runtime: 'tinyasr',
+      sampleRate: 16000,
+      maxSegmentSeconds: 30,
+      recognizer,
+      voiceActivity: SILERO_VAD.path,
+      language: code,
+      files: [SILERO_VAD, { path: recognizer, size: pack.size, sha256: pack.sha256, packed: { path: `${recognizer}.gz`, size: pack.packedSize, sha256: pack.packedSha256, encoding: 'gzip' } }]
+    }
+  })
+
+export const TINYASR_MODELS: readonly TinyAsrSttModel[] = TINYASR_PACKS.flatMap(tinyAsrModels)
 
 /** `verbatim` keeps fillers and repetitions; `clean` drops them. */
 export type CoherePromptStyle = 'verbatim' | 'clean'
@@ -560,7 +562,7 @@ export const LOCAL_STT_MODELS: readonly LocalSttModel[] = [
   PARAKEET_TDT_06B_V2,
   WHISPER_SMALL,
   COHERE_TRANSCRIBE_2_NANO,
-  TINYASR_EN_ES_IT_PT
+  ...TINYASR_MODELS
 ]
 
 /** Suggested first in the model dialog: the fewest wrong words in English, with punctuation. */

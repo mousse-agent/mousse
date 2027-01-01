@@ -3,7 +3,7 @@ import { LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, type DictationSelection } f
 import type { LocalModelStatus } from '../src/shared/localModels'
 import type { ReadAloudSelection } from '../src/shared/readAloud'
 import { onlineVoiceAbility, speaks, tellVoiceAbility, type VoiceModel } from '../src/shared/voiceModels'
-import { PHONE_SPEECH_AUDIO_PART_BYTES, SPEECH_HOST_MAX_MESSAGE_BYTES, type PhoneSpeechAudioPart, type PhoneSpeechKind, type PhoneSpeechOptions, type SpeechJobInput } from '../src/shared/speechRelay'
+import { everyLocalModel, PHONE_SPEECH_AUDIO_PART_BYTES, SPEECH_HOST_MAX_MESSAGE_BYTES, type PhoneSpeechAudioPart, type PhoneSpeechKind, type PhoneSpeechOptions, type SpeechJobInput } from '../src/shared/speechRelay'
 import { base64ToBytes, bytesToBase64, encodeWav } from '../src/renderer/speechRelay/audioEncoding'
 import { markdownToSpeechText } from '../src/renderer/readAloud/speechText'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../src/renderer/speechRelay/phoneSpeechJobs'
@@ -145,6 +145,24 @@ describe('phone speech jobs', () => {
     }
     expect(await answer(20)).toEqual([20, 1000])
     expect(await answer(230)).toEqual([230, undefined])
+  })
+
+  it('offers a model that comes per language once, with room left for a long list of online models', async () => {
+    const states = Object.fromEntries(['tinyasr-en', 'tinyasr-hi'].map((id) => [id, { status: 'downloaded' as const }]))
+    const online = Array.from({ length: 150 }, (_, index) => ({ ...LISTENS, modelId: `maker/a-listening-model-${index}`, label: `Maker: A Listening Model ${index}` }))
+    const fake = fakeDeps({ states, onlineModels: async () => online })
+    fake.deps.setDictationSelection({ source: 'local', modelId: 'tinyasr-hi', label: 'TinyASR Hindi' })
+    const offer = (await runPhoneSpeechJob(job('options', 'dictation'), fake.deps, io().io)) as PhoneSpeechOptions
+    expect(JSON.stringify(offer).length).toBeLessThan(SPEECH_HOST_MAX_MESSAGE_BYTES)
+    const family = offer.local.filter(({ languages }) => languages)
+    expect(family).toMatchObject([{ id: 'tinyasr-hi', label: 'TinyASR', description: '73 languages', state: { status: 'downloaded' } }])
+    const language = (name: string) => family[0]!.languages!.find((entry) => entry.language === name)
+    expect(language('Hindi')).toEqual({ id: 'tinyasr-hi', language: 'Hindi', bytes: 0, state: { status: 'downloaded' } })
+    // Russian came in the same file as English.
+    expect(language('Russian')).toEqual({ id: 'tinyasr-ru', language: 'Russian', bytes: 0 })
+    expect(language('Tamil')!.bytes).toBeGreaterThan(20e6)
+    // Another computer reads every language as a model of its own again.
+    expect(everyLocalModel(offer.local).map(({ id, label }) => [id, label]).sort()).toEqual(LOCAL_STT_MODELS.map(({ id, label }) => [id, label]).sort())
   })
 
   // A phone uses the first of `providers` by itself when no dictation model is chosen, also one installed long ago.
@@ -589,6 +607,17 @@ describe('phone speech jobs', () => {
         expect(await runPhoneSpeechJob(fromPhone(job('speak', 'readAloud', { text: 'Hello.' })), fake.deps, io().io)).toEqual({ ok: true })
         left.abort()
       })
+    })
+
+    it('tells a phone the language of the model it asks the chosen computer for, never of the one that computer uses itself', async () => {
+      const fake = routed({ 'speech.options': { ok: true, takesModel: true, local: [], providers: [], selection: { source: 'local', modelId: 'whisper-base', label: 'Whisper Base' }, language: 'fr' } })
+      const asked = async (modelId: string, label: string) => {
+        fake.setPreferences({ remoteModels: { [MAC]: { dictation: { model: { source: 'local', modelId }, label } } } })
+        const { selection, language } = (await runPhoneSpeechJob(fromPhone(job('options', 'dictation')), fake.deps, io().io)) as PhoneSpeechOptions
+        return [selection?.modelId, language]
+      }
+      expect(await asked('tinyasr-hi', 'TinyASR Hindi')).toEqual(['tinyasr-hi', undefined])
+      expect(await asked('whisper-base', 'Whisper Base')).toEqual(['whisper-base', 'fr'])
     })
 
     it('sends a warm-up on to the chosen computer and words its refusal for the phone', async () => {

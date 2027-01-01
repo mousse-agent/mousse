@@ -31,6 +31,8 @@ export interface RemoteListsPort {
   projectLists?(): ComputerProjectList[]
   /** The status of the other computers' threads that are not idle, by qualified thread id. */
   activity(): ThreadActivitySnapshot
+  /** Whether the lists of `node` are what it shows now, and not an earlier copy of them or none. */
+  live(node: string): boolean
   /** The name a listed computer goes by (its Net node id), when it is listed. */
   computerName?(node: string): string | undefined
   /**

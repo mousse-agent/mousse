@@ -2,6 +2,7 @@ import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
 import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
 import type { GitSetup } from '../shared/gitSetup'
 import type { LocalFilePreview } from '../shared/filePreview'
+import type { FileStart } from '../shared/fileStart'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { GROUP_CONSENT_METHODS } from '../shared/groupPermissions'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
@@ -1133,8 +1134,8 @@ const api = {
     showInFolder: (path: string): Promise<void> => invoke('localFiles:showInFolder', path),
     /** Saves a copy where the person picks; the path it was saved to, or null when they closed the dialog. */
     saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path),
-    /** The file's size and write time. */
-    stamp: (path: string): Promise<{ size: number; mtimeMs: number }> => invoke('localFiles:stamp', path),
+    /** The file's size and write time, and with `start` how it starts, for its card. */
+    stamp: (path: string, start?: boolean): Promise<{ size: number; mtimeMs: number; start?: FileStart }> => invoke('localFiles:stamp', path, start),
     /** Whether a file a person sent, kept with its thread at this path, was removed to free space. */
     removed: (path: string): Promise<boolean> => invoke('localFiles:removed', path),
     /**

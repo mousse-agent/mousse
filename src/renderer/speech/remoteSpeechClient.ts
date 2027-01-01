@@ -1,5 +1,6 @@
 import type { LocalModelState } from '../../shared/localModels'
 import {
+  everyLocalModel,
   PHONE_SPEECH_MAX_TEXT_BYTES,
   PHONE_SPEECH_METHODS,
   type NamedSpeechModel,
@@ -126,8 +127,10 @@ export async function fetchRemoteSpeechOptions(
   model?: PhoneSpeechChoice
 ): Promise<PhoneSpeechOptions> {
   const ask = (params: Record<string, unknown>) => remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.options, params, { signal })
-  const read = async (params: Record<string, unknown>) =>
-    unwrapSpeechAnswer<PhoneSpeechOptions>(await ask(params), 'Could not read speech settings from the remote computer.')
+  const read = async (params: Record<string, unknown>) => {
+    const offer = unwrapSpeechAnswer<PhoneSpeechOptions>(await ask(params), 'Could not read speech settings from the remote computer.')
+    return { ...offer, local: everyLocalModel(offer.local) }
+  }
   if (!model) return read({ kind })
   try {
     return await read({ kind, model })
