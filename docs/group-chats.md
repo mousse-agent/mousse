@@ -442,7 +442,8 @@ A bot answers a question once, and only as it stands (`GroupResponders.ts`). Eac
 bot read, and the Group's server takes it for no others.
 
 - **Edited while the bot works:** what it wrote is thrown away and it reads the question again, if the new words still
-  name it. The same when an earlier message it was given is edited or removed.
+  name it. The same when an earlier message it was given is edited or removed, also one of
+  another channel: before it acts or posts it looks at those again.
 - **Removed:** nothing more is posted, also of an answer in several messages. After an edit the rest of those still comes.
 - **Edited after the answer:** no bot starts. The answer says "Answered before the question was edited".
 - **Asked by another bot:** all this goes for the message it began with too.

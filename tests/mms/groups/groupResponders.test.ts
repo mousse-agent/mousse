@@ -1707,6 +1707,50 @@ describe.each([['', false], [' and after a restart', true]])('a waiting answer%s
   expect(group.texts()).toEqual([])
 }))
 
+describe('words of another channel that are others by now', () => {
+  const said = (given?: { text: string }) => ['first', 'second'].find((word) => given?.text.includes(`secret ${word}`)) ?? 'nothing'
+  /** Nothing tells the bot of it: it looks before it acts or posts. */
+  const change = (text?: string) => Object.assign(group.history[0]!, text === undefined ? { text: '', removed: { by: ANN, at: 1 } } : { text, version: hex(7999) })
+
+  it.each([
+    ['edited', 'secret second', 'second', false], ['removed', undefined, 'nothing', false],
+    ['edited, and Mousse restarted', 'secret second', 'second', true], ['removed, and Mousse restarted', undefined, 'nothing', true]
+  ] as const)('are never posted: %s before the answer went out', async (_, now, answer, restarted) => {
+    const { botId, responders } = await withTools(async ({ given }) => said(given))
+    await readsGeneral(botId, responders)
+    group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret first' }]
+    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+    group.mention(botId, ME, 'q')
+    await settled()
+    change(now)
+    if (restarted) {
+      responders.stop()
+      reads = new ChannelReads({ groups: group.service, owner: () => account, root: join(root, '..', 'access'), codec: () => vault })
+      open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+      await settled()
+    }
+    group.before = () => undefined
+    for (const one of running) one.wake()
+    for (let n = 0; n < 3; n++) await settled()
+    expect(group.texts()).toEqual([answer])
+  })
+
+  it('are looked at before the bot does something outside the Group', async () => {
+    const told: (string | undefined)[] = []
+    const { botId, responders } = await withTools(async ({ given, act }) => {
+      if (!told.length) change('secret second')
+      told.push(await act())
+      return said(given)
+    })
+    await readsGeneral(botId, responders)
+    group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret first' }]
+    group.mention(botId, ME, 'q')
+    for (let n = 0; n < 3; n++) await settled()
+    expect(told).toEqual([expect.stringContaining('Nothing was sent'), undefined])
+    expect(group.texts()).toEqual(['second'])
+  })
+})
+
 it('gives a bot nothing of other channels while the client can’t guard a post, and answers without them where the server can’t', async () => {
   const { botId, asked, responders } = await withTools(async ({ given }) => (given?.text.includes('secret') ? 'it is secret' : 'hello'))
   await readsGeneral(botId, responders)

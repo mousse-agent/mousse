@@ -5,6 +5,7 @@ import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { lineOf } from '../bots/earlierMessages'
+import type { ReadElsewhere } from '../bots/responderWire'
 import { refusal } from '../bots/responderWire'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import { CONTROL } from '../rollups/ChannelRollups'
@@ -37,8 +38,9 @@ export type ReadApproval = {
   opId: string
 }
 /** For one question. `carries`: it tells anything of other channels, also only that one is there. `others`: some are not the owner's or the bot's own
- * words. `people`: some are neither those nor another bot's of the same owner. */
-export type ReadWords = { text: string; carries: boolean; others: boolean; people: boolean }
+ * words. `people`: some are neither those nor another bot's of the same owner. `read`: what the text gives, with the version of
+ * each one's words. An answer made with it holds only while they stay these. */
+export type ReadWords = { text: string; carries: boolean; others: boolean; people: boolean; read: ReadElsewhere[] }
 
 /** The bot that made the Group, in a turn its owner's own words began: it reads all its owner does (`GroupCreators`). */
 export type ReadAsCreator = { memberId: string; channelId: string; still(): boolean }
@@ -150,12 +152,14 @@ export class ChannelReads {
     let people = false
     const mine = new Set(seen.info.bots.filter((bot) => bot.ownerMemberId === reader.memberId).map((bot) => bot.botId))
     const parts: string[] = []
+    const read: ReadElsewhere[] = []
     for (const channelId of open) {
       const { messages, older } = await this.newest(groupId, channelId, seen.info, botId, Math.floor(MAX_BYTES / open.length), guard)
       others ||= messages.some(({ message }) => message.botId ? message.botId !== botId
         : message.memberId !== reader.memberId || isScheduledSummary(message.text))
       people ||= messages.some(({ message }) => message.botId ? !mine.has(message.botId)
         : message.memberId !== reader.memberId || isScheduledSummary(message.text))
+      read.push(...messages.map(({ message }): ReadElsewhere => [channelId, message.messageId, message.version]))
       parts.push(JSON.stringify({ channel: seen.channels.get(channelId)!.name, messages: messages.length, ...(older ? { older: true } : {}) }), ...messages.map(({ line }) => line))
     }
     const now = await this.deps.groups.call('groups.info', { groupId }, undefined, false, guard)
@@ -168,7 +172,7 @@ export class ChannelReads {
       ...(open.length < all.length ? ['You can\'t read some of the channels you usually can right now. If they matter to the answer, say so.'] : [])
     ].join('\n')
     // A name, a count or that a channel is closed is told too: whoever joins now may not know of it.
-    return { carries: text !== '', others, people, text }
+    return { carries: text !== '', others, people, text, read }
   }
 
   /** Carries out what the owner approved. Repeated under its operation ID it changes nothing. */
@@ -307,14 +311,17 @@ export class ChannelReads {
   private async newest(groupId: string, channelId: string, info: GroupInfo, self: string, most: number, guard: GroupSendGuard) {
     const messages: { message: GroupMessage; line: string }[] = []
     let bytes = 0
+    let looked = 0
     for (let before: string | undefined; ; ) {
       // Unlike `groups.open` this marks nothing as read.
       const page = await this.deps.groups.call('groups.history', { groupId, channelId, ...(before === undefined ? {} : { before }) }, undefined, false, guard)
       for (const message of [...page.messages].reverse()) {
+        // Each counts, also one that is left out, so the number of reads has an end.
+        if (looked++ === MAX_MESSAGES) return { messages, older: true }
         if (message.removed || CONTROL.test(message.text)) continue
         const line = lineOf(message, info, self)
         bytes += Buffer.byteLength(line)
-        if (messages.length === MAX_MESSAGES || bytes > most) return { messages, older: true }
+        if (bytes > most) return { messages, older: true }
         messages.unshift({ message, line })
       }
       if (!page.older) return { messages, older: false }

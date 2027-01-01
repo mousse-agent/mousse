@@ -20,7 +20,7 @@ import type { ChannelReads, ReadAsCreator, ReadWords } from '../access/ChannelRe
 import type { CreatorProof, GroupCreators } from '../creator/GroupCreators'
 import { ResponderStore } from './responderStore'
 import { isScheduledSummary } from '../rollups/summaryFormat'
-import { mentionsPage, operation, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type Read, type SavedAs } from './responderWire'
+import { mentionsPage, operation, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type ReadElsewhere, type SavedAs } from './responderWire'
 
 /** The Group's own word on who may ask, which holds while `still`. */
 type Authority = {
@@ -173,7 +173,7 @@ const NO_LOOKS = new Set<unknown>(['unsupported', 'method_not_available', 'updat
 const REFUSED = new Set<unknown>(['access_denied', 'invalid_request', 'id_conflict', 'limit'])
 const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
 
-const ELSEWHERE_UNREAD: ReadWords = { text: 'The other channels you can read could not be read this time. If they matter to the answer, say so.', others: false, people: false, carries: false }
+const ELSEWHERE_UNREAD: ReadWords = { text: 'The other channels you can read could not be read this time. If they matter to the answer, say so.', others: false, people: false, carries: false, read: [] }
 /** The question is over for this bot: it was removed, or the bot answered it before. */
 const OVER = new Set<unknown>(['question_removed', 'question_answered'])
 
@@ -1269,8 +1269,8 @@ export class GroupResponders {
           row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash || filesDigest(row.files) !== attached) : !goesOn) return this.passed(row ? 'the question changed' : 'the question is not listed')
       if (row && row.allowed === undefined) return this.unsure(run, row, !!old)
       if (row && row.allowed !== true) return this.passed('not allowed')
-      if (old?.read && !goesOn) {
-        await this.sameWords(run, old.read)
+      if ((old?.read || old?.elsewhere) && !goesOn) {
+        await this.sameWords(run, old)
         if (!still()) continue
       }
       const { personal } = run.kept
@@ -1377,11 +1377,17 @@ export class GroupResponders {
   }
 
   /** Throws `Changed` when one of these messages was edited or removed since. One that is no longer kept was not. */
-  private async sameWords(run: Run, read: readonly Read[]): Promise<void> {
-    const { groupId, channelId } = run.kept
-    const { messages } = await this.deps.groups.call('groups.messages.get', { groupId, channelId, messageIds: read.map(([id]) => id) }, undefined, false, this.guard(run))
-    const was = new Map(read)
-    if (messages.some(({ messageId, version, removed }) => removed || version !== was.get(messageId))) throw new Changed()
+  private async sameWords(run: Run, { read = [], elsewhere = [] }: Pick<Pending, 'read' | 'elsewhere'>): Promise<void> {
+    const { groupId, channelId: own } = run.kept
+    const channels = new Map<string, Map<string, string>>()
+    for (const [channelId, id, version] of [...read.map(([id, version]): ReadElsewhere => [own, id, version]), ...elsewhere])
+      channels.set(channelId, (channels.get(channelId) ?? new Map<string, string>()).set(id, version))
+    for (const [channelId, was] of channels) {
+      const { messages } = await this.deps.groups.call('groups.messages.get', { groupId, channelId, messageIds: [...was.keys()] }, undefined, false, this.guard(run))
+        // A channel its owner can't open any more gives nothing either: the question is answered anew, without it.
+        .catch((error: unknown) => { throw channelId !== own && codeOf(error) === 'access_denied' ? new Changed() : error })
+      if (messages.some(({ messageId, version, removed }) => removed || version !== was.get(messageId))) throw new Changed()
+    }
   }
 
   /**
@@ -1554,7 +1560,7 @@ export class GroupResponders {
     const current: Pending = {
       cursor, messageId, version, memberId, ...(botId ? { botId, askerId } : {}), ...(parentId ? { parentId } : {}), ...((mine && delegated) || passedOn ? { delegated: true as const } : {}), ...(apart ? { apart } : {}),
       asks: asks + 1, proof: elsewhere?.carries && allowed.carrying ? { ...allowed.proof, grant: allowed.carrying } : allowed.proof,
-      ...(earlier?.read.length ? { read: earlier.read } : {})
+      ...(earlier?.read.length ? { read: earlier.read } : {}), ...(elsewhere?.read.length ? { elsewhere: elsewhere.read } : {})
     }
     this.commit(run, { pending: current })
 
@@ -1621,9 +1627,9 @@ export class GroupResponders {
   private async act(run: Run, question: Asked, stop: AbortController, still: () => boolean): Promise<string | undefined> {
     const unknown = "Nothing was sent: Mousse can't check the Group now."
     if (stop.signal.aborted || !still()) return unknown
-    const { acted, read } = run.kept.pending!
+    const { acted, read, elsewhere } = run.kept.pending!
     try {
-      if (!acted && read) await this.sameWords(run, read)
+      if (!acted) await this.sameWords(run, { read, elsewhere })
       await this.check(run, question)
     } catch (error) {
       const changed = error instanceof Changed || codeOf(error) === 'question_changed'
