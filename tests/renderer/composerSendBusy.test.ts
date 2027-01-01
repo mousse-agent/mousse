@@ -125,6 +125,23 @@ describe('the composer follows what a send did', () => {
     expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['m-1'])
   })
 
+  it('shows a message in the queue only as soon as the service lists it there, before its send answers', async () => {
+    // The reply shows complete, but its turn still ends there: the service queues the message and says so first.
+    const sendToThread = vi.fn((_threadId: string, _request: { requestId: string }) => new Promise(() => undefined))
+    orchestrator.sendToThread = sendToThread
+    await mount()
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await send('Second message')
+    expect(useAppStore.getState().messages.map((message) => message.content)).toEqual(['First message', 'Second message'])
+    await act(async () => {
+      for (const listener of listeners['queue.onUpdated'] ?? []) {
+        listener({ threadId: 'thread-a', items: [{ id: 'queue-1', threadId: 'thread-a', content: 'Second message', clientRequestId: sendToThread.mock.calls[0]![1].requestId, enqueuedAt: new Date().toISOString(), order: 1, intent: 'normal', state: 'pending', source: 'gui' }] })
+      }
+    })
+    expect([...host.querySelectorAll('.test-queue li')].map((item) => item.textContent)).toEqual(['Second message'])
+    expect(useAppStore.getState().messages.map((message) => message.content)).toEqual(['First message'])
+  })
+
   it('queues a message sent while the earlier prompt is on its way, before the thread reports its turn', async () => {
     const now = new Date().toISOString()
     // The first prompt's send answers when its turn ends; the second is queued behind it.

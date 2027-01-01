@@ -787,7 +787,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<SendingQueueItem[]>([])
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
-  const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void; steerPreviewId?: string | null }>())
+  const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void; copyId?: string | null }>())
   // Sends the person took away here before their computer answered, by request id, each with what gives that id up. One
   // its queue lists after all is taken out there too, so it never runs beside the copy they sent again.
   const withdrawnSends = useRef(new Map<string, () => void>())
@@ -820,7 +820,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (sent && sent.threadId === id) {
         sent.observed = true
         sent.onObserved?.()
-        if (sent.steerPreviewId) pane.getState().dropMessage(id, sent.steerPreviewId)
+        // The queue shows it from now on (a steer: the reply does), so its copy in the transcript goes in the same paint.
+        if (sent.copyId) pane.getState().dropMessage(id, sent.copyId)
       }
     }
     if (items.length) setOptimisticQueueItems((current) => {
@@ -1534,7 +1535,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       let signature = ''
       let requestId = ''
-      let pendingQueue: { threadId: string; observed: boolean; onObserved: () => void; steerPreviewId: string | null } | undefined
+      let pendingQueue: { threadId: string; observed: boolean; onObserved: () => void; copyId: string | null } | undefined
       const node = parseQualifiedId(targetThreadId ?? '')?.node
       // A queued copy is never locked for as long as its computer stays silent: after a moment it says so, and the person
       // can remove it or take its text back. Its answer, when it comes, then changes nothing here.
@@ -1585,7 +1586,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         let admittedAgain: (() => void) | undefined
         pendingQueue = targetThreadId ? {
           threadId: targetThreadId, observed: false, onObserved: () => { admit(); admittedAgain?.() },
-          steerPreviewId: steeringNow ? optimisticMessageId : null
+          copyId: optimisticMessageId
         } : undefined
         if (pendingQueue) sendsAwaitingQueue.current.set(sentId, pendingQueue)
         withdrawnSends.current.delete(sentId)
@@ -2464,8 +2465,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               return pane.getState().profileId === profileId
             },
             arrived: async () =>
-              (stillVisible() ? pane.getState().messages : await window.mousse.orchestrator.getMessages(steerThread)).some((message) => message.role === 'user' && !message.id.startsWith('optimistic:') && !seenBefore.has(message.id) && message.content.trim() === sentTrimmed) ||
-              (await window.mousse.queue.list(steerThread)).some((item) => item.content.trim() === sentTrimmed),
+              (stillVisible() ? pane.getState().messages : await window.mousse.orchestrator.getMessages(steerThread)).some((message) => message.role === 'user' && !message.id.startsWith('optimistic:') && !seenBefore.has(message.id) && sameSentMessage(sentTrimmed, message.content.trim())) ||
+              (await window.mousse.queue.list(steerThread)).some((item) => sameSentMessage(sentTrimmed, item.content.trim())),
             dropOptimistic: dropSteer
           }).then((outcome) => {
             if (outcome === 'missing') {
