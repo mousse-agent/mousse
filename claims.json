@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bots-skip-owner-coding-rules",
-      "session": "pc-0db3bc-7a0df3",
-      "machine": "pc-0db3bc",
-      "branch": "bots-skip-owner-coding-rules",
-      "paths": [
-        "src/mms/harness/vendors/codex"
-      ],
-      "claimedAt": "2027-01-01T06:38:40.135Z",
-      "expiresAt": "2027-01-01T08:38:40.135Z"
-    },
-    {
       "task": "fix/phone-voice-waiting-sound",
       "session": "pc-edd4ed-eaa1c4",
       "machine": "pc-edd4ed",
