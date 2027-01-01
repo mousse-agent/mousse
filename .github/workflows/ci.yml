@@ -329,18 +329,13 @@ jobs:
       matrix:
         include:
           - part: connections
-            clipboard: true
             tests: >-
-              tests/claudeSubscriptionProvider.test.ts
               tests/net/transports/ssh.test.ts
               tests/net/ssh/bootstrap.test.ts
               tests/net/ssh/bootstrapRecovery.test.ts
+              tests/net/ssh/bootstrapSetup.test.ts
               tests/net/ssh/knownHosts.test.ts
               tests/net/ssh/shellQuote.test.ts
-              tests/threadDbNonblocking.test.ts
-              tests/threadDbStore.test.ts
-              tests/threadDbWorker.test.ts
-              tests/threadSqliteStorage.test.ts
           - part: processes
             tests: >-
               tests/gitSpawnWorker.test.ts
@@ -355,8 +350,14 @@ jobs:
               tests/platformWindowsPackageQualification.test.ts
               tests/restoreCommands.test.ts
               tests/worktreeCompletion.test.ts
-          - part: worktrees
+          - part: threads
+            clipboard: true
             tests: >-
+              tests/claudeSubscriptionProvider.test.ts
+              tests/threadDbNonblocking.test.ts
+              tests/threadDbStore.test.ts
+              tests/threadDbWorker.test.ts
+              tests/threadSqliteStorage.test.ts
               tests/threadWorkspace.test.ts
               tests/threadWorktreeToggle.test.ts
     steps:
