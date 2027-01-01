@@ -764,6 +764,90 @@ describe('what the Groups client can’t do yet', () => {
     expect(did).toEqual(['reads'])
   })
 
+  it.each([[1, 2_000], [2, 6_000]])('one whose client ends right after the yes and fails to start %s times goes on by the client’s own word, with no other help', async (failing, after) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const clients = new AnsweringClients()
+    // As `MmsProfileServices` wires it.
+    const service = new GroupService('studio', 'profile-root', (reason) => { if (reason === 'list') setups.ready() }, clients.start)
+    try {
+      let ended = false
+      asks = async (groupId, waits) => {
+        if (waits && !ended) {
+          ended = true
+          clients.failing = failing
+          clients.die()
+        }
+        return { reads: await service.offersIn(groupId, 'groups.bots.reply.guarded', waits), sums: false, work: false }
+      }
+      offers = can
+      world.exists = true
+      const shown = await setups.propose('lead', plan({ group: { groupId: GROUP }, sections: reading }))
+      await setups.approve({ setupId: shown.setupId, digest: shown.digest })
+      await idle()
+      expect(setups.list('lead')[0]!.state).toBe('running')
+      expect(world.writes).toEqual([])
+      await vi.advanceTimersByTimeAsync(after)
+      await idle()
+      expect(setups.list('lead')[0]!.state).toBe('done')
+      expect(did).toEqual(['reads'])
+    } finally {
+      vi.useRealTimers()
+      await service.close()
+    }
+  })
+
+  it.each([['nothing of the Group answers', true], ['only the watch fails', false]])('one whose server goes away right after the yes goes on once it is back, with nobody else watching: %s', async (_, all) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const clients = new AnsweringClients()
+    const service = new GroupService('studio', 'profile-root', (reason) => { if (reason === 'list') setups.ready() }, clients.start)
+    const { call } = world.groups
+    // The plan and the yes read the Group once each. The server goes as the setup begins.
+    let infos = 0
+    world.groups = {
+      call: async (method: string, input: any) => {
+        if (method === 'groups.info' && ++infos === 3) clients.away = true
+        if (clients.away && all) throw no('unavailable')
+        return call(method, input)
+      },
+      watch: service.watch.bind(service), unwatch: service.unwatch.bind(service)
+    } as never
+    asks = async (groupId, waits) => ({ reads: await service.offersIn(groupId, 'groups.bots.reply.guarded', waits), sums: false, work: false })
+    try {
+      offers = can
+      world.exists = true
+      start()
+      const shown = await setups.propose('lead', plan({ group: { groupId: GROUP }, sections: reading }))
+      await setups.approve({ setupId: shown.setupId, digest: shown.digest })
+      for (let minute = 0; minute < 10; minute++) {
+        await vi.advanceTimersByTimeAsync(60_000)
+        await idle()
+      }
+      // However long it takes, that uses up none of its tries, and only the connection is tried.
+      expect(setups.list('lead')[0]!.state).toBe('running')
+      expect(world.writes).toEqual([])
+      expect(clients.asked.filter((op) => op === 'groups.features')).toHaveLength(2)
+      clients.away = false
+      await vi.advanceTimersByTimeAsync(60_000)
+      await idle()
+      expect(setups.list('lead')[0]!.state).toBe('done')
+      expect(did).toEqual(['reads'])
+    } finally {
+      await setups.stop(true)
+      vi.useRealTimers()
+      await service.close()
+    }
+  })
+
+  it('reads are on no card of a Group that is still to be made, and in an existing one only where its server can', async () => {
+    const asked: unknown[] = []
+    asks = async (groupId) => (asked.push(groupId), { reads: groupId === GROUP, sums: false, work: false })
+    await expect(setups.propose('lead', plan({ sections: reading }))).rejects.toThrow('Leave out reads')
+    world.exists = true
+    await setups.propose('lead', plan({ group: { groupId: GROUP }, sections: reading }))
+    expect(asked).toEqual([undefined, GROUP])
+    expect((await setups.forBot('lead')).groups).toMatchObject([{ groupId: GROUP, botsCanReadOtherChannels: true }])
+  })
+
   it('a card that has nothing of it stays the same one, heading and all', async () => {
     offers = can
     const shown = await setups.propose('lead', plan({ sections: checkin, bots: [{ key: 'lead', mousseBotId: 'design', channel: 'exec', about: '' }] }))
