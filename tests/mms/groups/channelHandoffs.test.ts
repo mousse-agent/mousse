@@ -498,13 +498,38 @@ it('is off, and then keeps, offers and sends nothing, also of what waits from be
   await restart()
   expect(group.list()).toEqual([])
   const { note, said } = await answer(question(LEAD), block(DESIGN, 'Draw'))
-  expect([note, said]).toEqual(['', expect.stringContaining('Not given to Design')])
+  // An answer that quotes such a line stays as the bot wrote it.
+  expect([note, said]).toEqual(['', block(DESIGN, 'Draw')])
   await expect(allow(SITE, LEAD)).rejects.toMatchObject({ code: 'invalid_params' })
   const section = createHandoffsSection({ handoffs: () => handoffs })
   expect(() => section.read({ routes: [] }, { group: { groupId: GROUP }, channels: [], bots: [] })).toThrow('not available yet')
   // A route can still be taken away.
   takeAway(LEAD, DESIGN)
   expect(handoffs.shown(GROUP).routes).toHaveLength(1)
+})
+
+it('asks its owner for nothing that waits from before while it is off, and takes no yes to it, only a no', async () => {
+  permit = async () => escalate('owner')
+  await answer(question(LEAD), block(DESIGN, 'Draw'))
+  const [request] = handoffs.shown(GROUP).requests
+  const say = (yes: boolean) => handoffs.answer({ groupId: GROUP, account: 'acc', id: request!.id, digest: request!.digest, allow: yes })
+  on = false
+  await restart()
+  expect(handoffs.shown(GROUP)).toMatchObject({ requests: [] })
+  expect(handoffs.shown(GROUP).routes.length).toBeGreaterThan(0)
+  expect(() => say(true)).toThrow(expect.objectContaining({ code: 'not_available' }))
+  // So nothing was agreed to, whenever it is turned on.
+  on = true
+  await restart()
+  expect(handoffs.shown(GROUP).requests).toHaveLength(1)
+  expect(group.list()).toEqual([])
+  on = false
+  await restart()
+  say(false)
+  on = true
+  await restart()
+  expect(handoffs.shown(GROUP).requests).toEqual([])
+  expect(group.list().map(({ text }) => text).join()).not.toContain('Draw')
 })
 
 it('takes away one route with all that was given on along it, and the same setup step does not bring it back', async () => {

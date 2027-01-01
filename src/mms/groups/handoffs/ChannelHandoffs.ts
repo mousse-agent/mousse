@@ -217,7 +217,8 @@ export class ChannelHandoffs {
       return {
         account,
         routes: kept?.routes ?? [],
-        requests: (kept?.hands ?? []).flatMap((hand) => hand.state !== 'open' ? [] : hand.items.flatMap((item) =>
+        // While this is off a yes would do nothing now, and must not count later.
+        requests: (this.on() ? kept?.hands ?? [] : []).flatMap((hand) => hand.state !== 'open' ? [] : hand.items.flatMap((item) =>
           item.state === 'asking' && item.ask?.to === 'owner' && item.text !== undefined ? [{ id: item.id, digest: item.ask.digest, from: hand.from, to: item.to, text: item.text, askedAt: item.ask.since }] : []))
       }
     } catch {
@@ -228,6 +229,7 @@ export class ChannelHandoffs {
   /** The owner's word on one piece of work. It counts only for what `digest` covers. */
   answer({ groupId, account, id, digest: seen, allow }: GroupHandoffCalls['groups.handoffs.answer'][0]): Record<string, never> {
     if (this.owner() !== account) throw refusal('stale_revision')
+    if (allow && !this.on()) throw refusal('not_available')
     const kept = this.of(groupId)
     const item = itemOf(kept, id)
     if (item?.state !== 'asking' || item.ask?.to !== 'owner' || item.ask.digest !== seen) throw refusal('stale_revision')
@@ -413,6 +415,8 @@ export class ChannelHandoffs {
     this.creators.delete(id)
     const creator = say?.proof.still() ? say.proof : undefined
     this.dropHeld(question.groupId, id)
+    // Nothing is given while this is off, so an answer that quotes such a line is only an answer.
+    if (!this.on()) return reply
     const account = this.owner()
     let kept: KeptHandoffs | undefined
     try {
