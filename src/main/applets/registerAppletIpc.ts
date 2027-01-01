@@ -109,7 +109,7 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
         return
       }
       const result:AppletUiEvent={runtimeId:eventData.runtimeId,type:eventData.type,
-        ...(eventData.type==='resize'?{height:Number(eventData.payload)}:{}),...(eventData.type==='error'?{message:String(eventData.payload)}:{}),...(eventData.type==='conversation-input'?{text:String(eventData.payload)}:{}),...(eventData.type==='wheel'?{deltaY:Number(eventData.payload)}:{})}
+        ...(eventData.type==='resize'?{height:Number(eventData.payload),...(eventData.stays?{stays:true as const}:{})}:{}),...(eventData.type==='error'?{message:String(eventData.payload)}:{}),...(eventData.type==='conversation-input'?{text:String(eventData.payload)}:{}),...(eventData.type==='wheel'?{deltaY:Number(eventData.payload)}:{})}
       win.webContents.send('applets:event',result)
     })
     owners.set(event.sender.id,value)

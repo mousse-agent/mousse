@@ -8,6 +8,7 @@ import { NO_GPU_SWITCHES, runWithoutGpu } from './fixtures/electronWithoutGpu.mj
 const ENTRY_POINTS = [
   'tests/fixtures/applet-pictures/main.ts',
   'tests/fixtures/applet-preview/main.ts',
+  'tests/fixtures/applet-press/main.ts',
   'tests/fixtures/applet-runtime-input/main.ts',
   'tests/fixtures/archived-list/main.ts',
   'tests/fixtures/bot-chat-find/main.ts',
@@ -100,6 +101,7 @@ const COMPUTED_LAUNCHES: Record<string, Array<{ starts: string; how: string }>> 
   'tests/renderer/bot-chat-find-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-find/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-find/main.ts in a temporary folder' }],
   'tests/renderer/bot-chat-pin-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-pin/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-pin/main.ts in a temporary folder' }],
   'tests/renderer/bot-chat-quote-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-quote/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-quote/main.ts in a temporary folder' }],
+  'tests/renderer/applet-press-electron.test.ts': [{ starts: 'tests/fixtures/applet-press/main.ts', how: 'esbuild bundle of tests/fixtures/applet-press/main.ts in a temporary folder' }],
   'tests/renderer/bot-chat-scroll-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-scroll/main.ts in a temporary folder' }],
   'tests/renderer/bot-chat-width-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-width/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-width/main.ts in a temporary folder' }],
   'tests/renderer/bot-html-card-electron.test.ts': [{ starts: 'tests/fixtures/bot-html-card/main.ts', how: 'esbuild bundle of tests/fixtures/bot-html-card/main.ts in a temporary folder' }],

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import type { AppletReference } from '../../../shared/applets'
 import { readAppletAppearance, subscribeAppletAppearance } from './appearance'
-import { appletHeightKey, rememberAppletHeight, rememberedAppletHeight } from './appletHeights'
+import { APPLET_OPENS_EVENT, appletHeightKey, rememberAppletHeight, rememberedAppletHeight } from './appletHeights'
 import type { AppletSight, AppletUiEvent } from '../../../shared/appletRuntime'
 import { computerFailureKind } from '../../../shared/bridge/computerErrors'
 import { parseQualifiedId } from '../../../shared/threadRef'
@@ -208,8 +209,13 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
         const next = event.height!
         if (heightKey) rememberAppletHeight(heightKey, next)
         clearTimeout(resizeTimer)
+        // What was pressed opens: the frame grows along with it, and the chat is at its new size when it looks again.
+        if (event.stays) {
+          node.dispatchEvent(new CustomEvent(APPLET_OPENS_EVENT, { bubbles: true }))
+          flushSync(() => setMeasured({ key: heightKey, height: next }))
+        }
         // The first report sizes the frame at once; later ones settle first so a burst moves it once.
-        if (!sized) {
+        else if (!sized) {
           sized = true
           setMeasured({ key: heightKey, height: next })
         } else
