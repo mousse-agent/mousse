@@ -2,6 +2,19 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-file-cards",
+      "session": "pc-0db3bc-66e43f",
+      "machine": "pc-0db3bc",
+      "branch": "bot-file-cards",
+      "paths": [
+        "src/renderer/components/bots/BotFilePreviews.tsx",
+        "src/renderer/components/bots/botFileKinds.ts",
+        "src/mms/bridge/remote/botFiles.ts"
+      ],
+      "claimedAt": "2027-01-01T05:16:52.493Z",
+      "expiresAt": "2027-01-01T07:16:52.493Z"
+    },
+    {
       "task": "fix/phone-voice-waiting-sound",
       "session": "pc-edd4ed-eaa1c4",
       "machine": "pc-edd4ed",
