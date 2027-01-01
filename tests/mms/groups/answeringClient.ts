@@ -60,6 +60,8 @@ export class AnsweringClients {
     if (op === 'groups.watch') return { result: { groupId: input.groupId, channels: input.channelIds!.map((channelId) => ({ channelId, place: 'p', head: '0' })) } }
     if (op === 'groups.unwatch') return { result: { groupId: input.groupId, unwatched: false } }
     if (this.silent) return { error: 'unavailable' }
+    // Only whether the Group answers is asked with this (`SilentGroups`), and a refusal is an answer.
+    if (op === 'groups.info') return { error: 'access_denied' }
     return { result: { groupId: input.groupId, methods: ['groups.rights.read', ...(this.server ? [GUARDED] : [])] } }
   }
 }

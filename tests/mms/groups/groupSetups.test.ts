@@ -991,6 +991,21 @@ describe('what the Groups client can’t do yet', () => {
       expect(vi.getTimerCount()).toBe(0)
     })
 
+    it('goes on by itself, with nobody pressing, once a Group that was silent answers again', async () => {
+      await agreed(() => { clients.silent = true })
+      await minutes(5)
+      expect(state()).toBe('running')
+      expect(did).toEqual([])
+      const before = clients.questions
+      expect(before).toBeLessThanOrEqual(6)
+      clients.silent = false
+      await minutes(3)
+      expect(state()).toBe('done')
+      expect(did).toEqual(['reads'])
+      expect(clients.questions).toBe(before + 1)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
     it('a step whose own request keeps no failure still hears when the way is good again, and stops after a few tries', async () => {
       waits = (groupId, error) => service.waitsFor(groupId, error)
       let tried = 0, fail = true
