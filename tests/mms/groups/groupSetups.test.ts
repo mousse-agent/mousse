@@ -629,6 +629,35 @@ describe('the other parts', () => {
     expect(ids).toHaveLength(2)
   })
 
+  // As a plan that an earlier Mousse kept with who reports to whom.
+  it('stop a setup under way, and end a proposed one, once this Mousse no longer has one of them', async () => {
+    const ran: string[] = []
+    const old = [part('reporting', ran, () => { throw no('unavailable') })]
+    sections = old
+    start()
+    await setups.propose('lead', plan({ sections: { reporting: { words: 'lines' } } }))
+    await agree()
+    expect(one().state).toBe('running')
+    const made = [...world.writes]
+    await setups.stop(true)
+    sections = []
+    start().ready()
+    expect(await settled()).toMatchObject({ state: 'stopped', digest: '', steps: [] })
+    await expect(setups.approve({ setupId: one().setupId, digest: '' })).rejects.toThrow()
+    expect([world.writes, ran]).toEqual([made, []])
+
+    await setups.stop(true)
+    sections = old
+    start()
+    const { setupId, digest } = await setups.propose('lead', plan({ group: { name: 'Next' }, sections: { reporting: { words: 'lines' } } }))
+    await setups.stop(true)
+    sections = []
+    start()
+    expect(setups.list('lead').find((setup) => setup.setupId === setupId)?.state).toBe('ended')
+    await expect(setups.approve({ setupId, digest })).rejects.toThrow()
+    expect(world.writes).toEqual(made)
+  })
+
   it('leave handoffs out while they are off', () => {
     expect(SECTIONS_OFF.has('handoffs')).toBe(true)
     expect(setupSections({ handoffs: part('handoffs', []) })).toEqual([])
