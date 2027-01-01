@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { sameSentMessage, withSentFileNames } from '../../src/renderer/lib/routedSendContent'
+import { quoteSourcesNote } from '../../src/shared/quoteSources'
 import { routedFileName } from '../../src/renderer/lib/attachmentPreparation'
 
 /** The marker another computer appends to a message whose files it keeps: each sent name with its path there. */
@@ -42,6 +43,8 @@ describe("a message with links, matched to the copy another computer saves", () 
     ['a bot tag saved with its computer', 'Ask [@Helm](mousse://bot/bot_1)', 'Ask [@Helm](mousse://bot/nod_2wmvrmhvgmw5tqwqe179j61qj9:bot_1)', true],
     ['a link to another thread', 'mousse://thread/fc1ce9e2 see this', 'mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:0000aaaa see this', false],
     ['other words around the same link', 'mousse://thread/fc1ce9e2 see this', 'mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 see that', false],
+    ['a reply listed without the note of where its quote is from', `> Fix it\n\nWhy?\n\n${quoteSourcesNote('> Fix it\n\nWhy?', [{ quote: 0, messageId: 'm-1' }])}`, '> Fix it\n\nWhy?', true],
+    ['a reply with that note and other words', `> Fix it\n\nWhy?\n\n${quoteSourcesNote('> Fix it\n\nWhy?', [{ quote: 0, messageId: 'm-1' }])}`, '> Fix it\n\nHow?', false],
     ['a link with files', withSentFileNames('mousse://thread/fc1ce9e2', ['a.md']), kept('mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2', ['a.md']), true]
   ]
   it.each(rows)('%s', (_label, shown, saved, same) => {

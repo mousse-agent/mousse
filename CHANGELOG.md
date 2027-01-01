@@ -16,6 +16,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot no longer loses a wake-up, or what a thread told it, when its model fails just then: it gets it once more. After a usage limit, Resume answers your last message again even when such an update waits.
 - Sites like WhatsApp Web and Microsoft Teams now open in Mousse's browser instead of refusing it as an unsupported browser, while Google sign-in keeps working.
 - A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.
+- A message you reply or quote with while an agent works no longer shows twice until the agent reads it.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - A bot that looks at a thread's reply while helpers there still work now also hears when all of it is done.
 - Pairing a computer again right after you removed it now always works. Before, it could be refused now and then.
