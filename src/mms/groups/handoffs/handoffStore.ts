@@ -16,7 +16,7 @@ export type Chain = { by: 'owner' | { id: string; revision: string }; at: number
 
 /**
  * Where a message that Mousse posts for a bot comes from. Written before the message is sent, and never changed after but
- * for what is only known later: the reporting lines it went out under and the ID the Group gave it.
+ * for what is only known later: the permission check it went out under and the ID the Group gave it.
  */
 export type Origin = {
   /** Of the work, or of the results. */
@@ -37,7 +37,7 @@ export type Origin = {
   creator?: number
   /** Of results: that bot may go on with them. */
   chain?: Chain
-  /** The version of the reporting lines. */
+  /** The version of the permission check. */
   reporting?: number
   /** The digest of the exact words, once they are written. */
   words?: string
@@ -54,7 +54,7 @@ export type Item = {
   /** Written for that channel alone (`ChannelHandoffs.write`). Absent until then, and gone once it is settled. */
   text?: string
   state: 'asking' | 'waiting' | 'sent' | 'settled'
-  /** `to`: a manager by its bot ID, or the owner. It counts for this version of the reporting lines alone. */
+  /** `to`: a manager by its bot ID, or the owner. It counts for this version of the permission check alone. */
   ask?: { to: string; version: number; digest: string; since: number }
   yes?: { by: string; version: number }
   /** Written by the bot that made the Group. It goes only while that bot still is that, under this same version. */

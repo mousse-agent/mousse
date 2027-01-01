@@ -531,7 +531,7 @@ it('does not send a result again that was written before its route was taken awa
   expect(group.list()).toHaveLength(1)
 })
 
-describe('a yes where the reporting lines want one', () => {
+describe('a yes where the permission check wants one', () => {
   const waiting = () => handoffs.shown(GROUP).requests
   const say = (allow: boolean, { id, digest } = waiting()[0]!) => handoffs.answer({ groupId: GROUP, account: 'acc', id, digest, allow })
 

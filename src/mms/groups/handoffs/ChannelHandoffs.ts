@@ -165,7 +165,7 @@ type Begun = Pick<Hand, 'path' | 'parent' | 'began' | 'chain'>
  *   `MOST_BOTS` at most. A bot that reads its results gives away nothing more for them, but for the one that made the Group.
  * - Both messages are posted as the owner's, but are a bot's words. `originOf` says so from what was kept before they were
  *   sent. They have none of the owner's authority, and a message that only looks like one has none either.
- * - Where the reporting lines want a yes, the manager they name is asked in private, or the owner in their own window. One
+ * - Where the permission check wants a yes, the manager they name is asked in private, or the owner in their own window. One
  *   yes counts for one piece of work under one version of the lines, and all else is checked again after it.
  * - What is posted is kept first, under an ID made from the question, so a repeat after a lost answer posts nothing twice.
  */
@@ -672,7 +672,7 @@ export class ChannelHandoffs {
     if (still()) this.wake(groupId, again)
   }
 
-  // ---------- a yes where the reporting lines want one ----------
+  // ---------- a yes where the permission check wants one ----------
 
   private ask(groupId: string, hand: Hand, { id, to, text }: Item, { to: whom, version }: NeedsYes): void {
     this.edit(groupId, (kept) => {
@@ -776,7 +776,7 @@ export class ChannelHandoffs {
       if (item.result === undefined) continue
       try {
         const checked = await this.checked(kept, hand.from, item.to, 'result', still, item)
-        if (checked.needs) throw new Refused('the reporting lines do not allow it now')
+        if (checked.needs) throw new Refused('the permission check does not allow it now')
         permits.push(checked.permitted)
         versions.push(checked.version)
         revisions.add(checked.info.revision)
@@ -831,7 +831,7 @@ export class ChannelHandoffs {
    * Whether words may go from one bot's channel to the other's now. Who may do it is asked first and the Group's own list
    * read last, so a change in between shows in one of them, and one after it in the revision the post names. `result`: the
    * other way, back to `from`. `word`: only that there is no result, so it takes no more than the place of `from`. `needs`:
-   * whose yes the reporting lines want first.
+   * whose yes the permission check wants first.
    */
   private async checked(kept: KeptHandoffs, from: HandoffSeat, to: HandoffSeat, what: 'work' | 'result' | 'word', still: () => boolean, { yes, creator, chain }: Pick<Item, 'yes' | 'creator'> & { chain?: Chain } = {}): Promise<{ info: GroupInfo; version: number; needs?: NeedsYes; permitted: () => boolean }> {
     const { account, groupId, memberId } = kept
@@ -858,7 +858,7 @@ export class ChannelHandoffs {
         if (!yes) needs = new NeedsYes(decision.to, version)
         // The owner may always say yes. A manager only while it is the one the lines name.
         else if (yes.version !== version || (yes.by !== 'owner' && yes.by !== decision.to)) throw new Refused('who may allow it changed after the yes')
-      } else if (decision.do !== 'go') throw new Refused('the reporting lines do not allow it')
+      } else if (decision.do !== 'go') throw new Refused('the permission check does not allow it')
     }
     const seats = failedOnly ? [from] : [from, to]
     for (const seat of seats) {
