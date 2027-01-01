@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Agents and bots can now see an applet they made as you left it. Play the sudoku, ask for help, and they look at your board first.
 - An applet you use on your phone goes on where you left it on the computer, and the other way round.
 - When an agent checks how its applet looks before giving it to you, it now gets the picture. On some Linux computers none came.
+- An applet that was open while Mousse's background service restarted saves what you do in it again.
 - When you open or close something in an applet at the end of a chat, what you clicked stays under your pointer, and the applet grows along with it. Before, the whole chat jumped.
 - In the sidebar, projects with the most threads now come first and ones without threads last. The order changes at most once a day and only while you are away. A project you drag stays where you put it, and pinned ones stay on top.
 - A project without threads no longer opens to an empty list in the sidebar. It has a grey name and a dotted bubble, and a press on it starts a thread there.
