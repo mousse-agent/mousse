@@ -110,6 +110,10 @@ export interface ExtensionInstallerOptions {
   deleteSessions?: (extensionId: string) => Promise<void>
   /** Takes the extension out of every bot's access when an uninstall removes its data. */
   forgetInBots?: (extensionId: string) => void
+  /** Clears persisted search availability state when an uninstall removes its data. */
+  forgetSearchState?: (extensionId: string) => Promise<void>
+  /** Notifies search routing that an extension was uninstalled so active selection moves to the free default. */
+  onUninstalled?: (extensionId: string) => Promise<void>
 }
 
 /** A sideload request; `expectedSha256` binds the install to the archive digest the user reviewed. */
@@ -191,7 +195,10 @@ export class ExtensionInstallerService {
   private readonly arch: string
   private readonly now: () => Date
   private readonly download: ArtifactDownloader
-  private readonly hooks: Pick<ExtensionInstallerOptions, 'teardown' | 'reconcile' | 'deleteSecrets' | 'deleteSessions' | 'forgetInBots'>
+  private readonly hooks: Pick<
+    ExtensionInstallerOptions,
+    'teardown' | 'reconcile' | 'deleteSecrets' | 'deleteSessions' | 'forgetInBots' | 'forgetSearchState' | 'onUninstalled'
+  >
   /** extensionId → the generation allowed to serve. Absent: fenced (nothing of it may start or answer). */
   private readonly activeGenerations = new Map<string, number>()
   private readonly generationSignals = new Map<string, AbortController>()
@@ -221,7 +228,15 @@ export class ExtensionInstallerService {
     this.arch = options.arch ?? process.arch
     this.now = options.now ?? (() => new Date())
     this.download = options.download ?? httpsArtifactDownloader
-    this.hooks = { teardown: options.teardown, reconcile: options.reconcile, deleteSecrets: options.deleteSecrets, deleteSessions: options.deleteSessions, forgetInBots: options.forgetInBots }
+    this.hooks = {
+      teardown: options.teardown,
+      reconcile: options.reconcile,
+      deleteSecrets: options.deleteSecrets,
+      deleteSessions: options.deleteSessions,
+      forgetInBots: options.forgetInBots,
+      forgetSearchState: options.forgetSearchState,
+      onUninstalled: options.onUninstalled
+    }
   }
 
   /** `<platform>-<arch>` of this computer when it is a known target. */
@@ -690,11 +705,13 @@ export class ExtensionInstallerService {
         this.hooks.forgetInBots?.(current.extensionId)
         // Before the data: that holds who may use which account, which must not go while an account is still saved.
         this.hooks.deleteSecrets?.(current.extensionId)
+        await this.hooks.forgetSearchState?.(current.extensionId)
         await this.store.removeExtensionData(current.extensionId)
       } else {
         // The accounts stay, so where threads may use them stays too (`keptThreadPolicy`).
         await this.store.updateAccess(current.extensionId, (access) => ((access.threadPolicy ?? 'all') === current.threadPolicy ? access : { ...access, threadPolicy: current.threadPolicy }))
       }
+      await this.hooks.onUninstalled?.(current.extensionId)
       await this.store.publishRecord(current.extensionId, undefined)
       await this.hooks.reconcile?.('uninstalled', [current.extensionId])
       await this.collectGarbage(current, undefined)

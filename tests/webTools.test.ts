@@ -22,10 +22,14 @@ const mcpResponse = (text = 'Result') => new Response(JSON.stringify({ result: {
 })
 
 describe('WebTools', () => {
-  it('uses the Exa MCP endpoint and never includes its key in output', async () => {
+  it('uses the Exa MCP endpoint, omits provider from tool schema, and never includes its key in output', async () => {
     const fetcher = vi.fn(async () => mcpResponse())
     const tools = new WebTools(credentials({ 'web-tool:exa': { type: 'api_key', key: 'secret-exa' } }), fetcher as never)
-    const result = await tools.execute('web_search', { query: 'mousse', provider: 'exa', numResults: 3 })
+    const webSearchDef = tools.getToolDefinitions().find((tool) => tool.name === 'web_search')
+    expect(webSearchDef?.parameters).toBeDefined()
+    expect('provider' in ((webSearchDef?.parameters as { properties?: Record<string, unknown> }).properties ?? {})).toBe(false)
+
+    const result = await tools.execute('web_search', { query: 'mousse', numResults: 3 })
     expect(fetcher.mock.calls[0]![0]).toBe('https://mcp.exa.ai/mcp')
     expect(fetcher.mock.calls[0]![1]?.headers).toMatchObject({ 'x-api-key': 'secret-exa' })
     expect(JSON.parse(String(fetcher.mock.calls[0]![1]?.body))).toMatchObject({ params: { name: 'web_search_exa', arguments: { query: 'mousse', numResults: 3 } } })
@@ -58,19 +62,23 @@ describe('WebTools', () => {
     ? new Response('event: message\ndata: {"result":{"_meta":{"ai.exa/rateLimited":true},"content":[{"type":"text","text":"You\'ve hit Exa\'s free MCP rate limit."}],"isError":true},"jsonrpc":"2.0","id":1}\n\n', { headers: { 'content-type': 'text/event-stream' } })
     : mcpResponse(parallel(results)))
 
-  it('searches with the other provider when Exa’s free limit is used up, unless the caller named Exa', async () => {
+  it('searches with the other provider when Exa’s free limit is used up, ignoring any model-supplied provider argument', async () => {
     const tools = new WebTools(credentials(), providers() as never)
     const found = await tools.execute('web_search', { query: 'mousse' })
     expect(found.isError).toBeFalsy()
     expect(found.text).toContain('https://example.com/0')
-    expect(await tools.execute('web_search', { query: 'mousse', provider: 'exa' })).toMatchObject({ isError: true })
+    // Dropping the model's `provider` argument guarantees a model cannot disable fallback by naming Exa.
+    const stillFallsBack = await tools.execute('web_search', { query: 'mousse', provider: 'exa' })
+    expect(stillFallsBack.isError).toBeFalsy()
+    expect(stillFallsBack.text).toContain('https://example.com/0')
   })
 
   // Exa goes over the size it is asked for (21,630 characters for 10,000, recorded 2026-12-28); Parallel takes none.
   const exa = Array.from({ length: 4 }, (_, i) => `Title: Page ${i}\nURL: https://example.com/${i}\nHighlights:\n${'x'.repeat(i ? 7_000 : 300)}${i === 2 ? '\n---\nTitle: a'.repeat(1_000) : ''}`).join('\n\n---\n\n')
   it.each([['exa', undefined, 10_000], ['exa', 5_000, 5_000], ['parallel', undefined, 10_000], ['parallel', 5_000, 5_000]] as const)('%s: every result it was asked for fits the size asked for (%s)', async (provider, contextMaxCharacters, most) => {
     const fetcher = vi.fn(async () => mcpResponse(provider === 'exa' ? exa : parallel(6)))
-    const { text } = await new WebTools(credentials(), fetcher as never).execute('web_search', { query: 'mousse', provider, numResults: 4, contextMaxCharacters })
+    const creds = provider === 'parallel' ? credentials({ 'web-tool:parallel': { type: 'api_key', key: 'k-par' } }) : credentials()
+    const { text } = await new WebTools(creds, fetcher as never).execute('web_search', { query: 'mousse', numResults: 4, contextMaxCharacters })
     expect(text.length).toBeLessThanOrEqual(most)
     expect(text.length).toBeGreaterThan(most * 0.9)
     expect([...text.matchAll(/https:\/\/example\.com\/\d\n(?:Highlights:\n)?x{200}/g)]).toHaveLength(4)

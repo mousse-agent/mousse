@@ -154,7 +154,10 @@ import { allowedAccounts, ExtensionStateStore, withAccountChoice, withoutAccount
 import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
 import { ExtensionInstallerService } from './extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from './extensions/ExtensionIntegrationBridge'
+import { ExtensionKeyPool } from './extensions/ExtensionKeyPool'
 import { ExtensionSearchService } from './extensions/ExtensionSearchService'
+import { SearchAvailabilityStore } from './extensions/SearchAvailabilityStore'
+import { SearchFailoverRouter } from './extensions/SearchFailoverRouter'
 import { ExtensionSecrets } from './extensions/extensionSecrets'
 import { ExtensionAccounts } from './extensions/extensionAccounts'
 import type { ExtensionDomainServices } from './extensions/registerMethods'
@@ -651,7 +654,14 @@ export class MmsProfileServices {
   readonly mcpManager: McpManager
   readonly skillsRegistry: SkillsRegistry
   /** Installed extensions, their registries and connections (`extensions.*`). */
-  readonly extensions: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; search: ExtensionSearchService; ready: Promise<unknown> }
+  readonly extensions: ExtensionDomainServices & {
+    bridge: ExtensionIntegrationBridge
+    search: ExtensionSearchService
+    keyPool: ExtensionKeyPool
+    searchAvailability: SearchAvailabilityStore
+    searchFailover: SearchFailoverRouter
+    ready: Promise<unknown>
+  }
   /** Extension side panel sessions and media leases (`extensions.panel.*`); set with `extensions`. */
   extensionPanels!: ExtensionPanelDomainServices
   readonly fileService: FileService
@@ -950,11 +960,7 @@ export class MmsProfileServices {
     // Extensions (Mousse Extensions Rule 7): discovery lists every active extension; an ordinary thread gets one only
     // under its thread policy, project override and mute, read here, at listing and at dispatch (relay, Pi, skills).
     this.orchestrator.setThreadExtensionChecker((extensionId, subject) => this.extensions.bridge.isEnabledForNow(extensionId, subject))
-    this.orchestrator.setExtensionSearchRoute({
-      // Provider selection stays inactive until Slices 3–4 ship key pools, fallback routing and Search settings.
-      selectedProvider: () => undefined,
-      search: (input, caller, signal) => this.extensions.search.search(input, caller, signal)
-    })
+    this.orchestrator.setExtensionSearchRoute(this.extensions.searchFailover)
     this.mcpCredentials = new McpCredentials(this.runEngine.store)
     this.mcpServer = new MousseMcpServer({
       credentials: this.mcpCredentials,
@@ -4050,9 +4056,19 @@ export class MmsProfileServices {
    * Extensions of this profile under `<profile>/extensions/`: the installer fences and verifies packages, the bridge
    * projects active ones into skills and MCP servers (launched only through the restricted extension transport).
    */
-  private createExtensions(homeDir: string): ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; search: ExtensionSearchService; ready: Promise<unknown> } {
+  private createExtensions(homeDir: string): ExtensionDomainServices & {
+    bridge: ExtensionIntegrationBridge
+    search: ExtensionSearchService
+    keyPool: ExtensionKeyPool
+    searchAvailability: SearchAvailabilityStore
+    searchFailover: SearchFailoverRouter
+    ready: Promise<unknown>
+  } {
     const store = new ExtensionStateStore(join(homeDir, 'extensions'))
     const secrets = new ExtensionSecrets(homeDir)
+    const keyPool = new ExtensionKeyPool({ secrets })
+    const searchAvailability = new SearchAvailabilityStore({ root: store.root })
+    let searchFailover: SearchFailoverRouter | undefined
     // What another computer's page compares to know it should read again (`extensions.changes`).
     const run = randomUUID()
     const changes = { all: 0, catalog: 0 }
@@ -4107,7 +4123,9 @@ export class MmsProfileServices {
       deleteSecrets: (extensionId) => accounts.forget(extensionId),
       // Uninstall with its data: panel session files go too, so a reinstall never reopens an old session.
       deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve(),
-      forgetInBots: (extensionId) => this.personalBots?.forgetExtension(extensionId)
+      forgetInBots: (extensionId) => this.personalBots?.forgetExtension(extensionId),
+      forgetSearchState: (extensionId) => searchAvailability.forgetExtension(extensionId),
+      onUninstalled: (extensionId) => searchFailover?.onExtensionUninstalled(extensionId) ?? Promise.resolve()
     })
     this.skillsRegistry.setExtensionSkillProvider(bridge)
     this.mcpRegistry.setExtensionServerProvider(bridge)
@@ -4141,6 +4159,13 @@ export class MmsProfileServices {
       },
       lineageBotOf: (threadId) => this.orchestrator?.lineageBotOf(threadId)
     })
+    searchFailover = new SearchFailoverRouter({
+      root: store.root,
+      store,
+      keyPool,
+      availability: searchAvailability,
+      searchService: search
+    })
     const stopChecking = catalog.keepFresh()
     this.platform.onDispose(() => {
       stopChecking()
@@ -4155,7 +4180,14 @@ export class MmsProfileServices {
       this.mcpManager.setExtensionCallerResolver(undefined)
       void this.extensionPanels.panels.dispose().catch(() => undefined)
     })
-    const services: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; search: ExtensionSearchService; ready: Promise<unknown> } = {
+    const services: ExtensionDomainServices & {
+      bridge: ExtensionIntegrationBridge
+      search: ExtensionSearchService
+      keyPool: ExtensionKeyPool
+      searchAvailability: SearchAvailabilityStore
+      searchFailover: SearchFailoverRouter
+      ready: Promise<unknown>
+    } = {
       store,
       catalog,
       installer,
@@ -4163,6 +4195,9 @@ export class MmsProfileServices {
       accounts,
       bridge,
       search,
+      keyPool,
+      searchAvailability,
+      searchFailover,
       ready,
       revisions: () => ({ revision: `${run}:${changes.all}`, catalog: `${run}:${changes.catalog}` }),
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),

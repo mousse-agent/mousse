@@ -475,4 +475,63 @@ describe('registry catalog and signature', () => {
     })
     expect(badCreds.ok).toBe(false)
   })
+
+  it('validates secretPool settings, searchProviders[].keyPool, and forbids env expansion of secretPool', () => {
+    const withPool = {
+      schemaVersion: 1,
+      id: 'mousse.exa',
+      name: 'Exa Search',
+      version: '1.0.0',
+      publisher: 'mousse',
+      engines: { mousse: '>=0.4.2' },
+      permissions: ['mcp:local-process', 'secrets'],
+      contributes: {
+        settings: [{ key: 'apiKeys', label: 'API keys', kind: 'secretPool', required: true }],
+        mcpServers: [{ id: 'search', transport: 'stdio', private: true, command: '${extensionRoot}/bin/exa-search.mjs' }],
+        searchProviders: [{ id: 'exa', name: 'Exa', server: 'search', protocolVersion: 1, keyPool: 'apiKeys', destinations: ['https://api.exa.ai'] }]
+      }
+    }
+    const ok = validateExtensionManifest(withPool)
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.authority.secretSlots).toEqual(['apiKeys'])
+      expect(ok.authority.remoteOrigins).toEqual(['https://api.exa.ai'])
+    }
+
+    // Missing `secrets` permission is rejected.
+    const noSecretsPerm = validateExtensionManifest({ ...withPool, permissions: ['mcp:local-process'] })
+    expect(noSecretsPerm.ok).toBe(false)
+
+    // `secretPool` cannot have a default.
+    const withDefault = validateExtensionManifest({
+      ...withPool,
+      contributes: {
+        ...withPool.contributes,
+        settings: [{ key: 'apiKeys', label: 'API keys', kind: 'secretPool', default: 'nope' }]
+      }
+    })
+    expect(withDefault.ok).toBe(false)
+
+    // `env` may never reference `${secret:<poolSlot>}` (Mousse supplies one key per attempt instead).
+    const envRef = validateExtensionManifest({
+      ...withPool,
+      contributes: {
+        ...withPool.contributes,
+        mcpServers: [{ id: 'search', transport: 'stdio', private: true, command: '${extensionRoot}/bin/exa-search.mjs', env: { ALL_KEYS: '${secret:apiKeys}' } }]
+      }
+    })
+    expect(envRef.ok).toBe(false)
+    if (!envRef.ok) expect(envRef.errors.join('\n')).toMatch(/secretPool/)
+
+    // `keyPool` must point at a declared `secretPool` setting, not a plain `secret` or missing key.
+    const plainSecretPool = validateExtensionManifest({
+      ...withPool,
+      contributes: {
+        ...withPool.contributes,
+        settings: [{ key: 'apiKeys', label: 'API key', kind: 'secret' }]
+      }
+    })
+    expect(plainSecretPool.ok).toBe(false)
+    if (!plainSecretPool.ok) expect(plainSecretPool.errors.join('\n')).toMatch(/keyPool/)
+  })
 })
