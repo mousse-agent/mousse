@@ -6,7 +6,7 @@ import { openProjectSettings } from '../lib/settingsNavigation'
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
 
-import { AlertTriangle, Archive, ChevronRight, Folder, FolderOpen, GitFork, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
+import { AlertTriangle, Archive, ChevronRight, Folder, FolderOpen, GitFork, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquareDashed, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
 import '../styles/private-threads.css'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useSidebarSearchMatches } from '../hooks/useThreadMessageMatches'
@@ -78,7 +78,9 @@ import { groupUnavailable } from '../lib/projectPlace'
 import { groupComputers, groupFolderMissing, groupOnSeveralComputers, groupProjects, newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
+import { placeProjects } from '../lib/projectPlaces'
 import { projectTooltip, thisHomeFolder } from '../lib/projectTooltip'
+import { useProjectSort } from '../lib/useProjectSort'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { threadPullRequestsOf, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { ThreadReplyPreview } from './ThreadRowExtras'
@@ -112,7 +114,7 @@ interface DraggedSidebarItem {
   type: 'thread' | 'project'
   id: string
   projectId?: string
-  /** A thread drops only among threads of the same kind: pinned ones always list first. */
+  /** A row drops only among rows of the same kind: pinned ones always list first. */
   pinned?: boolean
   /** A row of the Threads tab, which can go anywhere in that tab's one list, across projects. */
   feed?: boolean
@@ -1060,7 +1062,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   // A project that several computers hold for the same repository is one group; the others' projects that
   // match none of this computer's stay groups of their own, named with their computer.
-  const { groups: projectGroups, groupOf } = useMemo(() => groupProjects(projects), [projects])
+  const { groups, groupOf } = useMemo(() => groupProjects(projects), [projects])
+  useProjectSort()
+  const projectOrder = useAppStore((s) => s.projectPlaces.order)
+  const projectGroups = useMemo(() => placeProjects(groups, projectOrder), [groups, projectOrder])
   // Threads without a project and those whose project was removed share one group in the tree and filters.
   const listGroupOf = useCallback((projectId: string | undefined) =>
     projectId ? groupOf.get(projectId) ?? OTHER_THREADS_ID : OTHER_THREADS_ID, [groupOf])
@@ -1480,7 +1485,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const hiddenProjectSet = new Set(hiddenProjectIds)
   const shownGroups = projectGroups.filter((group) => !hiddenProjectSet.has(group.id) &&
     (!treeNarrowed || projectThreadsOf(group.id).length > 0))
-  const groupOpen = (groupId: string) => treeNarrowed || expandedProjects.has(groupId)
+  // A group with no threads has nothing to open: a press on its row starts one (`openGroupRow`).
+  const groupOpen = (groupId: string) => projectThreadsOf(groupId).length > 0 && (treeNarrowed || expandedProjects.has(groupId))
+  const startNoProjectThread = () => {
+    setExpandedProjects((prev) => new Set(prev).add(OTHER_THREADS_ID))
+    void runWithToast('start a thread', createAndSelectNoProjectThread, { retry: true })
+  }
+  const openGroupRow = (groupId: string) => {
+    if (projectThreadsOf(groupId).length > 0) toggleProject(groupId)
+    else if (groupId === OTHER_THREADS_ID) startNoProjectThread()
+    else if (!startRefused(groupById.get(groupId)!)) void createProjectThread(groupId)
+  }
   // "No project" is always listed once there is a project, like a project with no threads, unless the filter narrows
   // to threads it has none of. With no project at all it waits for a thread (the empty state says "No projects").
   const showOtherThreads = !hiddenProjectSet.has(OTHER_THREADS_ID) && (otherThreads.length > 0 || (!treeNarrowed && projectGroups.length > 0))
@@ -1536,6 +1551,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         break
       case 'ArrowRight':
         if (!isProject) break
+        if (projectThreadsOf(id).length === 0) break
         if (!groupOpen(id)) toggleProject(id)
         else if (rows[index + 1]?.getAttribute('aria-level') === '2') focusRow(rows[index + 1])
         break
@@ -1584,8 +1600,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         dragged.id !== target.id &&
         Boolean(dragged.feed) === Boolean(target.feed) &&
         !(dragged.feed && filtering) &&
-        // Threads drop only among threads of the same kind (pinned ones list first); a Threads tab row may cross projects.
-        (dragged.type === 'project' || (Boolean(dragged.pinned) === Boolean(target.pinned) && (dragged.feed || dragged.projectId === target.projectId)))
+        // Rows drop only among rows of the same kind (pinned ones list first); a Threads tab row may cross projects.
+        Boolean(dragged.pinned) === Boolean(target.pinned) &&
+        (dragged.type === 'project' || dragged.feed || dragged.projectId === target.projectId)
     )
   }
 
@@ -1609,10 +1626,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     window.setTimeout(() => { suppressClick.current = false }, 0)
     if (dragged.type === 'project') {
       // One entry per group: a project on several computers is dragged as one.
-      const ids = projectGroups.map((group) => group.id)
-      ids.splice(ids.indexOf(dragged.id), 1)
-      ids.splice(ids.indexOf(target.id) + (after ? 1 : 0), 0, dragged.id)
-      await window.mousse.projects.reorder(ids.flatMap((id) => groupById.get(id)!.members.map((member) => member.id)))
+      const order = arrangeThreadFeed(projectGroups.map((group) => group.id), dragged.id, target.id, after)
+      const { projectPlaces, setProjectPlaces } = useAppStore.getState()
+      setProjectPlaces({ ...projectPlaces, order, dragged: order.filter((id) => id === dragged.id || projectPlaces.dragged.includes(id)) })
+      await window.mousse.projects.reorder(order.flatMap((id) => groupById.get(id)!.members.map((member) => member.id)))
       return
     }
     const group = threads.filter((thread) =>
@@ -2222,28 +2239,38 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     )
   }
 
+  /** A group row's New thread. Without threads it rests as a dotted bubble, and is the usual icon while the row is in use. */
+  const renderNewThreadIcon = (empty: boolean) => (
+    <>
+      {empty && <MessageSquareDashed size={14} strokeWidth={2} className="threads-sidebar-no-threads-icon" aria-hidden="true" />}
+      <MessageSquarePlus size={14} strokeWidth={2} aria-hidden="true" />
+    </>
+  )
+
   /** "No project", the Projects tree's last group: the threads of no project, with no project actions. */
   const renderOtherThreads = () => {
     const expanded = groupOpen(OTHER_THREADS_ID)
+    const empty = otherThreads.length === 0
     const treeKey = `project:${OTHER_THREADS_ID}`
     const childrenId = `${tabsId}-other-threads`
     return (
       <div className="threads-sidebar-project threads-sidebar-other-threads" data-project-id={OTHER_THREADS_ID} data-active-project={activeGroupId === OTHER_THREADS_ID || undefined}>
         {/* Its tooltips sit beside the sidebar like a project row's, never over the rows above. */}
-        <div className={`threads-sidebar-project-row${expanded ? ' expanded' : ''}`} data-tooltip-placement="outside-left">
+        <div className={`threads-sidebar-project-row${expanded ? ' expanded' : ''}${empty ? ' empty' : ''}`} data-tooltip-placement="outside-left">
           <button
             type="button"
             className="threads-sidebar-project-toggle"
             role="treeitem"
             aria-level={1}
-            aria-expanded={expanded}
+            aria-expanded={empty ? undefined : expanded}
             aria-owns={expanded ? childrenId : undefined}
             tabIndex={treeTabStop === treeKey ? 0 : -1}
             data-tree-key={treeKey}
+            title={empty ? 'No threads' : undefined}
             onFocus={() => setTreeFocus(treeKey)}
-            onClick={() => toggleProject(OTHER_THREADS_ID)}
+            onClick={() => openGroupRow(OTHER_THREADS_ID)}
           >
-            <ChevronRight size={12} strokeWidth={2} className="threads-sidebar-project-chevron" aria-hidden="true" />
+            {!empty && <ChevronRight size={12} strokeWidth={2} className="threads-sidebar-project-chevron" aria-hidden="true" />}
             <Layers size={16} strokeWidth={1.8} className="threads-sidebar-project-icon" aria-hidden="true" />
             <span className="threads-sidebar-project-name">No project</span>
             {renderGroupStatus(otherThreads, expanded)}
@@ -2255,9 +2282,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             title="New thread"
             aria-label="New thread"
             tabIndex={-1}
-            onClick={() => void runWithToast('start a thread', createAndSelectNoProjectThread, { retry: true })}
+            onClick={startNoProjectThread}
           >
-            <MessageSquarePlus size={14} strokeWidth={2} aria-hidden="true" />
+            {renderNewThreadIcon(empty)}
           </button>
         </div>
         <Collapse
@@ -2268,9 +2295,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           className="threads-sidebar-children"
           itemCount={otherThreads.length}
         >
-          {otherThreads.length === 0 ? (
-            <div className="threads-sidebar-empty threads-sidebar-empty-nested" role="none">No threads</div>
-          ) : renderGroupThreads(OTHER_THREADS_ID, otherThreads)}
+          {renderGroupThreads(OTHER_THREADS_ID, otherThreads)}
         </Collapse>
       </div>
     )
@@ -2378,6 +2403,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
               const projectThreads = projectThreadsOf(group.id)
               const projectThreadCount = projectThreads.length
+              const empty = projectThreadCount === 0
 
               const isRenaming = renaming?.type === 'project' && renaming.id === project.id
               const menuTarget: ThreadsContextMenuTarget = {
@@ -2401,9 +2427,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
               const refused = startRefused(group)
               // No computer of the group has its folder any more (deleted, or on a drive that is not connected).
               const folderMissing = groupFolderMissing(group)
-              const projectLabel = folderMissing
-                ? { text: `Folder not found · ${projectTitle.text}`, full: `Folder not found · ${projectTitle.full}` }
-                : projectTitle
+              const notice = folderMissing ? 'Folder not found · ' : empty ? 'No threads · ' : ''
+              const projectLabel = { text: notice + projectTitle.text, full: notice + projectTitle.full }
+              const dragItem: DraggedSidebarItem = { type: 'project', id: project.id, pinned: Boolean(project.pinnedAt) }
               const menuKey = `project:${project.id}`
               const treeKey = `project:${project.id}`
               const childrenId = `${tabsId}-project-${project.id}`
@@ -2422,9 +2448,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                   // The folder icon's color: the group's hue, as on its threads' cards (polish.css).
                   style={{ '--project-hue': projectHueColor(hueByGroup.get(group.id)) } as CSSProperties}
                   draggable={!isRenaming}
-                  onDragStart={(event) => startDrag(event, { type: 'project', id: project.id })}
+                  onDragStart={(event) => startDrag(event, dragItem)}
                   onDragOver={(event) => {
-                    if (!canDropOn({ type: 'project', id: project.id })) {
+                    if (!canDropOn(dragItem)) {
                       // Over a row it cannot drop on, no line promises a place.
                       if (rowDrop) setRowDrop(null)
                       return
@@ -2436,14 +2462,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                   }}
                   onDrop={(event) => {
                     event.preventDefault()
-                    void reorderAt({ type: 'project', id: project.id }, dropsInLowerHalf(event))
+                    void reorderAt(dragItem, dropsInLowerHalf(event))
                   }}
                   onDragEnd={endDrag}
                 >
 
                   <div
 
-                    className={`threads-sidebar-project-row${expanded ? ' expanded' : ''}${projectThreadCount === 0 ? ' empty' : ''}${project.pinnedAt ? ' pinned' : ''}`}
+                    className={`threads-sidebar-project-row${expanded ? ' expanded' : ''}${empty ? ' empty' : ''}${project.pinnedAt ? ' pinned' : ''}`}
                     // The row whose menu is open stays lit while the other groups dim (threads-sidebar.css).
                     data-menu-open={(contextMenu?.target.type === 'project' && contextMenu.target.id === project.id) || undefined}
                     // The row's tooltips sit beside the sidebar, level with the row, never over the rows around it.
@@ -2461,7 +2487,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
                       aria-level={1}
 
-                      aria-expanded={expanded}
+                      aria-expanded={empty ? undefined : expanded}
 
                       aria-owns={expanded ? childrenId : undefined}
 
@@ -2477,7 +2503,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
                       onClick={() => {
 
-                        if (!isRenaming) toggleProject(project.id)
+                        if (!isRenaming) openGroupRow(project.id)
 
                       }}
 
@@ -2500,14 +2526,15 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                     >
 
                       {/* Says the row opens: shown on hover and focus, turned down while open. */}
-                      <ChevronRight size={12} strokeWidth={2} className="threads-sidebar-project-chevron" aria-hidden="true" />
+                      {!empty && <ChevronRight size={12} strokeWidth={2} className="threads-sidebar-project-chevron" aria-hidden="true" />}
 
                       {folderMissing ? (
                         <AlertTriangle size={16} strokeWidth={1.8} className="threads-sidebar-project-icon threads-sidebar-project-missing" aria-hidden="true" />
                       ) : (
                         <ProjectIcon
                           project={project}
-                          expanded={expanded}
+                          // A closed project's icon fades; one with no threads is not closed and keeps its color.
+                          expanded={expanded || empty}
                           className="threads-sidebar-project-icon"
                           fallback={expanded ? (
                             <FolderOpen size={16} strokeWidth={1.8} className="threads-sidebar-project-icon" aria-hidden="true" />
@@ -2577,7 +2604,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
                     {/* The computers that hold it, after the "…" so that showing it on hover moves neither these nor
                         New thread. A click here opens and closes the project, as on the rest of the row. */}
-                    <span className="threads-sidebar-project-computers" onClick={() => { if (!isRenaming) toggleProject(project.id) }} onContextMenu={(event) => openContextMenu(event, menuTarget)}>
+                    <span className="threads-sidebar-project-computers" onClick={() => { if (!isRenaming) openGroupRow(project.id) }} onContextMenu={(event) => openContextMenu(event, menuTarget)}>
                       <ThreadComputerBadge thread={project} withName of="project" className="threads-sidebar-project-computer" />
                       {/* A project this computer has too: one icon for the other computers that hold it, listed on hover. */}
                       <AlsoOnBadge
@@ -2604,7 +2631,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                         if (!refused) void createProjectThread(project.id)
                       }}
                     >
-                      <MessageSquarePlus size={14} strokeWidth={2} aria-hidden="true" />
+                      {renderNewThreadIcon(empty)}
                     </button>
 
                   </div>
@@ -2618,11 +2645,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                     itemCount={projectThreadCount}
                   >
 
-                      {projectThreadCount === 0 ? (
-
-                        <div className="threads-sidebar-empty threads-sidebar-empty-nested" role="none">No threads</div>
-
-                      ) : renderGroupThreads(project.id, projectThreads)}
+                      {renderGroupThreads(project.id, projectThreads)}
 
                   </Collapse>
 

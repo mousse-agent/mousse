@@ -9,6 +9,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In Groups, a scheduled question that is due just as Mousse starts now waits until your bot is listening, so it is no longer left without an answer.
 - Ask your bot to set up a whole Group: its channels, your bots in them, and check-ins. You see everything on one card, and nothing is made until you allow it there.
 - In a Group, you can choose which of your tools a bot may use when another of your bots asks it, in the bot's Agent settings under Tools.
+- In the sidebar, projects with the most threads now come first and ones without threads last. The order changes at most once a day and only while you are away. A project you drag stays where you put it, and pinned ones stay on top.
+- A project without threads no longer opens to an empty list in the sidebar. It has a grey name and a dotted bubble, and a press on it starts a thread there.
 - When you ask agents to discuss something, each now answers alone first and then reads the others' full answers instead of a summary. Ask for separate answers and they stay separate.
 - The agent you talk to now gets its helpers' answers whole, up to 20,000 characters. Before, it saw only the start of a long one.
 - People in Groups now have their picture. The one of your Mousse ID is there by itself, and on your own card you can choose another one for one Group.
