@@ -2,6 +2,9 @@ import type { CSSProperties, ReactNode } from 'react'
 import { create } from 'zustand'
 import type { GroupInfo } from '../../../shared/groups'
 
+/** A Group, wherever its people and bots are named or drawn. */
+export type GroupPeople = Pick<GroupInfo, 'groupId' | 'myMemberId' | 'members' | 'bots'>
+
 /** Whose card is open, and beside what it opened. */
 export const useGroupCard = create<{ at?: { id: string; pressed: HTMLElement } }>(() => ({}))
 export const closeGroupCard = () => useGroupCard.setState({ at: undefined })

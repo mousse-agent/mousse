@@ -24,7 +24,7 @@ const GROUP = {
   members: [{ memberId: 'jo', name: 'Jo', role: 'owner' as const }, { memberId: 'mina', name: 'Mína 🌿', role: 'member' as const }]
 }
 const show = (text: string, by: (typeof EVERYONE)[number] = 'person', named?: string[]) =>
-  act(async () => root.render(createElement(GroupMessageText, { text, by, named, group: GROUP })))
+  act(async () => root.render(createElement(GroupMessageText, { text, by, named: named && { mentions: named }, group: GROUP })))
 /** What shows, each chip in the words as `<name>` and those after them as `+name`. */
 const withChips = () => {
   const copy = host.cloneNode(true) as HTMLElement
@@ -259,7 +259,7 @@ it('gives a bot in the words its face, a person their letter, and the sentence a
 
 it('follows who is in the Group while a message is on screen', async () => {
   await show('ask **@tester**', 'person', ['t'])
-  const render = (name: string) => act(async () => root.render(createElement(GroupMessageText, { text: 'ask **@tester**', by: 'person', named: ['t'], group: { members: [], bots: [{ ...GROUP.bots[0]!, name }] } })))
+  const render = (name: string) => act(async () => root.render(createElement(GroupMessageText, { text: 'ask **@tester**', by: 'person', named: { mentions: ['t'] }, group: { members: [], bots: [{ ...GROUP.bots[0]!, name }] } })))
   await render('checker')
   expect(withChips()).toBe('ask @tester +checker')
   await render('tester')

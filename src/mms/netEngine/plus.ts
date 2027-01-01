@@ -321,6 +321,9 @@ export class EnginePlus {
   private linkIdentity?: string
   private readonly linkListeners = new Set<(gen: number, linked: boolean, account?: string) => void>()
   private readonly groupsListeners = new Set<(heard: GroupsHeard) => void>()
+  private readonly pictureListeners = new Set<() => void>()
+  /** The address of the profile's picture when `pictureListeners` were last told. */
+  private pictureTold?: string
   /** The last word of the stream. It can come before the read that says who is signed in. */
   private groupsHeard?: GroupsHeard
   private signingOut = false
@@ -372,6 +375,21 @@ export class EnginePlus {
     }
   }
 
+  /** The Mousse ID has another picture than before, also when its first one is heard after a start. */
+  onPicture(listener: () => void): () => void {
+    this.pictureListeners.add(listener)
+    return () => {
+      this.pictureListeners.delete(listener)
+    }
+  }
+
+  private tellPicture(): void {
+    const url = this.plus?.profile?.avatarUrl
+    if (url === this.pictureTold) return
+    this.pictureTold = url
+    for (const listener of [...this.pictureListeners]) listener()
+  }
+
   private bumpLink(linked: boolean, account?: string): void {
     this.linkGeneration++
     this.linkIdentity = linked ? (account ?? 'linked') : 'unlinked'
@@ -406,6 +424,7 @@ export class EnginePlus {
     this.linkGeneration++
     this.linkIdentity = undefined
     this.groupsHeard = undefined
+    this.pictureTold = undefined
     this.relay = undefined
     this.origin = undefined
     this.codeRejected = false
@@ -503,6 +522,7 @@ export class EnginePlus {
     if (wasLinked !== undefined && wasLinked !== linked) this.account.plusLinkChanged()
     const nextIdentity = linked ? (linkedAccount ?? 'linked') : 'unlinked'
     if (this.linkIdentity !== nextIdentity) this.bumpLink(linked, linkedAccount)
+    this.tellPicture()
     this.changed()
   }
 
@@ -521,6 +541,7 @@ export class EnginePlus {
     const profile = profileOf(value, this.pictureOrigins())
     if (!this.plus || !plusLinked(this.plus) || !profile || (this.plus.profile && this.plus.profile.revision > profile.revision)) return
     this.plus = { ...this.plus, profile }
+    this.tellPicture()
     this.changed()
   }
 

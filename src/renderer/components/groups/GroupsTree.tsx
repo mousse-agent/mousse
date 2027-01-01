@@ -1,5 +1,5 @@
 import { useEffect, type KeyboardEvent } from 'react'
-import { ChevronRight, Hash, Info, Lock, Plus, User, WifiOff } from '../../lib/icons'
+import { ChevronRight, Hash, Info, Lock, Plus, User } from '../../lib/icons'
 import { foldText } from '../../commands/paletteRank'
 import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
@@ -16,8 +16,6 @@ import { NeedsYourOk } from './NeedsYourOk'
 import { openInGroup } from './groupSection'
 import { UnsentGroupMessages } from './UnsentGroupMessages'
 import '../../styles/groups.css'
-
-const NOT_LIVE = "No live updates until this Group's server is updated"
 
 function navigate(event: KeyboardEvent<HTMLElement>) {
   const button = (event.target as HTMLElement).closest('button')
@@ -73,10 +71,12 @@ function PrivateUnread({ groupId, channelId }: { groupId: string; channelId?: st
   )
 }
 
+/** What waits for the person in a channel: its own messages, and replies that count for them. */
+const unreadIn = (channel: { unread: number; unreadReplies: number }) => channel.unread + channel.unreadReplies
+
 export function GroupsTree({ active, searchQuery = '' }: { active: boolean; searchQuery?: string }) {
   const {
     groups: listed,
-    notLive,
     expanded,
     toggle,
     target,
@@ -133,7 +133,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
         const unfolded = !bare && (filtering || expanded.has(groupId))
         // Nothing private is asked of one that can't answer.
         const answers = !bare && !discovered && !unreachable
-        const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
+        const unread = group.channels.reduce((sum, c) => sum + unreadIn(c), 0)
         const waiting = !unreachable && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
           <section key={groupId} aria-label={name}>
@@ -174,6 +174,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 const selected =
                   active && target?.groupId === groupId && target.channelId === c.channelId
                 const Icon = c.isGeneral ? Hash : Lock
+                const unread = unreadIn(c)
                 return (
                   <div
                     className="group-line"
@@ -183,21 +184,16 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                     <button
                       data-channel=""
                       className="group-link"
-                      data-unread={c.unread > 0 || undefined}
+                      data-unread={unread > 0 || undefined}
                       aria-label={'Open #' + c.name}
                       aria-current={selected || undefined}
                       onClick={() => void open(groupId, c.channelId)}
                     >
                       <Icon size={14} />
                       <span>{c.name}</span>
-                      {notLive.get(groupId)?.has(c.channelId) && (
-                        <span className="group-not-live" role="img" aria-label="No live updates" title={NOT_LIVE}>
-                          <WifiOff size={12} />
-                        </span>
-                      )}
                       {answers && <PrivateUnread groupId={groupId} channelId={c.channelId} />}
-                      {c.unread > 0 && (
-                        <small className="bot-row-unread" aria-label={c.unread + ' unread'}>{c.unread}</small>
+                      {unread > 0 && (
+                        <small className="bot-row-unread" aria-label={unread + ' unread'}>{unread}</small>
                       )}
                     </button>
                     <button

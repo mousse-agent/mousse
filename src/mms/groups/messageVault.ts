@@ -12,7 +12,7 @@ const NONCE_BYTES = 12
 const TAG_BYTES = 16
 
 /**
- * One encrypted folder for one account (`GroupMessageCache`).
+ * One encrypted folder for one account (`GroupMessageCache`, `KeptPictures`).
  *
  * - A random key encrypts each file with AES-256-GCM, bound to the account and to the file's name, so a changed,
  *   renamed or copied-in file does not open. File names are keyed hashes: they tell nothing about Groups.
@@ -63,6 +63,19 @@ export class MessageVault {
       else this.remove(name)
     }
     return found.sort((a, b) => a.at - b.at)
+  }
+
+  /** One file, if it is there and opens. */
+  read(id: string): string | undefined {
+    this.open()
+    return this.key && this.unseal(this.nameOf(id))?.text
+  }
+
+  /** Deletes every file but these. */
+  only(ids: Iterable<string>): void {
+    if (!this.key) return
+    const kept = new Set([KEY_FILE, ...[...ids].map((id) => this.nameOf(id))])
+    for (const name of this.names()) if (!kept.has(name)) this.remove(name)
   }
 
   /** Whether the text is on disk now, encrypted. Never while another account's files are here. */

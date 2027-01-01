@@ -1227,6 +1227,7 @@ html[data-theme='high-contrast'] :is(.bot-conversation, .group-conversation) .ch
 .bot-react-more { display: grid; place-items: center; color: var(--text-secondary); }
 .bot-emoji-grid .bot-react-more:hover, .bot-emoji-grid .bot-react-more:focus-visible { color: var(--text-primary); }
 .bot-emoji-grid.bot-react-grid { left: 0; right: auto; bottom: auto; top: calc(100% + 6px); }
+.bot-emoji-grid.bot-react-grid[data-side='top'] { top: auto; bottom: calc(100% + 6px); }
 /* On top of a menu, whose surface it uses. */
 .row-menu-head .bot-emoji-grid { position: static; margin-bottom: 4px; padding: 0 0 4px; border: 0; border-bottom: 1px solid var(--ui-line); border-radius: 0; background: none; box-shadow: none; }
 /* On the bot's bubble: its lower right corner, inside its width, half over its bottom edge as a messenger's; only a

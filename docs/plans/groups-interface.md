@@ -17,7 +17,8 @@ Decided on 31 December 2026. It carries out "The first release" of [Groups, wher
 
 | Thing | Decision |
 |---|---|
-| **Use this answer** | Whoever asked, or whoever has the work, chooses a reply, or a bot's answer in the channel. Its own words and file show under the question. An edit of that reply turns the line into "Answer changed" until somebody chooses again. No bot, vote or emoji chooses. |
+| **Use this answer** | Whoever asked, or whoever has the work, chooses a reply, or a bot's answer in the channel. Its own words and file show under the question. An edit of that reply turns the line into "Answer changed" until somebody chooses again. No bot, vote or emoji chooses. Over the replies, where it stands itself, its first words in one line are enough. |
+| **Replies on the desktop** | Beside the channel. Without room for both they lie over it, with "‹ #launch" first in the header. The box says whom it answers: "Reply to Sam", under my own message "Add a reply". |
 | **Work** | One block: what, how far, who has it, and a link to the message where they said so. Moves only by "Hand over" and "Take it" / "Not me". Saying "it's mine" in chat moves nothing; a bot may offer the button. One or two people. |
 | **A bot and its sources** | A job names the messages and files it relies on. When one changes before the next act outside, the bot stops and says so. Nothing is claimed to be undone that isn't. |
 | **Waits for you** | One line under the header, only while something in this channel waits for me and is off screen. Tap jumps there. No button to approve on the line itself: the file under it may have changed. |
@@ -26,9 +27,10 @@ Decided on 31 December 2026. It carries out "The first release" of [Groups, wher
 | **Forward** | A copy with writer, words and files. Who can read the original sees "changed since" and "Open"; who can't gets no hint where it came from. Leaving a private channel: one line says who will read it. |
 | **Delete** | At once, for everybody, no question. The writer's row says "You removed a message" with "Write it again", which puts the words back in the box. Replies stay under "Message removed". Deleted wins over edited. |
 | **Edit** | In place, with "(edited)". Changed on two devices at once: the first to arrive stands, and the other text stays in the box of the device it was written on. |
-| **Reactions** | Several per person. Holding a message on the phone: three and "more". Holding a chip names the people. Polls have votes of their own. |
+| **Reactions** | Several per person. Holding a message on the phone: three and "more". Holding a chip names the people, me first. On the desktop that is pointing at it or going there by keyboard, and a button after the last chip adds another one. Polls have votes of their own. |
 | **Faces and pictures** | A bot always has its face, never a letter. A person has the picture of their Mousse ID, or another one they chose for this Group, and a letter only when they have neither. Everybody in the Group sees the same one. |
 | **Names in the words** | A person or bot named in a message is a chip in the sentence itself, with its face and colour, and not a second time under it. |
+| **Naming somebody** | One list for people and bots, the best match first, then who wrote last. A person's whole name typed counts too, a bot's never does. `@channel` only in the channel's own box, `@here` once the app shows who is online. What names me stands out, with "@You" in it. Named in a muted channel: silent until each channel has its own settings. |
 | **Profile card** | Press a picture, a name or a chip. A person: picture, name, role, their bots here, and "Message". A bot: face, name, whose it is, who can use it. On my own card I change my picture for this Group, or go back to the main one. |
 | **Direct messages** | A channel with only its two people (or few). Header and box say "Only you and Priya". Listed under the Group's channels. Not the private conversation of today, which the Group's owner reads too; that one keeps naming its readers. |
 | **Saved and reminders** | One thing. A reminder is a saved message with a time, or "when the answer changes". |

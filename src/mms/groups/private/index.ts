@@ -3,12 +3,13 @@ import type {
   GroupAudience,
   GroupPermissionCalls,
   PrivateConversation,
+  PrivatePage,
   PrivateWith
 } from '../../../shared/groupPermissions'
 import type { GroupDraftCalls, PrivateDraftEdit } from '../../../shared/groupPrivateDrafts'
-import type { GroupPage, GroupReceipt } from '../../../shared/groups'
+import type { GroupReceipt } from '../../../shared/groups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { validPermissionInput, validPrivateOpenReply, validReply } from '../validation'
+import { validPermissionInput, validPrivateHistoryReply, validPrivateOpenReply, validPrivateReceipt } from '../validation'
 import { privateDrafts, validDraftInput } from './drafts'
 
 type Input<M extends keyof GroupPermissionCalls> = GroupPermissionCalls[M][0]
@@ -46,7 +47,7 @@ export interface ConfirmedGroup {
     audienceVersion: number
     /** Last sequence excluded by the reader's entry or handover. */
     excludedThrough: string
-    page: GroupPage
+    page: PrivatePage
   }>
   /** Only a definitive absence returns null. Reused IDs with different intent must be refused. */
   lookup(intent: PrivateChange, signal: AbortSignal): Promise<ConfirmedChange | null>
@@ -127,7 +128,7 @@ async function conversationFor(group: ConfirmedGroup, id: string, channelId?: st
  * The sealed client names the send behind each message. A window is told that only of sends it asks about, and here it asks
  * about none: it knows its own by their receipts.
  */
-function withoutSendIds(page: GroupPage): GroupPage {
+function withoutSendIds(page: PrivatePage): PrivatePage {
   if (!Array.isArray(page?.messages)) refuse()
   return { ...page, messages: page.messages.map(({ clientMessageId: _, ...message }) => message) }
 }
@@ -137,7 +138,7 @@ async function read(
   group: ConfirmedGroup,
   input: Read,
   signal: AbortSignal
-): Promise<GroupPage> {
+): Promise<PrivatePage> {
   if (!validPermissionInput(method, input)) refuse()
   const place = await conversationFor(group, input.conversationId)
   if (signal.aborted) refuse()
@@ -151,7 +152,7 @@ async function read(
     typeof excludedThrough !== 'string' ||
     !/^(0|[1-9]\d{0,18})$/.test(excludedThrough) ||
     !('before' in input
-      ? validReply('groups.history', { ...input, ...channel }, page)
+      ? validPrivateHistoryReply({ ...input, ...channel }, page)
       : validPrivateOpenReply({ ...input, ...channel }, page)) ||
     BigInt(page.floor ?? '0') < BigInt(excludedThrough) ||
     page.messages.some((message) => message.messageId === place.under)
@@ -233,8 +234,10 @@ async function change(group: ConfirmedGroup, intent: PrivateChange, signal: Abor
     refuse()
   if (intent.kind !== 'people') {
     if (
-      !receipt ||
-      !validReply('groups.send', { ...intent.input, channelId: conversation.channelId }, receipt)
+      !validPrivateReceipt(receipt) ||
+      receipt?.groupId !== intent.input.groupId ||
+      receipt.channelId !== conversation.channelId ||
+      receipt.clientMessageId !== intent.input.clientMessageId
     )
       refuse()
   }

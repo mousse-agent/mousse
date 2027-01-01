@@ -42,7 +42,8 @@ export const replyOnDoubleClick = (reply: (row: Element) => boolean) => ({
     // A menu or dialog of a message is elsewhere in the page, though its events pass through here.
     if (!transcript.contains(target)) return
     const other = target.closest(NOT_HERE)
-    if (other && other !== transcript && transcript.contains(other)) return
+    // The message itself can be where the keyboard is.
+    if (other && other !== transcript && !other.matches(MESSAGE) && transcript.contains(other)) return
     if (onSelectedWords(event)) return
     const row = messageAt(transcript, target, event.clientY)
     if (row && reply(row)) window.getSelection()?.removeAllRanges()

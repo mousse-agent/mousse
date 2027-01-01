@@ -107,6 +107,38 @@ it('says a message was not sent only after its quiet retries, and never claims d
   expect(queue().map((m) => [m.input.clientMessageId, m.state])).toEqual([['id-2', 'failed'], ['id-1', 'sent']])
 })
 
+it('keeps a message as long as its Group’s server needs an update, and sends it and those after it by itself then', async () => {
+  let code = 'server_update_required'
+  deliver = async () => {
+    throw refuse(code)
+  }
+  outbox.add('c', input(1))
+  outbox.add('c', input(2))
+  await pass(10 * GIVE_UP_MS)
+  expect(queue()).toMatchObject([{ state: 'queued', maybe: undefined }, { state: 'queued' }])
+  // It can take days: it asks ever more rarely.
+  expect(send.mock.calls.length).toBeLessThan(8)
+  // The server is replaced now, which takes longer than any other message waits.
+  code = 'unavailable'
+  outbox.add('c', input(3))
+  await pass(2 * GIVE_UP_MS)
+  expect(states()).toEqual(['queued', 'queued', 'queued'])
+  expect(failedIn).not.toHaveBeenCalled()
+  deliver = async (sent) => accept(sent)
+  outbox.updated('another')
+  await pass(0)
+  expect(states()).toEqual(['queued', 'queued', 'queued'])
+  outbox.updated('g')
+  await pass(0)
+  expect([...accepted.keys()]).toEqual(['id-1', 'id-2', 'id-3'])
+  expect(states()).toEqual(['sent', 'sent', 'sent'])
+  // The next one is like any other again.
+  online = false
+  outbox.add('c', input(4))
+  await pass(2 * GIVE_UP_MS)
+  expect(states().at(-1)).toBe('failed')
+})
+
 it('keeps a message as long as Mousse is too old for its Group, and gives up in time one that only its server is too old for', async () => {
   deliver = async () => {
     throw refuse('update_required')
@@ -194,7 +226,7 @@ it('never sends a message by itself after a long wait, and tells when it gives u
   // Taken up in time, but the Groups are listed only an hour later, and one list leaves a channel out.
   await pass(3_600_000)
   // The first may have arrived before it was handed over; the second never went out.
-  expect(failedIn.mock.calls.sort()).toEqual([['c', true], ['gone', false]])
+  expect(failedIn.mock.calls.sort()).toEqual([['c', true, input(1)], ['gone', false, input(2)]])
   outbox.listed(new Set(['c']))
   await pass(GIVE_UP_MS)
   expect(send).not.toHaveBeenCalled()
@@ -550,7 +582,7 @@ it('keeps a 40-mention message and its mentions on invalid_params refusal, and r
   expect(accepted.size).toBe(0)
   expect(queue()[0]).toMatchObject({ state: 'failed', tooManyMentions: true, input: message })
   expect(queue()[0]!.maybe).toBeFalsy()
-  expect(failedIn).toHaveBeenCalledWith('c', false)
+  expect(failedIn).toHaveBeenCalledWith('c', false, message)
 
   // Still downgraded: Retry refuses again without losing text or mentions.
   outbox.retry('c', 'id-1')

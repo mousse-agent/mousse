@@ -42,7 +42,7 @@ export function createGroupFiles(
   /** This window's own copy of a file it sent, by `fileId`, until the message is read back. */
   const previews = new Map<string, string>()
   /** Pictures read, least recently shown first. */
-  const pictures = new Map<string, { of: PictureOf; url: string; bytes: number }>()
+  const pictures = new Map<string, { of: PictureOf; url: string; blob: Blob }>()
   const reading = new Map<string, Promise<string>>()
   /** How often a channel, its Group or the account was lost: what was asked before that is not shown. */
   const losses = new Map<string, number>()
@@ -217,11 +217,11 @@ export function createGroupFiles(
       const work = read(of, of.file.type, () => true)
         .then((blob) => {
           const url = URL.createObjectURL(blob)
-          pictures.set(key, { of, url, bytes: blob.size })
-          let bytes = [...pictures.values()].reduce((sum, one) => sum + one.bytes, 0)
+          pictures.set(key, { of, url, blob })
+          let bytes = [...pictures.values()].reduce((sum, one) => sum + one.blob.size, 0)
           for (const [other, one] of [...pictures]) {
             if (bytes <= KEPT_BYTES || other === key) break
-            bytes -= one.bytes
+            bytes -= one.blob.size
             pictures.delete(other)
             URL.revokeObjectURL(one.url)
           }
@@ -233,6 +233,22 @@ export function createGroupFiles(
     },
     /** The picture, while it is kept. */
     shown: (of: PictureOf) => pictures.get(pictureKey(of))?.url,
+    /** The files of a message that is being removed, those that could still be read. */
+    async keep(place: Place & { messageId: string }, files: readonly GroupMessageFile[]): Promise<File[]> {
+      const found = await Promise.all(
+        files.map(async (file) => {
+          const of = { ...place, file }
+          const blob = pictures.get(pictureKey(of))?.blob ?? (await read(of, file.type, () => true).catch(() => undefined))
+          return blob && new File([blob], file.name, { type: file.type })
+        })
+      )
+      return found.filter((file) => file !== undefined)
+    },
+    /** Puts these into a box beside what it holds. */
+    add(box: string, place: Place, owner: string | undefined, files: readonly File[]) {
+      const more = files.map((file) => ({ id: crypto.randomUUID(), file, ...(isGroupPicture(file) ? { previewUrl: URL.createObjectURL(file) } : {}) }))
+      this.set(box, place, owner, [...list(box).map((one) => one.attached), ...more])
+    },
     /** The whole file, never as a type this window would run or draw. */
     download: (of: PictureOf, wanted: () => boolean) => read(of, 'application/octet-stream', wanted),
     /** Access to a channel, to a Group (no `channelId`) or the account (no `groupId`) was lost. */

@@ -1,7 +1,6 @@
 import { readGroupQuestion, readGroupSettlement, type GroupQuestion } from '../../../shared/groupQuestions'
-import type { GroupPage } from '../../../shared/groups'
+import type { PrivateMessage } from '../../../shared/groupPermissions'
 
-type Message = GroupPage['messages'][number]
 /** What the channel says of the questions bots asked in it, by the message that asks. Only the bot that asked settled its question. */
 export type GroupQuestions = {
   /** What the bot said became of each: whose answer counted, or that none did. */
@@ -10,7 +9,7 @@ export type GroupQuestions = {
   told: ReadonlySet<string>
 }
 
-export function groupQuestionsOf(messages: readonly Message[]): GroupQuestions {
+export function groupQuestionsOf(messages: readonly PrivateMessage[]): GroupQuestions {
   const settled = new Map<string, string>()
   const told = new Set<string>()
   /** The last message in which each bot asked these words: a bot that lost what it asked may have asked them again. */

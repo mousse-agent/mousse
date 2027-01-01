@@ -7,7 +7,8 @@
  * `opId`, and the version it was made for: sent again after a lost answer it is the same change, and an old version is
  * refused (`stale_revision`). Browser-safe.
  */
-import type { GroupPage, GroupReceipt } from './groups'
+import type { GroupMessageFile } from './groupFiles'
+import type { GroupReceipt } from './groups'
 import type { GroupDraftCalls } from './groupPrivateDrafts'
 
 type Group = { groupId: string }
@@ -65,6 +66,28 @@ export type PrivateConversation = Channel & {
   last?: { memberId: string; botId?: string; text: string; at?: string }
   /** From when on this person reads it: added later, or a new Group owner. */
   readsFrom?: { reason: 'added' | 'new_owner'; at: string }
+}
+/** A private message. It has numbers of its own, one after the other, and never changes. */
+export type PrivateMessage = {
+  messageId: string
+  sequence: string
+  memberId: string
+  text: string
+  botId?: string
+  mentions?: string[]
+  clientMessageId?: string
+  files?: GroupMessageFile[]
+  /** The text only stands in for the files, for an app that knows none: it is not shown. */
+  fallback?: true
+  mark?: GroupMessageMark
+}
+export type PrivatePage = Channel & {
+  head: string
+  /** Messages up to this one are no longer kept, or not this person's to read. */
+  floor?: string
+  /** Highest sequence read by this member, on any device. */
+  maxRead?: string
+  messages: PrivateMessage[]
 }
 /** Whom a new private conversation is for. The asker is always in it. */
 export type PrivateWith = { memberIds: string[]; botIds: string[] }
@@ -319,8 +342,8 @@ export type GroupPermissionCalls = GroupDraftCalls & {
   /** Without `channelId`: those of every channel of the Group, for unread counts of what is not open. */
   'groups.private.list': [Group & { channelId?: string }, { conversations: PrivateConversation[] }]
   'groups.private.start': [Channel & PrivateWith & PrivateSend & { under?: string }, { conversation: PrivateConversation; receipt: GroupReceipt }]
-  'groups.private.open': [PrivatePlace & { after?: string }, GroupPage]
-  'groups.private.history': [PrivatePlace & { before: string }, GroupPage]
+  'groups.private.open': [PrivatePlace & { after?: string }, PrivatePage]
+  'groups.private.history': [PrivatePlace & { before: string }, PrivatePage]
   'groups.private.send': [PrivatePlace & PrivateSend, GroupReceipt]
   'groups.private.people': [PrivatePlace & PrivateWith & { opId: string; audienceVersion: number }, GroupAudience]
 
@@ -409,7 +432,7 @@ export type GroupPermissionEvent = Group & {
   conversationId?: string
 }
 
-/** What Mousse, never the bot, says of a message (`GroupPage.messages[].mark`). */
+/** What Mousse, never the bot, says of a message (`PrivateMessage.mark`). */
 export type GroupMessageMark = {
   /** Sent after a card: whose OK. */
   okBy?: string

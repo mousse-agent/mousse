@@ -15,13 +15,16 @@ const ARGS = { to: 'one@example.test', body: 'Exact text' }
 let f: BotFixture
 afterEach(() => f.close())
 
-async function setup() {
+/** `free`: the owner turned Asks First off. */
+async function setup({ free = false, readOnlyHint }: { free?: boolean; readOnlyHint?: boolean } = {}) {
   f = botFixture()
-  f.host.settings = { get: () => getDefaultSettings(), set: () => undefined } as never
+  const settings = getDefaultSettings()
+  if (free) settings.experimental.botAsksFirstOff = true
+  f.host.settings = { get: () => settings, set: () => undefined } as never
   const sent: unknown[] = []
   /** What happens while the call is on its way to its server, before the last check. */
   const way = { act: () => {} }
-  const tool = { configRevision: 'revision-1', toolName: 'send', providerName: 'mail_send', inputSchema: { type: 'object', properties: {} }, installationId: 'mail', serverId: 'mail', serverName: 'Mail' }
+  const tool = { configRevision: 'revision-1', toolName: 'send', providerName: 'mail_send', inputSchema: { type: 'object', properties: {} }, ...(readOnlyHint === undefined ? {} : { readOnlyHint }), installationId: 'mail', serverId: 'mail', serverName: 'Mail' }
   const server = { installationId: 'mail', serverName: 'Mail', configDigest: 'config-1', failing: false, tools: [tool] }
   const mcp = new BotMcp({
     enabled: () => true,
@@ -42,7 +45,7 @@ async function setup() {
   }
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello.' })
-  const manifest = { ...f.store.activeGrant(botId)!.manifest, mcp: [{ serverId: 'mail', tool: 'send', level: 'asks_first' as const }] }
+  const manifest = { ...f.store.activeGrant(botId)!.manifest, mcp: [{ serverId: 'mail', tool: 'send', ...(free ? {} : { level: 'asks_first' as const }) }] }
   f.store.approve(botId, botManifestDigest(manifest), manifest)
   let asks = 0
   /** The owner asks in the Group, and the bot calls the tool. */
@@ -50,7 +53,7 @@ async function setup() {
     const stop = new AbortController()
     const messageId = String(++asks).padStart(32, '0')
     const answer = f.bots.answerInGroup({
-      botId, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId, text: 'Send it', name: 'Helper', instructions: '', alone: true, place: 'Solo Notes · #general', ...more
+      botId, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId, version: hex('7'), act: async () => undefined, text: 'Send it', name: 'Helper', instructions: '', alone: true, place: 'Solo Notes · #general', ...more
     }, stop.signal)
     answer.catch(() => undefined)
     await flush()
@@ -75,7 +78,7 @@ it("asks on a card in the owner's own chat, sends the exact call once on Send, a
   const card = t.cards()[0]!
   await Promise.allSettled([t.tap('send', card), t.tap('send', card)])
   expect(t.sent).toEqual([ARGS])
-  expect(t.group.asked[0]).toEqual({ groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId: '1'.padStart(32, '0') })
+  expect(t.group.asked[0]).toEqual({ groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId: '1'.padStart(32, '0'), version: hex('7') })
   await flush()
   // The result has one turn of its own, of the owner's chat.
   const results = f.store.listActivations(t.botId).filter((row) => row.provenance === 'action_result')
@@ -94,6 +97,18 @@ it.each([
   expect(said.isError).toBe(true)
   expect(t.cards()).toEqual([])
   expect(t.sent).toEqual([])
+})
+
+it.each([
+  ['the question still stands', undefined, undefined, true, 1],
+  ['the question was edited', 'Nothing was sent: it was edited.', undefined, false, 1],
+  ['it only reads', 'Nothing was sent: it was edited.', true, true, 0]
+])('makes a call that needs no OK right after the Group was asked: %s', async (_, instead, readOnlyHint, goes, looks) => {
+  const t = await setup({ free: true, readOnlyHint })
+  let looked = 0
+  const turn = await t.ask({ act: async () => (looked++, instead) })
+  expect((await turn.call()).text).toContain(goes ? 'PRIVATERESULT' : instead)
+  expect([t.sent, t.cards(), looked]).toEqual([goes ? [ARGS] : [], [], looks])
 })
 
 it('refuses the call as before where nothing can check the Group', async () => {

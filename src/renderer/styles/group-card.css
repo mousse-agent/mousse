@@ -54,6 +54,15 @@
 .group-card .settings-btn {
   height: 28px;
 }
+/* What I do with my own picture there. */
+.group-card-picture {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.group-card-picture p {
+  color: var(--danger);
+}
 
 /* A picture or a name that opens it: it looks as it does where it can't be pressed. */
 .group-who {

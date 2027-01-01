@@ -66,12 +66,6 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
-.group-link > .group-not-live {
-  display: inline-flex;
-  flex: none;
-  margin-left: auto;
-  color: var(--text-secondary);
-}
 .group-link > .group-unread-private {
   display: inline-flex;
   font-weight: 600;
@@ -80,8 +74,7 @@
   align-items: center;
   gap: 2px;
 }
-.group-link > .group-unread-private + small,
-.group-link > .group-not-live ~ small {
+.group-link > .group-unread-private + small {
   margin-left: 0;
 }
 .group-link > .group-pending {
@@ -126,10 +119,11 @@
 .group-branches > .group-link {
   border-radius: var(--ui-row-radius);
 }
-@media (hover: hover) {
-  .group-line:not(:hover, :focus-within, [data-selected]) .group-info-icon {
-    opacity: 0;
-  }
+/* Out of the way of the name, and still there for the keyboard. */
+.group-line:not(:hover, :focus-within, [data-selected]) > .group-info-icon {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
 }
 /* A role, as a circle beside people's. */
 .group-initial,
@@ -603,6 +597,11 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   padding: 0 24px 18px;
   box-sizing: border-box;
 }
+/* A long name keeps to its line, so the box is as high before the first letter as after it. */
+.group-input-area .composer-input::placeholder {
+  white-space: nowrap;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
+}
 .group-composer-notices {
   display: flex;
   flex-direction: column;
@@ -616,6 +615,19 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 }
 .group-composer-notices:not(:empty) {
   margin-bottom: 6px;
+  container: composer-notice / inline-size;
+}
+/* Beside the sidebar of a small window two buttons leave the words no room: these come first, on a line of their own. */
+@container composer-notice (max-width: 420px) {
+  .group-composer-notices .composer-notice:has(> button + button) {
+    flex-wrap: wrap;
+  }
+  .group-composer-notices .composer-notice:has(> button + button) .composer-notice-text {
+    flex: 1 1 calc(100% - 32px);
+  }
+  .group-composer-notices .composer-notice .composer-notice-text + button:has(+ button) {
+    margin-left: auto;
+  }
 }
 @media (max-width: 950px) {
   .group-conversation .chat-input-area.group-input-area {
@@ -625,9 +637,10 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 /* The files of a message, above its words: pictures in place, any other file as one line. */
 .group-files, .group-files-portion { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 100%; }
 .group-files:has(+ .group-message-text:not(:empty)) { margin-bottom: 6px; }
-.group-picture { display: block; max-width: 100%; padding: 0; border-radius: 8px; overflow: hidden; }
+/* The limit is the frame's: with one on the picture alone the frame keeps the width the picture would have without it. */
+.group-picture { display: block; max-width: min(360px, 100%); padding: 0; border-radius: 8px; overflow: hidden; }
 .group-picture:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
-.group-picture > img { display: block; max-width: min(360px, 100%); max-height: 280px; object-fit: contain; }
+.group-picture > img { display: block; max-width: 100%; max-height: 280px; object-fit: contain; }
 .group-picture.is-waiting { display: grid; place-items: center; width: min(240px, 100%); height: 140px; background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-secondary); }
 .group-file { display: flex; align-items: center; gap: 8px; max-width: 100%; color: var(--text-secondary); }
 .group-file > svg { flex: none; }

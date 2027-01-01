@@ -110,7 +110,9 @@ const WATCH_SCREEN = `(() => {
   const look = () => {
     const header = document.querySelector('.group-conversation .chat-conversation-header')
     const now = {
-      channel: header?.querySelector('h1 button')?.textContent ?? '',
+      channel: header?.querySelector('h1')?.textContent ?? '',
+      // Only what was read about the channel can be opened from its name.
+      details: !!header?.querySelector('h1 button'),
       readers: header?.querySelector('.group-audience')?.textContent ?? '',
       texts: [...document.querySelectorAll('article[data-message-id]')].filter((row) => !row.querySelector('[aria-label="Sending"], [role="alert"]')).map((row) => row.querySelector('.group-message-text')?.textContent ?? '')
     }
@@ -184,10 +186,9 @@ async function measured({ folder, copy, client, server: binary, result, picture 
     await open()
     const press = await pressed(from, 'Open #' + channel)
     const here = (so) => (one) => one.channel === '#' + channel && so(one)
-    const header = await shows(press, here(() => true))
     const messages = await shows(press, here(({ texts }) => texts.length > 0))
     if (!messages) throw new Failed(`#${channel} shows no messages`)
-    await action(name, from, { press, header, messages, readers: await shows(press, here(named)) })
+    await action(name, from, { press, messages, details: await shows(press, here(({ details }) => details)), readers: await shows(press, here(named)) })
   }
 
   let problem
@@ -216,7 +217,7 @@ async function measured({ folder, copy, client, server: binary, result, picture 
       general: ['The new oven arrives on Tuesday.', 'Then we open an hour later.'],
       orders: ['Twelve loaves for the school, by eight.', 'They pay at the end of the month.']
     })) for (const text of texts) await mina.write(text, { group: GROUP, channel })
-    await mina.request('groups.watch', { groupId, channelIds: channels.map((one) => one.channelId), resume: true })
+    await mina.request('groups.watch', { groupId, channelIds: channels.map((one) => one.channelId) })
 
     await desktop.start()
     await desktop.js(WATCH_SCREEN)
@@ -232,7 +233,7 @@ async function measured({ folder, copy, client, server: binary, result, picture 
     await desktop.write('design', mine)
     const press = await pressed(from, 'Enter')
     const sent = await shows(press, ({ texts }) => texts.includes(mine))
-    const there = await until("the other one's client hears of the message", PATIENCE, () => heard.find((one) => one.at >= press && one.reason === 'message' && one.channelId === channelId)?.at)
+    const there = await until("the other one's client hears of the message", PATIENCE, () => heard.find((one) => one.at >= press && one.reason === 'messages' && one.channelId === channelId && one.messages.some(({ text }) => text === mine))?.at)
     if (!(await mina.messages({ group: GROUP, channel: 'design' })).some(({ text }) => text === mine)) throw new Failed('the message from the app did not arrive')
     await action('A message from the app', from, { press, 'sent': sent, "at the other one's client": there })
 

@@ -1,3 +1,4 @@
+import type { GroupEveryone, GroupMessage } from '../../../shared/groupMessages'
 import type { PrivateWith } from '../../../shared/groupPermissions'
 import { expandComposerAttachmentChips } from '../../lib/composerAttachmentChips'
 import { expandComposerQuotes } from '../../lib/composerQuotes'
@@ -5,12 +6,17 @@ import { withReplyQuote } from '../../lib/composerReply'
 import { expandComposerThreadChips } from '../../lib/composerThreadChips'
 import { isGroupMessageBody } from '../../../shared/groups'
 import type { GroupView } from '../../stores/groupsStore'
-import { groupBotLook } from './groupBotLooks'
 
 export const MAX_MENTIONS = 32
 
+/** Somebody a message can name: a bot is asked, a person or everyone is told. */
+export type GroupNamed = { botId: string } | { memberId: string } | { everyone: GroupEveryone }
+export const namedId = (one: GroupNamed): string => ('botId' in one ? one.botId : 'memberId' in one ? one.memberId : one.everyone)
+const only = (one: GroupNamed): GroupNamed => ('botId' in one ? { botId: one.botId } : 'memberId' in one ? { memberId: one.memberId } : { everyone: one.everyone })
+export type GroupName = GroupNamed & { name: string }
+
 /** Offsets in the draft's plain text. Only a pick creates one, never a name or a pasted link. */
-export type GroupMention = { start: number; end: number; botId: string }
+export type GroupMention = { start: number; end: number } & GroupNamed
 /** The message a draft replies to: who wrote it and its opening (`replyOpening`). */
 export type GroupReply = { messageId: string; sender: string; text: string }
 /**
@@ -18,32 +24,31 @@ export type GroupReply = { messageId: string; sender: string; text: string }
  * `reply` is part of it for the same reason: it is held, given back and forgotten with the words.
  */
 export type GroupDraft = string | { text: string; mentions: GroupMention[]; to?: PrivateWith; reply?: GroupReply }
-export type GroupEdit = { start: number; end: number; botId?: string }
+/** What an edit replaces, and whom it picks in that place. */
+export type GroupEdit = { start: number; end: number } | GroupMention
+const isPick = (edit: GroupEdit | undefined): edit is GroupMention => !!edit && ('botId' in edit || 'memberId' in edit || 'everyone' in edit)
 
 export function channelBots({ group, channel }: GroupView) {
   const ids = new Set(channel.botIds)
   return new Map(group.bots.filter((bot) => !bot.inactive && ids.has(bot.botId)).map((bot) => [bot.botId, bot]))
 }
 
-/** Distinguish namesakes even when their owners also have the same name. */
-export function mentionChoices(view: GroupView) {
-  const active = channelBots(view)
-  const owners = new Map(view.group.members.map((member) => [member.memberId, member.name]))
-  const names = new Set<string>()
-  const duplicates = new Set<string>()
-  const label = (name: string, owner?: string) => name.toLowerCase() + '\n' + owner?.toLowerCase()
-  for (const bot of active.values()) {
-    const key = label(bot.name, owners.get(bot.ownerMemberId))
-    if (names.has(key)) duplicates.add(key)
-    names.add(key)
-  }
-  const bots = [...active.values()].map(({ botId: id, name, ownerMemberId, look }) => {
-    const owner = owners.get(ownerMemberId)
-    const detail = duplicates.has(label(name, owner)) ? id : undefined
-    return { id, name, description: [owner, detail].filter(Boolean).join(' · '), look: groupBotLook({ botId: id, look }) }
-  })
-  return { active, bots }
+/** Whom a message in this channel can name, by ID: its bots, the people who read it, and all of them at once. */
+export function channelNames(view: GroupView): Map<string, GroupName> {
+  const readers = new Set(view.channel.memberIds)
+  const names: GroupName[] = [
+    ...[...channelBots(view).values()].map(({ botId, name }) => ({ botId, name })),
+    ...view.group.members.filter((m) => readers.has(m.memberId)).map(({ memberId, name }) => ({ memberId, name })),
+    { everyone: 'channel', name: 'channel' },
+    { everyone: 'here', name: 'here' }
+  ]
+  return new Map(names.map((one) => [namedId(one), one]))
 }
+
+/** Whom a message names, by kind, as it is sent. */
+export type MessageNames = Pick<GroupMessage, 'mentions' | 'people' | 'everyone'>
+export const namesIn = ({ mentions = [], people = [], everyone }: MessageNames): string[] => [...mentions, ...people, ...(everyone ? [everyone] : [])]
+export const sameNamesIn = (a: MessageNames, b: MessageNames) => namesIn(a).sort().join() === namesIn(b).sort().join()
 
 export const draftText = (draft: GroupDraft) => typeof draft === 'string' ? draft : draft.text
 export const draftMentions = (draft: GroupDraft) => typeof draft === 'string' ? [] : draft.mentions
@@ -77,16 +82,33 @@ export function joinDrafts(first: GroupDraft | undefined, then: GroupDraft): Gro
   ], bothFor(draftTo(first), draftTo(then)), draftReply(then) ?? draftReply(first))
 }
 
+/** The words of a message as a draft again: each bot and person it names is picked where that name stands. */
+export function wordsDraft(message: MessageNames & { text: string }, names: Iterable<GroupName>): GroupDraft {
+  const { text } = message
+  const ids = new Set(namesIn(message))
+  const picked: GroupMention[] = []
+  // The longest first: "@Ann" begins "@Ann Lee" too.
+  for (const one of [...names].filter((name) => ids.has(namedId(name))).sort((a, b) => b.name.length - a.name.length)) {
+    const words = '@' + one.name
+    let start = text.indexOf(words)
+    while (start >= 0 && !standsAlone(text, start, start + words.length, picked)) start = text.indexOf(words, start + 1)
+    if (start >= 0) picked.push({ start, end: start + words.length, ...only(one) })
+  }
+  return withMentions(text, picked.sort((a, b) => a.start - b.start))
+}
+const standsAlone = (text: string, start: number, end: number, taken: readonly GroupMention[] = []) =>
+  (!start || /[\s([{"']/u.test(text[start - 1]!)) && !/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(end)) && !taken.some((one) => one.start < end && one.end > start)
+
 function shiftMention(mention: GroupMention, by: number): GroupMention {
   return { ...mention, start: mention.start + by, end: mention.end + by }
 }
 
 /**
  * Keep only untouched spans either side of the edit. Bound the common prefix and suffix by the selection being
- * replaced: two identical names can refer to different bots, and even an identical paste is just text.
+ * replaced: two identical names can be of different bots or people, and even an identical paste is just text.
  */
 export function editDraft(view: GroupView, draft: GroupDraft, text: string, edit?: GroupEdit): GroupDraft {
-  if (typeof draft === 'string' && !edit?.botId) return text
+  if (typeof draft === 'string' && !isPick(edit)) return text
   const to = draftTo(draft)
   const before = draftText(draft)
   let start = 0
@@ -99,31 +121,33 @@ export function editDraft(view: GroupView, draft: GroupDraft, text: string, edit
   const kept: GroupMention[] = []
   for (const mention of draftMentions(draft)) {
     const next = mention.end <= start ? mention : mention.start >= end ? shiftMention(mention, by) : null
-    if (!next) continue
-    if (next.start && !/[\s([{"']/u.test(text[next.start - 1]!)) continue
-    if (/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(next.end))) continue
-    kept.push(next)
+    if (next && standsAlone(text, next.start, next.end)) kept.push(next)
   }
-  if (edit?.botId) {
-    const bot = channelBots(view).get(edit.botId)
-    if (bot && text.startsWith('@' + bot.name, edit.start))
-      kept.push({ botId: bot.botId, start: edit.start, end: edit.start + bot.name.length + 1 })
+  if (isPick(edit)) {
+    const name = channelNames(view).get(namedId(edit))?.name
+    if (name !== undefined && text.startsWith('@' + name, edit.start)) kept.push({ ...only(edit), start: edit.start, end: edit.start + name.length + 1 })
   }
   return withMentions(text, kept.sort((a, b) => a.start - b.start), to, draftReply(draft))
 }
 
-export function selectedIds(draft: GroupDraft, bots: ReadonlyMap<string, { name: string }>): Set<string> {
-  const selected = new Set<string>()
-  if (typeof draft !== 'string') {
-    for (const { botId, start, end } of draft.mentions) {
-      const bot = bots.get(botId)
-      if (bot && draft.text.slice(start, end) === '@' + bot.name) selected.add(botId)
-    }
+/** The picks of a draft that still stand for one of `names`. */
+export const standingPicks = (draft: GroupDraft, names: ReadonlyMap<string, { name: string }>): GroupMention[] =>
+  draftMentions(draft).filter((m) => draftText(draft).slice(m.start, m.end) === '@' + names.get(namedId(m))?.name)
+
+/** Whom a message from this draft names. */
+export function draftNames(draft: GroupDraft, names: ReadonlyMap<string, { name: string }>): MessageNames & { mentions: string[] } {
+  const picks = standingPicks(draft, names)
+  const mentions = new Set(picks.flatMap((m) => ('botId' in m ? m.botId : [])))
+  const people = new Set(picks.flatMap((m) => ('memberId' in m ? m.memberId : [])))
+  const everyone = picks.flatMap((m) => ('everyone' in m ? m.everyone : []))
+  return {
+    mentions: [...mentions].sort(),
+    ...(people.size ? { people: [...people].sort() } : {}),
+    ...(everyone.length ? { everyone: everyone.includes('channel') ? 'channel' : 'here' } : {})
   }
-  return selected
 }
 
-/** A delayed save must leave a new choice intact, even if the two bots have the same name. */
+/** A delayed save must leave a new choice intact, even if the two have the same name. */
 export function afterSave(now: GroupDraft, sent: GroupDraft): GroupDraft {
   const text = draftText(now)
   const prefix = draftText(sent)
@@ -131,7 +155,7 @@ export function afterSave(now: GroupDraft, sent: GroupDraft): GroupDraft {
   const mentions = draftMentions(now)
   const before = mentions.filter((m) => m.start < prefix.length)
   const original = draftMentions(sent)
-  if (before.length !== original.length || before.some((m, i) => m.botId !== original[i]?.botId || m.start !== original[i]?.start)) return now
+  if (before.length !== original.length || before.some((m, i) => namedId(m) !== namedId(original[i]!) || m.start !== original[i]!.start)) return now
   // A reply picked since, even to the same message, is for what is written next.
   const reply = draftReply(now) === draftReply(sent) ? undefined : draftReply(now)
   return withMentions(text.slice(prefix.length), mentions.filter((m) => m.start >= prefix.length).map((m) => shiftMention(m, -prefix.length)), undefined, reply)

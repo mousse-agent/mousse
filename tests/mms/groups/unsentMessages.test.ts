@@ -33,6 +33,7 @@ import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { GROUP_UNSENT_METHODS, type GroupReceipt, type GroupUnsentCalls, type GroupUnsentMethod, type KeptGroupSend } from '../../../src/shared/groups'
 import { osVault } from './sealedFolder'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 // What decides whether a message is kept, shown and sent again:
 // - when Mousse stops: before the server has it, after it has it but before its answer, after the answer
@@ -278,6 +279,16 @@ it('sends nothing that was given up before its owner has it sent again', () => {
   expect(store.request(hex(1), 'w')).toEqual(request(1))
 })
 
+it('keeps a message waiting that the Group’s server is too old for, and does not say that it may have arrived', () => {
+  const store = kept()
+  store.save(message(1), 'w')
+  store.answered(hex(1), 'server_update_required')
+  expect(store.request(hex(1), 'w')).toEqual(request(1))
+  expect(kept().list(MINA, 'w').messages.map((m) => m.state)).toEqual(['queued'])
+  store.answered(hex(1), 'access_denied')
+  expect(store.list(MINA, 'w').messages).toMatchObject([{ state: 'failed', maybe: false }])
+})
+
 it('keeps a message waiting that Mousse is too old for, and does not say that it may have arrived', () => {
   const store = kept()
   store.save(message(1), 'w')
@@ -346,7 +357,7 @@ it('settles a message only for its own Group and channel', () => {
 function service() {
   const server = { has: [] as KeptGroupSend[], way: 'good' as 'good' | 'answer' | 'request' | 'access_denied' | 'id_conflict', names: false, asked: 0 }
   const changed = vi.fn()
-  const group = { groupId: G, name: 'Atlas', revision: '1', myMemberId: ME, role: 'owner', membersCanAddChannels: true, membersCanInvite: true, channels: [{ channelId: GENERAL, name: 'general', isGeneral: true, unread: 0 }] }
+  const group = { groupId: G, name: 'Atlas', revision: '1', myMemberId: ME, role: 'owner', membersCanAddChannels: true, membersCanInvite: true, channels: [{ channelId: GENERAL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }] }
   const spawn = () => {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stdin: undefined as never as Writable, kill: vi.fn(() => queueMicrotask(() => child.emit('close'))) })
     child.stdin = new Writable({
@@ -354,11 +365,11 @@ function service() {
         const { id, op, input } = JSON.parse(bytes.subarray(5).toString())
         done()
         const out = (value: object) => queueMicrotask(() => child.stdout.emit('data', Buffer.from(jsonFrame({ re: id, ...value }))))
-        if (op === 'hello') return out({ result: { version: input.version, capabilities: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.messages.sent', 'groups.send.recoverable'] } })
+        if (op === 'hello') return out({ result: { version: input.version, capabilities: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.send.recoverable'] } })
         if (op === 'groups.list') return out({ result: { groups: [group] } })
         const sequence = (one: KeptGroupSend) => String(server.has.indexOf(one) + 1)
         if (op === 'groups.open')
-          return out({ result: { groupId: G, channelId: GENERAL, head: String(server.has.length), messages: server.has.map((one) => ({ messageId: hex(0xf00 + one.createdAt % 1000), sequence: sequence(one), memberId: ME, text: one.text, ...(input.clientMessageIds?.includes(one.clientMessageId) ? { clientMessageId: one.clientMessageId } : {}) })) } })
+          return out({ result: wirePage(input, server.has.map((one) => wireMessage({ messageId: hex(0xf00 + one.createdAt % 1000), sequence: sequence(one), memberId: ME, text: one.text, ...(input.clientMessageIds?.includes(one.clientMessageId) ? { clientMessageId: one.clientMessageId } : {}) }))) })
         if (op !== 'groups.send') return out({ error: 'unknown_operation' })
         server.asked++
         if (server.way === 'request') return out({ error: 'unavailable' })
@@ -366,7 +377,7 @@ function service() {
         let one = server.has.find((m) => m.clientMessageId === input.clientMessageId)
         if (!one) server.has.push((one = input))
         if (server.way === 'answer') return out({ error: 'unavailable' })
-        out({ result: { groupId: input.groupId, channelId: input.channelId, clientMessageId: input.clientMessageId, messageId: hex(0xf00 + one!.createdAt % 1000), sequence: sequence(one!) } })
+        out({ result: { groupId: input.groupId, channelId: input.channelId, clientMessageId: input.clientMessageId, messageId: hex(0xf00 + one!.createdAt % 1000), sequence: sequence(one!), created: one!.createdAt, committed: one!.createdAt } })
       }
     })
     return child as never
@@ -410,7 +421,7 @@ it.each([['before the server has it', 'request' as const], ['after the server ha
     // Access is confirmed anew first.
     await expect(window.send(1)).rejects.toEqual(refused('unavailable'))
     await window.list()
-    expect(await window.send(1)).toEqual({ groupId: G, channelId: GENERAL, clientMessageId: hex(1), messageId: hex(0xf01), sequence: '1' })
+    expect(await window.send(1)).toEqual({ groupId: G, channelId: GENERAL, clientMessageId: hex(1), messageId: hex(0xf01), sequence: '1', created: original.createdAt, committed: original.createdAt })
     expect(server.has).toEqual([original])
     expect(files()).toEqual([])
     expect(await window.waiting()).toEqual([])

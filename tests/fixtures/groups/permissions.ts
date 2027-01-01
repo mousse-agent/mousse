@@ -1,7 +1,6 @@
-import type { AbilityResource, GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupCalendarProvider, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PhoneBotReview, PrivateConversation } from '../../../src/shared/groupPermissions'
+import type { AbilityResource, GroupMessageMark, ApprovalCard, BotRights, GroupAudience, GroupCalendarProvider, GroupPermissionCalls, GroupPermissionMethod, GroupReader, GroupReplier, GroupRequest, GroupRoles, PendingAgreement, PhoneBotReview, PrivateConversation, PrivatePage } from '../../../src/shared/groupPermissions'
 import { GROUP_PERMISSION_METHODS } from '../../../src/shared/groupPermissions'
 import type { PrivateDraft, PrivateDraftEdit } from '../../../src/shared/groupPrivateDrafts'
-import type { GroupPage } from '../../../src/shared/groups'
 import type { atlas } from './atlas'
 import type { SampleMessage } from './chat'
 
@@ -17,10 +16,10 @@ const coded = (code: string) => Object.assign(new Error(code), { code })
 const HOUR = 3_600_000
 
 export const permissionLog = (now: number): SampleMessage[] => [
-  { memberId: 'leo', text: 'The supplier call is moved to Friday.', at: new Date(now - 30 * 60_000).toISOString(), messageId: 'm1', sequence: '1' },
-  { memberId: 'priya', text: '@Ledger what does the new supplier charge?', mentions: ['ledger'], at: new Date(now - 20 * 60_000).toISOString(), messageId: 'm2', sequence: '2' },
-  { memberId: 'priya', text: '@Scout are you around on Thursday?', mentions: ['scout'], at: new Date(now - 10 * 60_000).toISOString(), messageId: 'm3', sequence: '3' },
-  { memberId: 'kim', text: 'I can take the notes on Friday.', at: new Date(now - 4 * 60_000).toISOString(), messageId: 'm4', sequence: '4' }
+  { memberId: 'leo', text: 'The supplier call is moved to Friday.', created: now - 30 * 60_000, messageId: 'm1' },
+  { memberId: 'priya', text: '@Ledger what does the new supplier charge?', mentions: ['ledger'], created: now - 20 * 60_000, messageId: 'm2' },
+  { memberId: 'priya', text: '@Scout are you around on Thursday?', mentions: ['scout'], created: now - 10 * 60_000, messageId: 'm3' },
+  { memberId: 'kim', text: 'I can take the notes on Friday.', created: now - 4 * 60_000, messageId: 'm4' }
 ]
 
 export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Date.now()) {
@@ -48,7 +47,7 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
     return { version, everyone, readers: [...readers.values()], bots: botIds.map((botId) => ({ botId, name: BOTS[botId as keyof typeof BOTS] })), laterReadEarlier: everyone }
   }
   const everyone = () => audience(Object.keys(PEOPLE), ['scout', 'ledger'], true)
-  type Held = { conversation: PrivateConversation; members: string[]; messages: GroupPage['messages'] }
+  type Held = { conversation: PrivateConversation; members: string[]; messages: PrivatePage['messages'] }
   const held = new Map<string, Held>()
   function hold(id: string, under: string | undefined, members: string[], botIds: string[], lines: [string, string, GroupMessageMark?][]) {
     const messages = lines.map(([who, text, mark], i) => ({
@@ -152,7 +151,7 @@ export function permissions(api: ReturnType<typeof atlas>, me: Person, now = Dat
   }
   const extra: string[] = []
   /** Each author once, by their first message. A bot is itself. */
-  const repliers = (messages: GroupPage['messages']): GroupReplier[] => {
+  const repliers = (messages: PrivatePage['messages']): GroupReplier[] => {
     const once = new Map<string, GroupReplier>()
     for (const { memberId, botId } of messages) {
       const id = botId ?? memberId
