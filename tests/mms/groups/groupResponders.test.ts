@@ -1735,6 +1735,42 @@ describe('words of another channel that are others by now', () => {
     expect(group.texts()).toEqual([answer])
   })
 
+  it('has an end when they keep changing, and the next question is answered', async () => {
+    let calls = 0
+    const { botId, responders } = await withTools(async () => {
+      calls++
+      if (calls <= 20) Object.assign(group.history[0]!, { text: `secret ${calls}`, version: hex(7000 + calls) })
+      return 'late again'
+    })
+    await readsGeneral(botId, responders)
+    group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret first' }]
+    group.mention(botId, ME, 'q')
+    for (let n = 0; n < 12; n++) await settled()
+    expect(calls).toBe(6)
+    expect(group.texts()).toEqual([])
+    calls = 20
+    group.mention(botId, ME, 'the next one')
+    for (let n = 0; n < 3; n++) await settled()
+    expect(calls).toBe(21)
+    expect(group.texts()).toEqual(['late again'])
+  })
+
+  it('throw the answer away too when their channel is gone', async () => {
+    const { botId, responders } = await withTools(async ({ given }) => said(given))
+    await readsGeneral(botId, responders)
+    group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret first' }]
+    let gone = true
+    group.before = (op) => {
+      if (op !== 'groups.messages.get' || !gone) return
+      gone = false
+      change('secret second')
+      throw no('not_found')
+    }
+    group.mention(botId, ME, 'q')
+    for (let n = 0; n < 3; n++) await settled()
+    expect(group.texts()).toEqual(['second'])
+  })
+
   it('are looked at before the bot does something outside the Group', async () => {
     const told: (string | undefined)[] = []
     const { botId, responders } = await withTools(async ({ given, act }) => {

@@ -135,6 +135,8 @@ type Run = {
   /** The follow-up this bot writes now, beside its own answers, and those after it. Never kept on disk. */
   turn?: Promise<void>
   again: boolean
+  /** The question whose answer was thrown away last, in these words, and how often. */
+  renewed?: { messageId: string; version?: string; times: number }
   timer?: NodeJS.Timeout
   wait: number
   /** Settled once it listens or could not. */
@@ -162,6 +164,8 @@ const ANSWER_MS = 5 * 60_000
 const TURN_MS = 10 * 60_000
 /** Once more after Mousse stopped during an answer, and then no more. */
 const ASKS = 2
+/** As often as one question is answered anew because a message the bot was given with it is another now. */
+const RENEWALS = 5
 /** A window that opens waits no longer for a suggestion. */
 const SUGGEST_MS = 300
 const TRIES = 5
@@ -1054,6 +1058,12 @@ export class GroupResponders {
       } catch (error) {
         if (!(error instanceof Changed)) throw error
         // The question is not done with: it is read again after the last one that is, as it stands now.
+        const { pending } = run.kept
+        if (pending) {
+          const { messageId, version } = pending
+          const { renewed } = run
+          run.renewed = { messageId, version, times: renewed?.messageId === messageId && renewed.version === version ? renewed.times + 1 : 1 }
+        }
         this.commit(run, { pending: undefined })
       }
     }
@@ -1385,7 +1395,7 @@ export class GroupResponders {
     for (const [channelId, was] of channels) {
       const { messages } = await this.deps.groups.call('groups.messages.get', { groupId, channelId, messageIds: [...was.keys()] }, undefined, false, this.guard(run))
         // A channel its owner can't open any more gives nothing either: the question is answered anew, without it.
-        .catch((error: unknown) => { throw channelId !== own && codeOf(error) === 'access_denied' ? new Changed() : error })
+        .catch((error: unknown) => { throw channelId !== own && (codeOf(error) === 'access_denied' || codeOf(error) === 'not_found') ? new Changed() : error })
       if (messages.some(({ messageId, version, removed }) => removed || version !== was.get(messageId))) throw new Changed()
     }
   }
@@ -1505,7 +1515,7 @@ export class GroupResponders {
     const unknown = !!run.kept.personal && mention.allowed === undefined
     const doubt = run.doubt?.messageId === messageId ? run.doubt : undefined
     const why = mention.allowed === false ? 'not allowed' : run.refused?.messageId === messageId && run.refused.version === version ? 'refused in the words it is listed with' : mention.truncated || !isGroupMessageText(text) ? 'not read whole'
-      : asks >= ASKS ? 'asked too often' : doubt && Date.now() >= doubt.until ? 'allowed is not known' : undefined
+      : asks >= ASKS ? 'asked too often' : run.renewed?.messageId === messageId && run.renewed.version === version && run.renewed.times > RENEWALS ? 'what it was given keeps changing' : doubt && Date.now() >= doubt.until ? 'allowed is not known' : undefined
     if (why) {
       if (doubt) run.doubt = undefined
       this.passed(why)
