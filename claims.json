@@ -51,6 +51,20 @@
       ],
       "claimedAt": "2027-01-01T04:48:34.747Z",
       "expiresAt": "2027-01-01T06:48:34.747Z"
+    },
+    {
+      "task": "tinyasr-all-languages",
+      "session": "pc-0db3bc-051d51",
+      "machine": "pc-0db3bc",
+      "branch": "tinyasr-all-languages",
+      "paths": [
+        "src/shared/dictation.ts",
+        "src/renderer/speechModels",
+        "src/shared/speechRelay.ts",
+        "src/main/localModels"
+      ],
+      "claimedAt": "2027-01-01T04:53:32.569Z",
+      "expiresAt": "2027-01-01T06:53:32.569Z"
     }
   ]
 }
