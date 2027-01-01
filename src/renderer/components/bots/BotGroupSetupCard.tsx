@@ -90,7 +90,8 @@ export function BotGroupSetupCard({ botId, botName }: { botId: string; botName: 
       const code = codeOf(error)
       setAlert(code === 'not_confirmed' ? 'Not confirmed, so nothing was made.'
         : code === SETUP_CHANGED || code === 'stale_revision' ? 'This changed since you read it. Look through it again.'
-          : 'That didn’t work. Try again.')
+          : code === 'access_denied' ? 'This can’t be allowed any more.'
+            : 'That didn’t work. Try again.')
     } finally {
       setBusy(false)
       void load()
