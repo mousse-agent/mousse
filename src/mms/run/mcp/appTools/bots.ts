@@ -874,7 +874,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (isOutcome(call)) return call
         if (call.lane !== 'chat') return error(OWNER_ONLY)
         if (typeof args.scheduleId !== 'string' || !args.scheduleId) return error('bot_schedule_remove needs a schedule id (see bot_schedule_list).')
-        if (!call.deps.host.schedules.remove(call.botId, args.scheduleId)) return error('You have no schedule with that id. See bot_schedule_list.')
+        if (!call.deps.host.schedules.remove(call.botId, args.scheduleId, call.activationId)) return error('You have no schedule with that id. See bot_schedule_list.')
         const result = { removed: true as const }
         call.deps.activity?.onAppResult(call.activity, 'bot_schedule_remove', result)
         return json(result)
@@ -1374,7 +1374,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
         if (call.lane !== 'chat') return error(CHAT_ONLY)
-        if (typeof args.reminderId !== 'string' || !call.deps.host.reminders.cancel(call.botId, args.reminderId)) return error('You have no waiting reminder or wake-up with that id. See reminder_list.')
+        if (typeof args.reminderId !== 'string' || !call.deps.host.reminders.cancel(call.botId, args.reminderId, call.activationId)) return error('You have no waiting reminder or wake-up with that id. See reminder_list.')
         const result = { cancelled: true as const }
         call.deps.activity?.onAppResult(call.activity, 'reminder_cancel', result)
         return json(result)

@@ -605,6 +605,8 @@ export interface BotRunItem {
   name?: string
   /** What each run does, in the automation's own words, cut to a line or two. Absent from older services. */
   does?: string
+  /** What each run does, in full (a very long one is cut), when `does` is cut: a reminder row's details. */
+  instructions?: string
   /** When it last ran and how that run ended. Absent before its first run. */
   lastAt?: string
   lastOutcome?: 'ok' | 'failed' | 'stopped'

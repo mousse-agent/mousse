@@ -35,29 +35,48 @@ export function keepReplyCard(activationId: string, card: BotCard): { kept: true
 const rowKey = (card: BotCard): string | undefined =>
   card.type === 'automation' ? `automation:${card.jobId}` : card.type === 'reminder' ? `reminder:${card.reminderId}` : undefined
 
+const didTo = (card: BotCard) => (card.type === 'automation' || card.type === 'reminder' ? card.did : undefined)
+
 /** At most this many reminder rows (automations and reminders) on one message, however many calls made or listed them. */
 export const MAX_ROW_CARDS = 40
 /** And at most this many bytes of them, as JSON: their own budget, apart from the bot's cards (`MAX_CARDS_JSON_BYTES`). */
 export const MAX_ROW_CARDS_BYTES = 24 * 1024
 
+/** An automation's card without the instructions of one the turn removed. */
+const withoutDoes = (card: BotCard): BotCard => {
+  if (card.type !== 'automation' || card.does === undefined) return card
+  const { does: _does, ...rest } = card
+  return rest
+}
+
 const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
 
 /**
- * Keeps a card Mousse made (an automation or reminder the turn created or listed, a background command) for
+ * Keeps a card Mousse made (an automation or reminder the turn created, removed or listed, a background command) for
  * `activationId`'s next message, whatever the bot's own cards there: it never counts toward their limit. One that names
- * an automation or reminder already waiting there is kept once. Reminder rows have their own limits on the message
- * (`MAX_ROW_CARDS`, `MAX_ROW_CARDS_BYTES`): past them a row is left out. Whether the message shows it.
+ * an automation or reminder already waiting there is kept once: a listed one says so once it is removed, and one the
+ * message would say was set goes when it is removed before the message is posted. Reminder rows have their own limits on
+ * the message (`MAX_ROW_CARDS`, `MAX_ROW_CARDS_BYTES`): instructions make room for rows, and past the limits a row is
+ * left out. Whether the message shows it.
  */
 export function keepMousseCard(activationId: string, card: BotCard): boolean {
   const held = waiting.get(activationId) ?? []
   const key = rowKey(card)
-  if (key && held.some((kept) => rowKey(kept) === key)) return true
+  const same = key ? held.find((kept) => rowKey(kept) === key) : undefined
+  if (same && didTo(card) !== 'removed') return true
+  if (same && didTo(same) === 'set') {
+    waiting.set(activationId, held.filter((kept) => kept !== same))
+    return true
+  }
+  let next = same ? held.map((kept) => (kept === same ? card : kept)) : [...held, card]
   if (key) {
-    const rows = held.filter((kept) => rowKey(kept) !== undefined)
-    if (rows.length >= MAX_ROW_CARDS || jsonBytes([...rows, card]) > MAX_ROW_CARDS_BYTES) return false
+    const rows = (cards: BotCard[]) => cards.filter((kept) => rowKey(kept) !== undefined)
+    const fits = [next, next.map((kept) => (kept === card ? withoutDoes(kept) : kept)), next.map(withoutDoes)].find((cards) => jsonBytes(rows(cards)) <= MAX_ROW_CARDS_BYTES)
+    if (!same && (!fits || rows(next).length > MAX_ROW_CARDS)) return false
+    next = fits ?? next.map(withoutDoes)
   }
   waiting.delete(activationId)
-  waiting.set(activationId, [...held, card])
+  waiting.set(activationId, next)
   while (waiting.size > MAX_WAITING_ACTIVATIONS) waiting.delete(waiting.keys().next().value as string)
   return true
 }

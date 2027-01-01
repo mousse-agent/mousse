@@ -8,6 +8,7 @@
 
 import { isBotSandboxCard, plainSandboxCard, MAX_SANDBOX_DETAIL_CHARS, type BotSandboxCard } from './sandbox'
 import { webImageAddress } from '../../replyImages'
+import type { BotScheduleWhen } from '../../scheduleLabel'
 import { cardHtmlText, cardSizedByFrame } from './cardHtml'
 import { isBotOfferOutcome, isOfferId, isRunToken, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard, type BotOfferStored } from './offers'
 
@@ -54,10 +55,13 @@ export interface BotHtmlCard {
   html: string
 }
 
+/** What a bot's turn did to an automation or reminder its message shows. Absent on the card: it only listed it. */
+export type BotReminderDid = 'set' | 'removed'
+
 /**
- * An automation the bot created (`bot_schedule_add`), on the message of the turn that created it, or one it listed
- * (`bot_schedule_list`). Mousse makes it, never the bot (`show_card` refuses the type); the app draws it as a reminder
- * row with Pause and Cancel, and reads whether it is paused, or gone, from the bot's runs.
+ * An automation the bot created (`bot_schedule_add`) or removed (`bot_schedule_remove`), on the message of the turn that
+ * did, or one it listed (`bot_schedule_list`). Mousse makes it, never the bot (`show_card` refuses the type); the app
+ * draws it as a reminder row with Pause and Cancel, and reads whether it is paused, or gone, from the bot's runs.
  */
 export interface BotAutomationCard {
   type: 'automation'
@@ -68,13 +72,21 @@ export interface BotAutomationCard {
   label: string
   /** The fixed line it says, whole. Absent for one that runs a prompt. */
   say?: string
+  /**
+   * What each run did, as written, on one the bot removed: nothing else holds it any more. Left out when the message has
+   * no room for it.
+   */
+  does?: string
   /** Its time alone, "every weekday · 09:00". */
   time?: string
+  /** Its repeating time, which a row says in the person's own clock, also once the automation is gone. */
+  when?: BotScheduleWhen
+  did?: BotReminderDid
 }
 
 /**
- * A one-off reminder the bot set (`remind`) or listed (`reminder_list`), on the message of that turn. Mousse makes it,
- * never the bot; the app draws it as a reminder row with Cancel, and reads whether it is still waiting from the bot's
+ * A one-off reminder the bot set (`remind`), cancelled (`reminder_cancel`) or listed (`reminder_list`), on the message of
+ * that turn. Mousse makes it, never the bot; the app draws it as a reminder row with Cancel, and reads whether it is still waiting from the bot's
  * reminders.
  */
 export interface BotReminderCard {
@@ -84,6 +96,7 @@ export interface BotReminderCard {
   text: string
   /** When it is said (ISO). */
   dueAt: string
+  did?: BotReminderDid
 }
 
 /**
@@ -167,6 +180,8 @@ export const MAX_GALLERY_CAPTION_CHARS = 120
 export const MAX_GALLERY_PATH_CHARS = 1024
 /** An automation's said line on its card: whole, as a schedule's `say` is at most this long. */
 export const MAX_AUTOMATION_SAY_CHARS = 500
+/** An automation's instructions in a reminder row's details, from its card (`does`) or the bot's runs: cut when longer. */
+export const MAX_AUTOMATION_DOES_CHARS = 4_000
 /** A reminder row's text, as kept on its message: whole, as a reminder's own words are at most this long. */
 export const MAX_REMINDER_CARD_CHARS = 2_000
 /** At most this many bytes of cards on one message, as JSON: with its words, one answer to another device (56 KB) holds it. */
@@ -282,6 +297,15 @@ export function cardOf(value: unknown): BotCard | { problem: string } {
   return { type: 'gallery', ...titled, files }
 }
 
+const keptDid = ({ did }: Record<string, unknown>): { did?: BotReminderDid } => (did === 'set' || did === 'removed' ? { did } : {})
+
+function keptWhen(value: unknown): { when?: BotScheduleWhen } {
+  const given = record(value)
+  if (given?.kind === 'interval' && Number.isInteger(given.minutes) && (given.minutes as number) > 0) return { when: { kind: 'interval', minutes: given.minutes as number } }
+  if (given?.kind === 'cron' && typeof given.expr === 'string') return { when: { kind: 'cron', expr: oneLine(given.expr).slice(0, 120) } }
+  return {}
+}
+
 /**
  * A card as `bots.db` kept it: one the bot made (`cardOf`), or one Mousse made (an automation's), each field checked for
  * shape. Undefined for anything else.
@@ -289,18 +313,19 @@ export function cardOf(value: unknown): BotCard | { problem: string } {
 export function keptCardOf(value: unknown): BotCard | undefined {
   const given = record(value)
   if (given?.type === 'automation') {
-    const { jobId, name, label, say, time } = given
+    const { jobId, name, label, say, does, time } = given
     if (typeof jobId !== 'string' || !jobId || typeof name !== 'string' || typeof label !== 'string') return undefined
     return {
       type: 'automation', jobId, name: oneLine(name).slice(0, 120), label: oneLine(label).slice(0, 120),
       ...(typeof say === 'string' ? { say: oneLine(say).slice(0, MAX_AUTOMATION_SAY_CHARS) } : {}),
-      ...(typeof time === 'string' ? { time: oneLine(time).slice(0, 120) } : {})
+      ...(typeof does === 'string' && does ? { does: does.slice(0, MAX_AUTOMATION_DOES_CHARS) } : {}),
+      ...(typeof time === 'string' ? { time: oneLine(time).slice(0, 120) } : {}), ...keptWhen(given.when), ...keptDid(given)
     }
   }
   if (given?.type === 'reminder') {
     const { reminderId, text, dueAt } = given
     if (typeof reminderId !== 'string' || !reminderId || typeof text !== 'string' || typeof dueAt !== 'string' || !Number.isFinite(Date.parse(dueAt))) return undefined
-    return { type: 'reminder', reminderId, text: oneLine(text).slice(0, MAX_REMINDER_CARD_CHARS), dueAt }
+    return { type: 'reminder', reminderId, text: oneLine(text).slice(0, MAX_REMINDER_CARD_CHARS), dueAt, ...keptDid(given) }
   }
   if (given?.type === 'watcher') {
     const { watcherId, title, command } = given
@@ -388,8 +413,8 @@ type WordedCard = BotCard | BotChatCard | { type: 'gallery'; title?: string; fil
  * gallery as its files' names, HTML as its words. Each under its title when it has one.
  */
 export function plainCard(card: WordedCard): string {
-  if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
-  if (card.type === 'reminder') return `Reminder: ${card.text} · ${new Date(card.dueAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).replace(',', '')}`
+  if (card.type === 'automation') return `${card.did === 'removed' ? 'Removed automation' : 'Automation'}: ${card.name} · ${card.label}`
+  if (card.type === 'reminder') return `${card.did === 'removed' ? 'Removed reminder' : 'Reminder'}: ${card.text} · ${new Date(card.dueAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).replace(',', '')}`
   if (card.type === 'watcher_result') return ''
   if (card.type === 'watcher') return `Background: ${card.title} · ${oneLine(card.command).slice(0, 300)}`
   if (card.type === 'sandbox') return plainSandboxCard(card)

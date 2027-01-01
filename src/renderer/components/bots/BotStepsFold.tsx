@@ -12,7 +12,7 @@ const STEPS_MS = 300
 const EASE = 'cubic-bezier(.5, 1, .89, 1)'
 
 /**
- * Where a reply's steps open, under its time: the box grows down from there while its rows build one by one, and the
+ * Where a reply's steps or reminders open, under its time (or a reminder's words, under its name): the box grows down from there while its rows build one by one, and the
  * bubble widens along with it when they are wider than its words. A click on the way turns it round from where it is;
  * with motion off it is there, or gone, at once. While the steps fit in view under the time, the time stays where it was
  * clicked; else the chat's end brings them into view (`foldMoves`).
@@ -76,7 +76,7 @@ export function BotStepsFold({ open, bubble, onMove, children }: { open: boolean
     if (Math.abs(from.width - to.width) > 0.5) started.push(around.animate([{ width: `${from.width}px` }, { width: `${to.width}px` }], timing))
     if (!open || turned) started.push(rows.animate([{ opacity: from.opacity }, { opacity: open ? 1 : 0 }], timing))
     else {
-      const steps = Array.from(rows.querySelectorAll('.bot-rail > li, .bot-step-commands'))
+      const steps = Array.from(rows.querySelectorAll('.bot-rail > li, .bot-step-commands, .bot-reminder-row, .bot-reminders-worked'))
       const gap = Math.min(STEP_GAP_MS, STEPS_MS / steps.length)
       steps.forEach((step, index) => started.push(step.animate([{ opacity: 0, transform: 'translateY(-5px)' }, { opacity: 1, transform: 'none' }], { ...timing, duration: scaleMotionMs(STEP_MS), delay: scaleMotionMs(index * gap) })))
     }

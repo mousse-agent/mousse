@@ -29,7 +29,7 @@ import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { isEmptied, outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { cardFileName, galleryPictureName, MAX_AUTOMATION_DOES_CHARS, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { webImageAddress } from '../../../shared/replyImages'
 import { SHOWN_FILES_FOLDER } from '../../../shared/handedFiles'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
@@ -126,8 +126,13 @@ function oneLine(text: string, max = 120): string {
 function scheduleDoes(prompt: string | undefined): string | undefined {
   const text = prompt?.replace(/\s+/g, ' ').trim()
   if (!text || text.startsWith('Say exactly: ')) return undefined
-  return text.length > 240 ? `${text.slice(0, 239).trimEnd()}…` : text
+  return cutAt(text, MAX_DOES_CHARS)
 }
+
+const MAX_DOES_CHARS = 240
+const cutAt = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text)
+/** Schedules' instructions in full, for reminder rows' details: this much for all of a bot's. */
+const ALL_INSTRUCTIONS_CHARS = 24_000
 
 export interface PostInput {
   /** Journal provenance only: the chat keeps the original author and text. */
@@ -1198,12 +1203,16 @@ export class BotChatProjection {
     const grant = this.store.activeGrant(definition.id)
     const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
     const lastRuns = this.store.lastScheduleRuns(definition.id)
-    const runs: BotRunItem[] = (this.options.schedules?.(definition.id) ?? []).map((schedule) => {
+    const schedules = this.options.schedules?.(definition.id) ?? []
+    const long = schedules.filter((schedule) => (schedule.prompt ?? '').length > MAX_DOES_CHARS).length
+    const room = Math.min(MAX_AUTOMATION_DOES_CHARS, Math.floor(ALL_INSTRUCTIONS_CHARS / Math.max(1, long)))
+    const runs: BotRunItem[] = schedules.map((schedule) => {
       const last = lastRuns.get(schedule.scheduleId)
-      const does = scheduleDoes(hide(schedule.prompt ?? ''))
+      const prompt = hide(schedule.prompt ?? '').trim()
+      const does = scheduleDoes(prompt)
       return {
         id: schedule.scheduleId, label: hide(schedule.label), ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
-        ...(schedule.name ? { name: hide(schedule.name) } : {}), ...(does ? { does } : {}),
+        ...(schedule.name ? { name: hide(schedule.name) } : {}), ...(does ? { does } : {}), ...(does && prompt.length > MAX_DOES_CHARS && room > MAX_DOES_CHARS ? { instructions: cutAt(prompt, room) } : {}),
         ...(schedule.when ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: hide(schedule.say) } : {}), ...(schedule.createdBy ? { createdBy: schedule.createdBy } : {}),
         ...(last ? { lastAt: last.endedAt, lastOutcome: last.status === 'done' ? 'ok' as const : last.status === 'failed' ? 'failed' as const : 'stopped' as const } : {})
       }

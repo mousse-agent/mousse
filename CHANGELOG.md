@@ -22,6 +22,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Stop on a Codex thread, and switching off Run commands or Full commands for a bot, now also end commands still running in the background.
 - Removing Run commands or Full commands from a bot, or turning off Allow everything, now stops work that uses them right away, and the work carries on without them. Pausing a bot also ends the commands its work left running.
 - Extra features you turn on in Codex's own config are for your own threads; bots on Codex work without them.
+- Reminders a bot sets, changes or removes now take one small line under its reply, such as "3 reminders set". Press it for their names and times, and press a name for everything it says.
 - Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
 - You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
 - Ask a bot for work in one of your projects and it can start there by the project's name, without going through your project list first. It never picks a project with a similar name.

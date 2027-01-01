@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 /**
- * What a reminder row says (reminderRows.ts): its words, never twice, and its time the way an alarm list says it.
+ * What a reply's reminders say (reminderRows.ts): all of them in a few words, what was done to each, a name and its words,
+ * never twice, and its time the way an alarm list says it.
  * And where a bubble's time goes when its words end with a quote (bubbleTime.ts). Locale en-US, so the clock reads "9:00 PM".
  */
 import { describe, expect, it } from 'vitest'
-import { automationRow, automationWords, countdownText, reminderAtText, rowTimeSizes, scheduleWhenText } from '../../src/renderer/components/bots/reminderRows'
+import { automationRow, automationWords, countdownText, reminderAtText, reminderEntries, reminderSummary, rowTimeSizes, scheduleWhenText } from '../../src/renderer/components/bots/reminderRows'
 import { placeBubbleTime } from '../../src/renderer/components/bots/bubbleTime'
 
 const NOW = new Date('2026-12-18T00:30:00') // a Friday
@@ -47,14 +48,31 @@ describe('a row\'s time', () => {
 describe('a row\'s words', () => {
   const SAYS = 'Derma stamp time 🪡 Clean scalp, stamp, then no minoxidil tonight.'
   it.each([
-    ['a name cut from what it says: those words in full', `${SAYS.slice(0, 59).trimEnd()}…`, SAYS, undefined, { title: SAYS }],
+    ['a name cut from what it says: the start, then all of it', `${SAYS.slice(0, 59).trimEnd()}…`, SAYS, undefined, { title: 'Derma stamp time 🪡 Clean scalp, stamp, then no minoxidil…', detail: SAYS }],
+    ['instructions that start with a name: it, then the rest as written', 'Plant check. Read garden.md, then name the driest one and…', undefined, 'Plant check. Read garden.md, then name the driest one\nand stop.', { title: 'Plant check', detail: 'Read garden.md, then name the driest one\nand stop.' }],
     ['a name that is what it says: once', 'Minoxidil time 💧', 'Minoxidil time 💧', undefined, { title: 'Minoxidil time 💧' }],
     ['its own name: then what it says', 'Derma stamp 🪡', SAYS, undefined, { title: 'Derma stamp 🪡', detail: SAYS }],
     ['a prompt: what each run does', 'Inbox digest', undefined, 'Go through my inbox and tell me what matters.', { title: 'Inbox digest', detail: 'Go through my inbox and tell me what matters.' }],
-    ['a prompt the name was cut from', 'Go through my inbox and tell me what matters, then file the…', undefined, 'Go through my inbox and tell me what matters, then file the receipts.', { title: 'Go through my inbox and tell me what matters, then file the receipts.' }],
+    ['a short word before a full stop ends no name', 'Call Dr. Shah about the results…', undefined, 'Call Dr. Shah about the results. Ask for a copy.', { title: 'Call Dr. Shah about the results', detail: 'Ask for a copy.' }],
     ['nothing more', 'Stretch', undefined, undefined, { title: 'Stretch' }]
   ])('%s', (_name, name, says, does, expected) => {
     expect(automationWords(name, says, does)).toEqual(expected)
+  })
+})
+
+describe('all of a reply\'s reminders in a few words', () => {
+  const one = (text: string, did?: 'set' | 'removed', dueAt = '2026-12-19T09:00:00') => ({ type: 'reminder' as const, reminderId: `rem_${text}_${did}_${dueAt}`, text, dueAt, ...(did ? { did } : {}) })
+  it.each([
+    ['all set', [one('A', 'set'), one('B', 'set'), one('C', 'set')], '3 reminders set', ['set', 'set', 'set']],
+    ['one removed', [one('A', 'removed')], '1 reminder removed', ['removed']],
+    ['only listed', [one('A'), one('B')], '2 reminders', [undefined, undefined]],
+    ['removed and set again under its name: changed, once', [one('Tea', 'removed'), one('tea', 'set', '2026-12-19T10:00:00')], '1 reminder changed', ['changed']],
+    ['two of one name removed, one set: one changed, one removed', [one('Tea', 'removed'), one('Tea', 'removed', '2026-12-19T11:00:00'), one('Tea', 'set', '2026-12-19T10:00:00')], '2 reminder changes', ['changed', 'removed']],
+    ['a mix, with one it only listed, which is no change', [one('Kept'), one('Old', 'removed'), one('New', 'set')], '2 reminder changes', ['set', 'removed', undefined]]
+  ])('%s', (_name, cards, summary, changes) => {
+    const entries = reminderEntries(cards)
+    expect(reminderSummary(entries)).toBe(summary)
+    expect(entries.map((entry) => entry.change)).toEqual(changes)
   })
 })
 
