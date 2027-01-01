@@ -566,6 +566,8 @@ describe('what the Groups client can’t do yet', () => {
   let refuse: boolean
   /** The operations that were carried out, and the kind whose answer is lost once it is kept, as when Mousse ends right then. */
   let ops: Set<string>, lost: string
+  /** Right before a bot's reads are given. */
+  let atStep: () => Promise<unknown>
   const carried = (kind: string, opId: string, what: () => unknown) => {
     if (ops.has(opId)) return
     ops.add(opId)
@@ -576,11 +578,15 @@ describe('what the Groups client can’t do yet', () => {
     did = []
     refuse = false
     ops = new Set()
+    atStep = async () => undefined
     lost = ''
     given = []
     sections = setupSections({
       access: createChannelAccessSection({ groups: world.groups as never, reads: {
-        approve: async ({ opId }) => carried('reads', opId, () => did.push('reads')), carriedOut: (_account, _group, opId) => ops.has(opId)
+        approve: async ({ opId }) => {
+          await atStep()
+          carried('reads', opId, () => did.push('reads'))
+        }, carriedOut: (_account, _group, opId) => ops.has(opId)
       }, creators: { made: async () => undefined, giveReads: async () => undefined, carriedOut: () => false } }),
       checkins: createCheckinsSection({ schedules: {
         save: async () => (did.push('checkin'), { id: 'a' }), saveRollup: async () => {
@@ -886,6 +892,40 @@ describe('what the Groups client can’t do yet', () => {
       await minutes(1)
       expect(clients.questions).toBe(before + 1)
       expect(state()).toBe('done')
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a watch that ends during a step, whose question then fails, leads back to the connection too, with nothing else going on', async () => {
+      atStep = async () => {
+        atStep = async () => undefined
+        clients.away = true
+        clients.endWatch(GROUP)
+        // As the grant itself asks.
+        await service.offersIn(GROUP, 'groups.bots.reply.guarded', true)
+      }
+      await agreed(() => undefined)
+      await minutes(3)
+      expect(state()).toBe('running')
+      expect(did).toEqual([])
+      clients.away = false
+      await minutes(1)
+      expect(state()).toBe('done')
+      expect(did).toEqual(['reads'])
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a step that fails so each time stops the setup after a few tries', async () => {
+      let tried = 0
+      atStep = async () => {
+        tried++
+        clients.endWatch(GROUP)
+        throw no('unavailable')
+      }
+      await agreed(() => undefined)
+      await minutes(10)
+      expect(tried).toBe(5)
+      expect(state()).toBe('stopped')
+      expect(did).toEqual([])
       expect(vi.getTimerCount()).toBe(0)
     })
 

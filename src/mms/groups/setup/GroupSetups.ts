@@ -106,7 +106,7 @@ const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'can
  */
 export class GroupSetups {
   private readonly store: SetupStore
-  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; heard: boolean; tell(): void }>()
+  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; tell(): void }>()
   private stopping = false
 
   constructor(private readonly deps: GroupSetupsDeps) {
@@ -332,11 +332,9 @@ export class GroupSetups {
     }
     for (const kept of waiting) {
       const run = this.runs.get(kept.setupId)
-      // It can be about to pause over what is just told to be over. Nobody tells it a second time.
-      if (run) {
-        run.heard = true
-        run.tell()
-      } else this.start(kept)
+      // It can be about to wait for what is just told. Nobody tells it a second time.
+      if (run) run.tell()
+      else this.start(kept)
     }
   }
 
@@ -372,46 +370,58 @@ export class GroupSetups {
       event.tell()
     }
     over.signal.addEventListener('abort', tell, { once: true })
-    const run = { over, done: Promise.resolve(), heard: false, tell }
+    const run = { over, done: Promise.resolve(), tell }
     this.runs.set(setupId, run)
     const at: Run = { kept, signal: over.signal, still, retry, event }
-    run.done = this.go(at).then(() => {
-      // `TRIES` ends this too. Without a connection it waits for word of one.
-      const { state, stopped } = at.kept
-      return state === 'running' && still() && (run.heard || LIVE.has(stopped?.code))
-    }, (error: unknown) => {
+    run.done = this.go(at).catch((error: unknown) => {
       // The disk did not take how far it came. The kept writes make it safe to go on from what is there.
       console.warn('[groups] a setup paused', { code: codeOf(error) })
-      return false
-    }).then((again) => {
+    }).then(() => {
       if (this.runs.get(setupId) === run) this.runs.delete(setupId)
-      if (again && still() && !this.runs.has(setupId)) this.start(at.kept)
       this.deps.changed(kept.mousseBotId)
     })
   }
 
   private async go(run: Run): Promise<void> {
     try {
-      const reading = await this.begin(run)
-      for (const step of reading?.steps ?? []) {
-        if (run.kept.done.includes(step.id)) continue
-        if (!run.still()) return
-        try {
-          await this.connected(run, step.id)
+      steps: for (let reading = await this.begin(run); reading; reading = await this.begin(run)) {
+        for (const step of reading.steps) {
+          if (run.kept.done.includes(step.id)) continue
           if (!run.still()) return
-          await step.run(run)
-        } catch (error) {
-          if (run.still()) this.failed(run, step.id, error)
-          return
+          try {
+            await this.connected(run, step.id)
+            if (!run.still()) return
+            run.event.clear()
+            await step.run(run)
+          } catch (error) {
+            if (run.still()) this.failed(run, step.id, error)
+            // The Group only changed: at once. Without its watch: back to making the connection.
+            if (!(await this.goesOn(run, LIVE.has(run.kept.stopped?.code) || this.cutOff(run)))) return
+            // Who its owner is there is read again.
+            run.watching = undefined
+            continue steps
+          }
+          const { [step.id]: _, ...sent } = run.kept.sent
+          this.note(run, { done: [...run.kept.done, step.id], sent, tries: 0, stopped: undefined })
         }
-        const { [step.id]: _, ...sent } = run.kept.sent
-        this.note(run, { done: [...run.kept.done, step.id], sent, tries: 0, stopped: undefined })
+        if (run.still()) this.note(run, { state: 'done', sent: {} })
+        return
       }
-      if (reading && run.still()) this.note(run, { state: 'done', sent: {} })
     } finally {
       const groupId = this.groupOf(run.kept)
       if (groupId) this.deps.groups.unwatch(groupId, connectionOf(run.kept))
     }
+  }
+
+  /** After a failure: whether it is tried again. Not `atOnce`: after an event, and never on a timer. */
+  private async goesOn(run: Run, atOnce: boolean): Promise<boolean> {
+    if (run.kept.state === 'running' && run.still() && !atOnce) await run.event.wait()
+    return run.kept.state === 'running' && run.still()
+  }
+
+  /** Its watch of the Group ended, so no word comes of what failed there. */
+  private cutOff(run: Run): boolean {
+    return !!this.groupOf(run.kept) && !run.watching
   }
 
   /** What its owner agreed to, once it can be told whether that is still what there is. Undefined: it goes no further now. */
@@ -420,10 +430,18 @@ export class GroupSetups {
     for (;;) {
       let now: SetupOffers | undefined
       let unknown: unknown
+      run.event.clear()
       try {
         await this.connected(run, next)
-        if (!run.still()) return undefined
-        run.event.clear()
+      } catch (error) {
+        // Not a broken way: the Group said no, or not now.
+        if (run.still()) this.failed(run, next, error)
+        if (await this.goesOn(run, LIVE.has(run.kept.stopped?.code))) continue
+        return undefined
+      }
+      if (!run.still()) return undefined
+      run.event.clear()
+      try {
         try {
           now = needs(run.kept) ? await this.ask(this.groupOf(run.kept), true) : NONE
         } catch (error) {
@@ -436,15 +454,13 @@ export class GroupSetups {
       } catch (error) {
         // Another version of Mousse, or a renamed bot: its owner reads the card again.
         if (run.still()) this.failed(run, codeOf(error) === SETUP_CHANGED ? '' : next, error)
+        if (await this.goesOn(run, false)) continue
         return undefined
       }
       // Its card has more than what always works, and that can't be told yet, as while the client starts. The watch stays open
       // meanwhile: the client makes it again for such a failure and then says so, and its end leads back to making a connection.
       this.failed(run, next, unknown)
-      if (run.kept.state !== 'running') return undefined
-      // It can have ended just before the question.
-      if (!this.groupOf(run.kept) || run.watching) await run.event.wait()
-      if (!run.still()) return undefined
+      if (!(await this.goesOn(run, this.cutOff(run)))) return undefined
     }
   }
 
