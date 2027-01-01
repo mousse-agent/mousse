@@ -1195,8 +1195,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 .threads-sidebar-project-row:hover .threads-sidebar-project-new-chat,
-.threads-sidebar-project-row:focus-within .threads-sidebar-project-new-chat,
-.threads-sidebar-project-row.expanded.empty .threads-sidebar-project-new-chat {
+.threads-sidebar-project-row:focus-within .threads-sidebar-project-new-chat {
   opacity: 1;
 }
 
@@ -1265,11 +1264,6 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-inline-action:hover {
   background: var(--ui-hover);
   color: var(--text-primary);
-}
-
-/* A project with no threads: one muted "No threads" line; the header's New thread starts one. */
-.threads-sidebar-empty-nested {
-  padding-left: 11px;
 }
 
 .threads-sidebar-show-more {
@@ -2225,4 +2219,43 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 .threads-sidebar-bot-hit-snippet {
   font-size: 11.5px;
   color: var(--text-secondary);
+}
+
+/* A project with no threads: a thin grey name, its icon in its own colour, and a dotted bubble where New thread is. It
+   must read as empty, not as unavailable, so it does not fade with the groups out of focus. In use (pointed at, focused,
+   its menu open) the name lights up and New thread is back; the name keeps its weight, so nothing shifts. */
+.app .threads-sidebar-project-row.empty > .threads-sidebar-project-toggle {
+  font-weight: 400;
+  opacity: 1;
+  --sidebar-icon-fade: 1;
+}
+
+.threads-sidebar-project-row.empty .threads-sidebar-project-name {
+  color: color-mix(in srgb, var(--text-secondary) 80%, transparent);
+  transition: color 0.15s;
+}
+
+.threads-sidebar-project-row.empty .threads-sidebar-project-icon {
+  opacity: 0.85;
+}
+
+.threads-sidebar-project-row.empty .threads-sidebar-project-new-chat {
+  opacity: 0.8;
+}
+
+.threads-sidebar-project-row.empty .threads-sidebar-no-threads-icon + svg {
+  display: none;
+}
+
+.threads-sidebar-project[data-active-project] > .threads-sidebar-project-row.empty .threads-sidebar-project-name {
+  color: var(--text-primary);
+}
+
+.threads-sidebar:not(.menu-open) .threads-sidebar-project-row.empty:hover,
+.threads-sidebar .threads-sidebar-project-row.empty:is(:has(:focus-visible), [data-menu-open]) {
+  .threads-sidebar-project-name { color: var(--text-primary); }
+  .threads-sidebar-project-icon,
+  .threads-sidebar-project-new-chat { opacity: 1; }
+  .threads-sidebar-no-threads-icon { display: none; }
+  .threads-sidebar-no-threads-icon + svg { display: block; }
 }

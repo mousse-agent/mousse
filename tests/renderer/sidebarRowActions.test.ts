@@ -414,7 +414,7 @@ describe('the row menu', () => {
       threadActivity: { [here.id]: 'awaiting_input', [remote.id]: 'awaiting_input' }
     })
     act(() => root.render(createElement(ThreadsSidebar)))
-    for (const toggle of host.querySelectorAll<HTMLButtonElement>('.threads-sidebar-project-toggle')) if (toggle.getAttribute('aria-expanded') !== 'true') click(toggle)
+    for (const toggle of host.querySelectorAll<HTMLButtonElement>('.threads-sidebar-project-toggle')) if (toggle.getAttribute('aria-expanded') === 'false') click(toggle)
     const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
     await settle()
     expect(row(here.id).textContent).toContain('Approval')
