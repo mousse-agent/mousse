@@ -981,7 +981,7 @@ async function runGuardedReadsScenario() {
       throw new Failed(`${error.message}; it is ${told(await setup())}`)
     })
   }
-  const write = (channelId, text, mentions) => desktop.request('groups.send', { groupId, channelId, clientMessageId: id(), text, ...(mentions ? { mentions } : {}) })
+  const write = (channelId, text, mentions = []) => desktop.request('groups.send', { groupId, channelId, clientMessageId: id(), text, mentions })
   /** The owner writes a code in the other channel, and asks the bot in its own. Gives its answer. */
   const codesAfter = async (code) => {
     await write(other, `The new code is ${code}.`)
