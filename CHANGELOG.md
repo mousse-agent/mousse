@@ -119,7 +119,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
 - A suggested change on your thread's own pull request can now be applied to the thread's folder.
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
-- New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
+- New local dictation model: TinyASR, with punctuation, in 73 languages including Hindi, Tamil, Telugu, Kannada, Malayalam and Bengali. Choose the language in Settings, Speech. Each is a download of 30 to 40 MB.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, Rollup now summarizes the channel's recent messages for you. Only you see it, or have it posted in the channel at set times. Private conversations are never part of it.
 - In a Group's Channel info, Schedules now lets you have your bot asked in that channel at set times. It posts as you, and pauses if you or the bot lose access.

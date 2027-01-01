@@ -13,7 +13,6 @@ import {
   type SpeechComputerNow
 } from '../../shared/speechRelay'
 import { setLocalDictationOptions, setLocalDictationVocabulary } from '../dictation/localEngine'
-import { chooseTinyAsrLanguage } from '../dictation/tinyasrRecognizer'
 import type { PostProcessOptions } from '../dictation/postProcess'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { voiceAbility } from '../speechModels/voiceAbility'
@@ -108,28 +107,15 @@ function localModel(selection: DictationChoice) {
   return selection?.source === 'local' && selection.modelId ? findLocalSttModel(selection.modelId) : undefined
 }
 
-/** Whether the chosen model takes a spoken language: local Cohere, Whisper and TinyASR models do. */
+/** Whether the chosen model takes a spoken language: local Cohere and Whisper models do. */
 export function supportsDictationLanguage(selection: DictationChoice): boolean {
   const runtime = localModel(selection)?.runtime
-  return runtime === 'cohere-asr' || runtime === 'whisper' || runtime === 'tinyasr'
-}
-
-/**
- * The languages the Language setting offers for the chosen model (`null`: Auto-detect and every
- * language in `DICTATION_LANGUAGES`) and the one it shows for the saved `language`. A TinyASR pack
- * cannot detect the language, so it offers only its own and shows the one it will use: the saved
- * one when it has it, else its first. The saved choice is left as it is for other models.
- */
-export function dictationLanguageChoice(selection: DictationChoice, language: string): { codes: readonly string[] | null; value: string } {
-  const model = localModel(selection)
-  if (model?.runtime !== 'tinyasr') return { codes: null, value: language }
-  return { codes: model.languages, value: chooseTinyAsrLanguage(model.languages, language === 'auto' ? null : language) }
+  return runtime === 'cohere-asr' || runtime === 'whisper'
 }
 
 /** Whether the chosen model knows English only, so everything it writes is English. */
 export function isEnglishOnlyDictation(selection: DictationChoice): boolean {
-  const languages = localModel(selection)?.compare?.languages
-  return languages?.count === 1
+  return localModel(selection)?.compare?.languages?.name === 'English'
 }
 
 /**

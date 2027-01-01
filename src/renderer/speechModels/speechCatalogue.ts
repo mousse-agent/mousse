@@ -1,7 +1,6 @@
 import { useCallback, useMemo } from 'react'
 import type { DictationSelection } from '../../shared/dictation'
 import { localModelBytes, type LocalModelManifest, type LocalModelState } from '../../shared/localModels'
-import { findLocalTtsModel } from '../../shared/readAloud'
 import type { PhoneSpeechChoice, PhoneSpeechKind, PhoneSpeechOptions, PhoneSpeechProviderModel } from '../../shared/speechRelay'
 import type { SpeechConnection } from '../../shared/speechProviders'
 import { listsItsVoiceModels, speaks, type Voice, type VoiceModel } from '../../shared/voiceModels'
@@ -12,6 +11,7 @@ import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor, type PickedOnlineModel, type RemoteSpeechModel, type SpeechPreferences } from '../speech/speechPreferences'
 import { goneText, speechNode, speechRoute } from '../speech/speechRoute'
 import { askedKey, deleteModel, downloadModel, modelKey, placeKey, useComputerModels, useLocalModels, useModelStates, type ComputerAnswer } from './modelStates'
+import { languageCount, languagePacks, packFor, type LanguagePack } from './languagePacks'
 import { SPEECH_KINDS, type SpeechSelection } from './speechKinds'
 import { modelsForVoiceAbility } from './onlineVoiceModels'
 import { voiceAbility } from './voiceAbility'
@@ -21,14 +21,6 @@ import { voiceAbility } from './voiceAbility'
  * where it runs too; the saved choice stays the one older versions and phones know: a computer (`readAloudNode`,
  * `dictationNode`) with the model asked for there (`remoteModels`), or else this computer's own `selection`.
  */
-
-/** One language of a model that comes as a download per language. */
-export interface LanguagePack {
-  id: string
-  label: string
-  language: string
-  state: LocalModelState
-}
 
 export interface ModelRow {
   /** Unique over all places. */
@@ -130,39 +122,36 @@ interface ComputerModel {
 
 const MISSING: LocalModelState = { status: 'not-downloaded' }
 
-/** Of a model that comes per language, the one a click is about: in use, else there, else on its way, else the system's language. */
-function packFor(packs: readonly ComputerModel[], used: string | undefined, system: string): ComputerModel {
-  const wanted = (state: LocalModelState['status']) => packs.find((pack) => pack.state.status === state)
-  return packs.find((pack) => pack.id === used) ?? wanted('downloaded') ?? wanted('downloading') ?? packs.find((pack) => pack.id.endsWith(`-${system}`)) ?? packs[0]!
-}
-
 /** The downloadable models of one computer. A model that comes per language is one row. `recommends`: it says which one to start with. */
-export function computerRows(kind: PhoneSpeechKind, place: { node: string | null; name: string; recommends?: boolean }, models: readonly ComputerModel[], used: string | undefined, system = 'en'): ModelRow[] {
+export function computerRows(kind: PhoneSpeechKind, place: { node: string | null; name: string; recommends?: boolean }, models: readonly ComputerModel[], used: string | undefined, system?: string): ModelRow[] {
   const { manifests, recommended } = SPEECH_KINDS[kind]
   const manifestOf = (id: string): (LocalModelManifest & { voices?: readonly unknown[] }) | undefined => manifests.find((manifest) => manifest.id === id)
-  const perLanguage = models.filter(({ id }) => findLocalTtsModel(id)?.runtime === 'pocket')
+  const states = new Map(models.map(({ id, state }) => [id, state]))
+  const listed = new Set<string>()
   const rows: ModelRow[] = []
   for (const model of models) {
-    const packs = perLanguage.includes(model) ? perLanguage : []
-    if (packs.length > 0 && packs[0] !== model) continue
-    const shown = packs.length > 0 ? packFor(packs, used, system) : model
+    const family = manifestOf(model.id)?.pack
+    if (family && listed.has(family.of)) continue
+    if (family) listed.add(family.of)
+    const packs = family && languagePacks(manifests, family.of, (id) => states.get(id) ?? MISSING)
+    const shown = packs ? packFor(packs, used, system) : model
     const manifest = manifestOf(shown.id)
     rows.push({
-      key: `${place.node ?? ''}|local:${packs.length > 0 ? 'pocket-tts' : model.id}`,
+      key: `${place.node ?? ''}|local:${family?.of ?? model.id}`,
       node: place.node,
       placeName: place.name,
       model: { source: 'local', modelId: shown.id },
-      name: packs.length > 0 ? 'Pocket TTS' : model.label,
+      name: family?.name ?? model.label,
       label: shown.label,
       ...(manifest ? { title: `${manifest.description}. ${manifest.license}` } : {}),
       ...((place.recommends ?? !place.node) && model.id === recommended ? { recommended: true as const } : {}),
       ready: shown.state.status === 'downloaded',
       state: shown.state,
-      bytes: shown.bytes,
-      languages: packs.length > 0 ? { count: packs.length } : manifest?.compare?.languages,
+      bytes: packs && manifest ? localModelBytes(manifest) : model.bytes,
+      languages: packs ? { count: languageCount(packs) } : manifest?.compare?.languages,
       wrongWords: manifest?.compare?.englishWer,
       voices: manifest?.voices?.length,
-      ...(packs.length > 0 ? { packs: packs.map(({ id, label, state }) => ({ id, label, state, language: manifestOf(id)?.compare?.languages?.name ?? id })) } : {})
+      ...(packs ? { packs } : {})
     })
   }
   return rows
@@ -418,7 +407,7 @@ export function useSpeechCatalogue(kind: PhoneSpeechKind, models: VoiceModel[] |
   useComputerModels(kind, computers.filter(({ node }) => browsing || node === selected)
     .map(({ node, online }) => ({ node, online, model: preferences.remoteModels[node]?.[kind]?.model })))
   return useMemo(
-    () => buildCatalogue({ kind, computers, online, here: here[kind], answers, asked, preferences, selection: kind === 'dictation' ? dictation : readAloud, system: navigator.language.slice(0, 2) }),
+    () => buildCatalogue({ kind, computers, online, here: here[kind], answers, asked, preferences, selection: kind === 'dictation' ? dictation : readAloud, system: navigator.language }),
     [kind, computers, online, here, answers, asked, preferences, dictation, readAloud]
   )
 }
@@ -471,14 +460,19 @@ export async function switchLanguage(kind: PhoneSpeechKind, row: ModelRow, pack:
   if (await packReady(kind, row, pack, () => choiceNow(kind))) saveChoice(kind, { node: row.node, model: { source: 'local', modelId: pack.id }, label: pack.label })
 }
 
+/** The language picked last, by `placeKey`: one picked before it that is downloaded later is not used. */
+const lastPack = new Map<string, string>()
+
 /** Downloads a language when it is not there; whether it can be used now. Another model chosen meanwhile (`chosen`; undefined when that is not known) stays chosen. */
 export async function packReady(kind: PhoneSpeechKind, row: ModelRow, pack: LanguagePack, chosen: () => string | Promise<string | undefined>): Promise<boolean> {
+  lastPack.set(placeKey(kind, row.node ?? ''), pack.id)
   if (pack.state.status === 'downloaded') return true
   const before = chosen()
-  const state = await downloadModel(kind, row.node, pack.id, row.bytes ?? 0)
+  const state = await downloadModel(kind, row.node, pack.id, pack.bytes)
   if (state.status !== 'downloaded') return false
   const now = await chosen()
-  return now !== undefined && now === (await before)
+  // Looked at last: another language may be picked while that computer says what it uses.
+  return now !== undefined && now === (await before) && lastPack.get(placeKey(kind, row.node ?? '')) === pack.id
 }
 
 function choiceNow(kind: PhoneSpeechKind): string {
