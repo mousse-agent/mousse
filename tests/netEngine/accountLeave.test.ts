@@ -10,7 +10,11 @@ import { give, modeHere } from '../access/modes'
 import { Account, computer, crashOnce, device, fabricOf, peersOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
-  Object.assign(process.env, { MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '150', MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '1000' })
+  Object.assign(process.env, {
+    MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '150', MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '1000',
+    // One check presses Remove while the helper is down, so it is down for longer than a look takes (50 ms).
+    MOUSSE_NET_ENGINE_HELPER_RESTART_FIRST_MS: '500'
+  })
 })
 
 const eventually = (check: () => void) => waitFor(check, 10_000)
