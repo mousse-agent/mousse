@@ -46,7 +46,7 @@ import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedB
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, starterOfOwner, type BotEngine } from '../activation/BotEngine'
 import { maskMemoryCredentials } from '../memory/guard'
 import type { BotMemoryAdmin } from '../seams'
-import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
+import { isEmptied, outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
 import type { BotTransferPart } from '../../../shared/bots/personal/transfer'
 import { answeredTogetherLines, cardAnswersOf, cardAnswerText, lateAnsweringLine, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer } from '../../../shared/bots/personal/questions'
@@ -174,6 +174,9 @@ export const BOT_NAMING_TIMEOUT_MS = 5_000
 
 /** The line a message from another device gets when that device lost the bot before the message was answered. */
 export const NOT_DELIVERED_TEXT = 'Not delivered: the device it came from can no longer reach me.'
+
+/** The chat's line that chat turn `activationId` never got the owner's message (`withdrawQueued`). */
+export const notDeliveredId = (activationId: string): string => `bm_${activationId}_withdrawn`
 
 /** Words a name is never made of. */
 const FILLER = new Set([
@@ -445,7 +448,9 @@ export class BotChatService {
         this.store.dropSpokenWaits(botId, wait.activationId)
         const said = wait.messages.flatMap((id) => this.store.message(id) ?? []).filter((row) => !this.store.messageForgotten(botId, row.id))
         if (!said.length) continue
-        const prompt = said.map((row) => messageInput(row, (id) => this.store.message(id), [], (id) => this.store.messageRef(botId, id))).join('\n\n')
+        // What a usage limit left unanswered before them is answered first, by its own turn.
+        this.engine.answerAfterLimitInTx(botId)
+        const prompt = said.map((row) => this.inputOf(row, wait.activationId)).join('\n\n')
         const refused = this.engine.queueChatInTx(botId, wait.key, prompt, wait.activationId, undefined, { starter: starterOfOwner(wait.node === undefined ? undefined : { node: wait.node }), spoken: true })
         queued.push({ activationId: wait.activationId, ...(refused ? { refused } : {}), messages: said.map((row) => row.id) })
       }
@@ -456,6 +461,15 @@ export class BotChatService {
         console.warn('a turn for words said to a bot did not start', { botId, error: error instanceof Error ? error.message : String(error) })
       })
     }
+  }
+
+  /** The owner's message `row`, saved already, as the input of chat turn `activationId`: as `send` built it. */
+  inputOf(row: BotMessageRow, activationId: string): string {
+    const answered = this.store.questionsAnsweredBy(row.botId, row.id)
+    // A late answer's line quotes the question and its default: forgetting the question finds that copy in this turn too.
+    for (const question of answered) if (question.status === 'defaulted') this.store.recordQuestionCopy(question.id, activationId, lateLineOf(question))
+    return messageInput(row, (id) => this.store.message(id),
+      answered.map((question) => ({ number: this.askedIn(question).findIndex(({ id }) => id === question.id) + 1, question })), (id) => this.store.messageRef(row.botId, id))
   }
 
   private get store(): BotStore {
@@ -1441,9 +1455,10 @@ export class BotChatService {
     // open for the owner's Allow or Not now, and this turn waits its turn behind the one at the wall.
     const ownTurn = newActivationId()
     const saved = workSaved ?? (await copyFiles())
-    // A reply names a message of this bot's chat; any other id is dropped, never shown or sent.
+    // A reply names a message of this bot's chat; any other id is dropped, never shown or sent, and so is that of words
+    // Retry took away meanwhile.
     const quoted = input.replyTo ? this.store.message(input.replyTo) : undefined
-    const replyTo = quoted && quoted.botId === input.botId ? quoted : undefined
+    const replyTo = quoted && quoted.botId === input.botId && !isEmptied(quoted) ? quoted : undefined
     const quotes = this.quotesHere(input.botId, input.quotes ?? [])
     // A tap is the owner's reply too, but not their own words: its turn can't act on their threads or models.
     const key = `${tap ? 'answer' : 'chat'}:${input.clientRequestId}`
@@ -1479,6 +1494,9 @@ export class BotChatService {
           this.store.holdSpoken(input.botId, { ...wait, messages: [...wait.messages, posted.id] })
           return posted.id
         }
+        // What a usage limit left unanswered is tried again with it: the turn that does waits to start, so this message
+        // joins it, and one answer covers them all.
+        this.engine.answerAfterLimitInTx(input.botId)
         // Read in the transaction, so the turn is still running (or waiting) when the message joins it: one that ended
         // meanwhile is not joined, and the message starts a turn of its own.
         joined = tap ? undefined : this.engine.chatTurnToJoinInTx(input.botId, starter)
@@ -1603,20 +1621,21 @@ export class BotChatService {
   async withdrawQueued(lost: (botId: string, node: string) => boolean): Promise<number> {
     const cancellations: Promise<boolean>[] = []
     let dropped = 0
-    for (const { botId, spoken, turns, joined } of this.waitingWhere(lost)) {
+    for (const { botId, spoken, turns, joined, limited } of this.waitingWhere(lost)) {
       // First: the end of the turn they joined would start one for them (`BotEngine.requeueChatNotes`).
       this.store.applyWorkNotes(joined)
       dropped += joined.length
-      for (const { activationId } of spoken) {
-        this.store.dropSpokenWaits(botId, activationId)
-        this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId, lane: 'chat', id: `bm_${activationId}_withdrawn` })
+      for (const { activationId } of spoken) this.store.dropSpokenWaits(botId, activationId)
+      // Said and kept for later, or stopped by a usage limit that still holds: the line keeps it from being answered.
+      for (const activationId of [...spoken.map((wait) => wait.activationId), ...limited]) {
+        this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId, lane: 'chat', id: notDeliveredId(activationId) })
         dropped++
       }
       for (const row of turns) {
         // stop cancels synchronously before it yields. Cancel every affected row before the first stop pumps the lane.
         cancellations.push(this.engine.stop(row.id, row.trigger.starter).then(() => {
           if (this.store.activation(row.id)?.status !== 'cancelled') return false
-          this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId: row.id, lane: 'chat', id: `bm_${row.id}_withdrawn` })
+          this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId: row.id, lane: 'chat', id: notDeliveredId(row.id) })
           return true
         }))
       }
@@ -1626,7 +1645,7 @@ export class BotChatService {
 
   /** How many messages from the devices `nodes` wait for their turn: what `withdrawQueued` drops once they lose the bots. */
   waitingFrom(nodes: readonly string[]): number {
-    return this.waitingWhere((_botId, node) => nodes.includes(node)).reduce((count, { spoken, turns, joined }) => count + spoken.length + turns.length + joined.length, 0)
+    return this.waitingWhere((_botId, node) => nodes.includes(node)).reduce((count, { spoken, turns, joined, limited }) => count + spoken.length + turns.length + joined.length + limited.length, 0)
   }
 
   private waitingWhere(lost: (botId: string, node: string) => boolean) {
@@ -1639,6 +1658,8 @@ export class BotChatService {
         botId,
         spoken: this.store.spokenWaits(botId).filter(({ node }) => node !== undefined && lost(botId, node)),
         turns: theirs.filter((row) => row.status === 'queued'),
+        /** Turns of theirs a usage limit stopped, which are answered once it ends. */
+        limited: this.engine.turnsAtLimit(botId).filter((row) => devicesOf(row.trigger.starter).some((node) => lost(botId, node))).map((row) => row.id),
         /** The notes of the messages that joined a turn of theirs and that it hasn't read. */
         joined: theirs.flatMap((row) => this.store.pendingWorkNotes(row.id).map((note) => note.id))
       }
@@ -1648,6 +1669,12 @@ export class BotChatService {
   /** `bots.chat.stop`: the chat lane's activation stops; with `activationId`, the turn the chat shows (`BotEngine.stopChat`). */
   async chatStop(botId: string, activationId: string | undefined, by: Starter): Promise<Record<string, never>> {
     await this.engine.stopChat(botId, activationId, by)
+    return {}
+  }
+
+  /** `bots.chat.retry`: the bot answers the owner's last messages again, which got no answer (`BotEngine.retryChat`). `from`: the device that asked. */
+  async chatRetry(botId: string, from?: BotOwnerTurn): Promise<Record<string, never>> {
+    await this.engine.retryChat(botId, from)
     return {}
   }
 

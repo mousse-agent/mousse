@@ -268,7 +268,8 @@ export interface BotQuickCalls {
     stillReadOnly?(): boolean
     /** The call's own stop (an explicit Stop, the turn's end). */
     signal: AbortSignal
-    call(signal: AbortSignal): Promise<T>
+    /** `deadlineAt` is the epoch-ms wall deadline for this call (`min(callMs, remainingTurnMs)` from start). */
+    call(signal: AbortSignal, deadlineAt?: number): Promise<T>
   }): Promise<T | { text: string; isError: true; callState?: 'uncertain' }>
   /** An MCP tool is known to only read: its server says so (`readOnlyHint: true`) and its stored level is not asks first. */
   mcpReadOnly(tool: BotMcpTool): boolean
@@ -330,6 +331,8 @@ export interface BotAuthority {
   appTools: ReadonlySet<string>
   /** A turn in a chat Group: it is shown only the tools it holds, not every one a bot can ask for. */
   heldOnly?: true
+  /** A turn in a shared chat Group (`!alone`): never routes to extensions or private credentials. */
+  sharedGroup?: true
   skills: ReadonlySet<string>
   /** Every skill the owner has is this turn's too (skills are on by default): `skills` names none of them. */
   allSkills?: true

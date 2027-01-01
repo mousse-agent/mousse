@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { newId } from '../../src/shared/net'
 import { CHECK_ROUTE, eventually, Fabric, REAL_HELPER } from './checks/harness'
+import { sshAdd } from './linkStateKit'
 
 it.skipIf(!REAL_HELPER || !!CHECK_ROUTE)('measures and selects LAN through two disposable local helpers', async () => {
   const fabric = new Fabric()
@@ -228,6 +229,42 @@ it.skipIf(REAL_HELPER)('checks and uses a tunnel added by its https link at the 
     expect(tries.map(r => r.address)).toEqual(tries.map(() => canonical))
     expect(tries.some(r => r.activate)).toBe(true)
   } finally {
+    await fabric.close()
+  }
+}, 120_000)
+
+// Each measurement signs in over SSH once more, and the helper makes five such connections to one computer in 30 s.
+it.skipIf(REAL_HELPER)('leaves the SSH route of a computer just added to its first connection, and measures the others', async () => {
+  const fabric = new Fabric()
+  fabric.network.minor = 2
+  try {
+    for (const [name, last] of [['added-desk', 1], ['added-book', 2]] as const) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.67.${last}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
+    const desk = await fabric.computer('added-desk')
+    const book = await fabric.computer('added-book')
+    const refused = vi.spyOn(fabric.network, 'dial').mockImplementation(() => {
+      throw Object.assign(new Error('not yet'), { code: 'not_authorized' })
+    })
+    const { node } = await sshAdd(fabric, desk, book, 'added.test')
+    const device = () => desk.mms.netEngine.status().devices.find(row => row.node === node)
+    const probes = (address?: string) => desk.fake!.requests.filter(r => r.op === 'path.try' && !r.activate && r.address === address)
+    await eventually(() => {
+      expect(device()?.sshRoute).toBeDefined()
+      expect(device()?.routeChoice?.checks.find(check => check.key === 'local')?.ms).toBe(4)
+      expect(refused).toHaveBeenCalled()
+    })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(probes()).not.toHaveLength(0)
+    expect(probes(device()!.sshRoute)).toHaveLength(0)
+
+    refused.mockRestore()
+    await eventually(() => expect(device()).toMatchObject({ online: true, route: 'ssh' }), 30_000)
+    expect(probes(device()!.sshRoute)).toHaveLength(0)
+  } finally {
+    vi.restoreAllMocks()
     await fabric.close()
   }
 }, 120_000)

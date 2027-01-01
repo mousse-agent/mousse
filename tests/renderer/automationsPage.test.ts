@@ -106,6 +106,7 @@ const LIBRARY: Record<string, unknown> = {
   'automations.drafts.setWho': { job: {} },
   'bots.chat.send': { message: {} },
   'bots.chat.stop': {},
+  'bots.chat.retry': {},
   'automations.inbox.counts': { byProject: {}, total: 0 }
 }
 

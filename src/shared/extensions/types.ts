@@ -91,6 +91,11 @@ interface ExtensionMcpServerBase {
   id: string
   name?: string
   description?: string
+  /**
+   * True for capability-only servers (for example `searchProviders`) that answer Mousse's private RPCs and expose no
+   * agent tools: Mousse hides them from agent `tools/list` and does not start them during ordinary tool listing.
+   */
+  private?: boolean
 }
 
 /** A bundled MCP server Mousse launches as a local child process (needs `mcp:local-process`). */
@@ -147,7 +152,7 @@ export interface ExtensionSidePanelContribution {
   capabilities?: ExtensionSidePanelCapabilities
 }
 
-export type ExtensionSettingKind = 'string' | 'boolean' | 'number' | 'select' | 'secret' | 'accounts'
+export type ExtensionSettingKind = 'string' | 'boolean' | 'number' | 'select' | 'secret' | 'accounts' | 'secretPool'
 
 /** How people add an account to an `accounts` setting. With both, the app password comes first. */
 export interface ExtensionAccountsSpec {
@@ -203,15 +208,87 @@ export interface ExtensionSettingContribution {
   accounts?: ExtensionAccountsSpec
 }
 
+/** One search provider backing Mousse's `web_search` tool via private RPC (`mousse/search/v1`). */
+export interface ExtensionSearchProviderContribution {
+  id: string
+  /** Display name shown in Settings (defaults to the extension's name). */
+  name?: string
+  /** Id of an MCP server declared in `contributes.mcpServers` that handles `mousse/search/v1`. */
+  server: string
+  /** Contract version (`1`). */
+  protocolVersion: 1
+  /** Optional `secretPool` setting key holding ordered named API keys managed by Mousse. */
+  keyPool?: string
+  /** Local/self-hosted provider (starts with external fallback off). Default: false. */
+  local?: boolean
+  /** Disclosed destinations for privacy notices (required for local-process providers that contact remote APIs). */
+  destinations?: string[]
+}
+
+/** Public metadata for one named key inside a `secretPool` setting (never includes the secret value). */
+export interface ExtensionKeyPoolEntryView {
+  id: string
+  label: string
+  revision: number
+  disabled: boolean
+  addedAt: string
+  updatedAt: string
+}
+
+export type SearchKeyAvailabilityState = 'available' | 'exhausted' | 'rate_limited' | 'invalid'
+
+/** Persistent per-profile availability record for one key in a search provider's pool (never holds raw secrets). */
+export interface SearchKeyAvailabilityView {
+  keyId: string
+  revision: number
+  state: SearchKeyAvailabilityState
+  reason?: string
+  /** Verified shared scope id reported by the provider (e.g. team budget id); never guessed. */
+  scopeId?: string
+  /** ISO timestamp when cooldown/exhaustion expires and one shared probe is allowed again. */
+  retryAt?: string
+  /** True when the user asked to retry this key (**Check again**) on the next search. */
+  probeRequested?: boolean
+  updatedAt: string
+}
+
+export interface SearchProviderRouteStatus {
+  /** Provider identity (`<extensionId>:<providerId>`) or `'free'`. */
+  activeRoute: string
+  /** True when the last search answered through keyless free search instead of the selected provider. */
+  usingFreeFallback: boolean
+  /** Plain-language explanation shown in Settings when falling back or degraded. */
+  reason?: string
+  /** Which engine answered last (e.g. `'exa'`, `'parallel'`, `'free:exa'`, `'free:parallel'`). */
+  lastEngine?: string
+  updatedAt: string
+}
+
+export type SearchProviderMode = 'legacy' | 'free' | 'extension'
+
+export interface SearchProviderSelection {
+  mode: SearchProviderMode
+  /** Present when `mode === 'extension'`. */
+  extensionId?: string
+  /** Present when `mode === 'extension'`. */
+  providerId?: string
+  /**
+   * Whether Mousse may fall back to strictly keyless free search when the selected extension's keys are spent,
+   * unavailable, or rate-limited. Defaults to `true` for cloud providers and `false` for `local: true` providers.
+   */
+  fallbackToFree?: boolean
+}
+
 /** The contribution points v1 understands. Other keys are kept by name in `ignoredContributions`. */
 export interface ExtensionContributes {
   skills?: ExtensionSkillContribution[]
   mcpServers?: ExtensionMcpServerContribution[]
   sidePanels?: ExtensionSidePanelContribution[]
   settings?: ExtensionSettingContribution[]
+  searchProviders?: ExtensionSearchProviderContribution[]
 }
 
-export const EXTENSION_KNOWN_CONTRIBUTIONS: readonly (keyof ExtensionContributes)[] = ['skills', 'mcpServers', 'sidePanels', 'settings']
+export const EXTENSION_KNOWN_CONTRIBUTIONS: readonly (keyof ExtensionContributes)[] = ['skills', 'mcpServers', 'sidePanels', 'settings', 'searchProviders']
 
 /** A preview screenshot bundled inside an extension package. */
 export interface ExtensionManifestScreenshot {

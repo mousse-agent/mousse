@@ -111,17 +111,21 @@ describe('an unfinished pairing ends by itself', () => {
     })
   }, 60_000)
 
-  it.each(['new here', 'paired already'])('goes on when another connection to that computer took its place (%s)', async (known) => {
-    const again = known === 'paired already'
-    const owner = await computer(fabric, `path-owner-${again}`),
-      caller = await computer(fabric, `path-caller-${again}`)
+  it.each([
+    ['another connection to that computer took its place, new here', 'path_replaced', false],
+    ['another connection to that computer took its place, paired before', 'path_replaced', true],
+    // Let in on the older pairing, which that computer ends a moment later.
+    ['that computer was still ending the older pairing', 'grant_revoked', true]
+  ])('goes on when %s', async (_when, code, again) => {
+    const owner = await computer(fabric, `${code}-owner-${again}`),
+      caller = await computer(fabric, `${code}-caller-${again}`)
     if (again) {
       const { callerOnOwner } = await fabric.pair(owner, caller)
       await fabric.away(caller)
       await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
       await fabric.back(caller)
     }
-    caller.fake!.refuse('join', 'path_replaced')
+    caller.fake!.refuse('join', code)
     await fabric.pair(owner, caller)
     for (const on of [owner, caller]) expect(on.mms.netEngine.status().devices).toHaveLength(1)
   }, 60_000)

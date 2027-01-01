@@ -60,6 +60,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.botMessage.carry': { botId, kind: 'tag', from: { route: '00000000-0000-4000-8000-000000000005', name: 'Loki' }, text: '@Alpha hi', clientRequestId: '00000000-0000-4000-8000-000000000004' },
     'bots.threadMessage.send': { botId, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' },
     'bots.chat.stop': { botId },
+    'bots.chat.retry': { botId },
     'bots.work.stop': { botId, workId: WORK },
     'bots.chat.markRead': { botId, seq: 1 },
     'bots.chat.typing': { botId },
