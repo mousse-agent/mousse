@@ -3,7 +3,8 @@
  * gives the bot none of it: on the next call of a turn already running and on every later turn, in the chat, in work,
  * in a consult, a scheduled run, a reminder's work and a turn resumed after a restart. An ask for it makes no card and
  * the bot is told it is switched off; switching it on gives it back with no new ask. "Run commands" switched off also
- * stops a turn that started with it, and the work goes on in a new turn without it.
+ * stops a turn that started with it, and the work goes on in a new turn without it; so does taking commands away any
+ * other way (Remove, Allow everything off).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotBrowserHost } from '../../src/mms/bots/activation/dispatcher'
@@ -214,43 +215,81 @@ describe('a bot\'s permission switches', () => {
     await finish(f, work.payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
     expect(f.store.activation(work.id)!.status).toBe('running')
     const next = await start(f, work.id, 2)
-    expect(next.prepared.prompt).toMatch(/^\[Mousse\] Your owner switched off a permission while you worked\. .*Continue where you left off, without it\. Interrupted tool calls .*bash/s)
+    expect(next.prepared.prompt).toMatch(/^\[Mousse\] Your owner took a permission away while you worked\. .*Continue where you left off, without it\. Interrupted tool calls .*bash/s)
     expect(next.prepared.policy.tools!.allow).not.toContain('bash')
     await finish(f, next.payload, 'completed', { text: 'Done without them.' })
     expect(f.store.activation(work.id)!.status).toBe('done')
     await finish(f, chatTurn.payload, 'completed', { text: 'Hi.' })
   })
 
+  /** The owner gives "full commands" by name, as a card's Allow does. */
+  async function allowFull() {
+    const work = await run('grant-full')
+    work.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'The owner asked.' })
+    await finish(f, work.payload, 'completed', { text: 'Asked.' })
+    for (const ask of f.store.openAsks(botId)) await f.bots.service.answer(botId, ask.id, 'allow')
+  }
+  const everything = (on: boolean) => f.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, on)
+
   // A runtime may keep a command running after its turn (Codex does): cutting the turn is not enough, and neither is it
   // for what an earlier turn left running.
-  it.each(['run commands', 'run full commands', 'the sandbox'] as const)('switching off %s ends what the cut turn and earlier ones still run, before the work goes on; other turns and other bots are left alone', async (which) => {
+  const ways: Array<[name: string, commandsAfter: boolean, before: () => unknown, take: () => unknown]> = [
+    ['switching off run commands', false, () => undefined, () => f.bots.service.setPermission(botId, permissionId('run commands'), false)],
+    ['switching off full commands', true, () => everything(true), () => f.bots.service.setPermission(botId, permissionId('run full commands'), false)],
+    ['removing run commands', false, () => undefined, () => f.bots.service.revokePermission(botId, permissionId('run commands'))],
+    ['removing full commands', true, () => allowFull(), () => f.bots.service.revokePermission(botId, permissionId('run full commands'))],
+    ['turning off Allow everything', true, () => everything(true), () => everything(false)],
+    ['tightening the sandbox', true, () => f.bots.setSandbox(botId, { sandbox: 'off' }), () => f.bots.setSandbox(botId, { sandbox: 'on' })],
+    ['pausing', true, () => undefined, () => f.bots.pauseBot(botId)]
+  ]
+  it.each(ways)('%s ends what the cut turn and earlier ones still run, before the work goes on; other turns and other bots are left alone', async (name, commandsAfter, before, take) => {
     await allowAll()
-    const full = which === 'run full commands'
-    if (full) f.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, true)
-    if (which === 'the sandbox') await f.bots.setSandbox(botId, { sandbox: 'off' })
+    await before()
     const other = (await createBot(f, { name: 'Pop', description: 'Look.', reply: 'Hello.', commands: true })).botId
     const others = await f.bots.activate({ botId: other, input: 'Check it.', clientRequestId: 'other' })
-    await start(f, others.id)
+    const theirs = await start(f, others.id)
     const earlier = await run('earlier')
     await finish(f, earlier.payload, 'completed', { text: 'Left a server running.' })
     const work = await run('w1')
-    await chat('Hello', 'm1')
+    const chatTurn = await chat('Hello', 'm1')
     const ended: string[] = []
     let release = (): void => undefined
     const gate = new Promise<void>((done) => { release = done })
     f.host.endCommands = (threadId) => { ended.push(threadId); return gate }
-    if (which === 'the sandbox') await f.bots.setSandbox(botId, { sandbox: 'on' })
-    else f.bots.service.setPermission(botId, permissionId(which), false)
+    await take()
     expect(work.prepared.authority.time.signal.aborted).toBe(true)
+    expect(theirs.prepared.authority.time.signal.aborted).toBe(false)
+    expect(chatTurn.prepared.authority.time.signal.aborted).toBe(name === 'pausing')
     const threadOf = (id: string) => f.store.activation(id)!.threadId!
     expect(ended).toEqual(expect.arrayContaining([threadOf(work.id), threadOf(earlier.id)]))
     expect(ended).not.toContain(threadOf(others.id))
     expect(ended).not.toContain(f.store.registry(botId)!.homeThreadId)
-    // The work's next turn waits for them.
+    // The work's next turn waits for them, and holds what the bot still has.
     await finish(f, work.payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    const resumed = name === 'pausing' ? f.bots.resumeBot(botId) : undefined
+    await flush()
     expect(f.store.dispatch(work.id, 2)).toBeUndefined()
     release()
+    await resumed
     await vi.waitFor(() => expect(f.store.dispatch(work.id, 2)).toBeDefined())
+    const next = await start(f, work.id, 2)
+    expect(next.prepared.policy.tools!.allow.includes('bash')).toBe(commandsAfter)
+    await finish(f, next.payload, 'completed', { text: 'Done.' })
+    expect(f.store.activation(work.id)!.status).toBe('done')
+  })
+
+  it('commands still held another way, or another permission removed: no turn is cut and nothing is ended', async () => {
+    await allowAll()
+    await allowFull()
+    everything(true)
+    const work = await run('w1')
+    const ended: string[] = []
+    f.host.endCommands = async (threadId) => { ended.push(threadId) }
+    everything(false)
+    f.bots.service.revokePermission(botId, permissionId('use the browser'))
+    expect(work.prepared.authority.time.signal.aborted).toBe(false)
+    expect(work.prepared.authority.check(command('ls'))).toMatchObject({ ok: true })
+    expect(ended).toEqual([])
   })
 
   /** The bot's published definition gains a context thread, so its turns can consult it. */
