@@ -82,10 +82,19 @@ export class GroupCreators {
     return !!this.load(account, groupId)?.used.includes(opId)
   }
 
-  /** `check` for the personal bot that asks for more: whether it is the one that made that Group. */
+  /**
+   * `check` for the personal bot that asks for more: whether it is the one that made that Group. A change here meanwhile, also of
+   * another Group, says nothing about it, so then it is looked at again. Undefined is a clear no.
+   */
   async made(groupId: string, mousseBotId: string): Promise<CreatorProof | undefined> {
-    const creator = this.load(this.mine(), groupId)?.creator
-    return creator?.mousseBotId === mousseBotId ? this.check(groupId, creator.botId) : undefined
+    for (let left = 3; left; left--) {
+      const turn = this.turn
+      const creator = this.load(this.mine(), groupId)?.creator
+      if (creator?.mousseBotId !== mousseBotId) return undefined
+      const proof = await this.check(groupId, creator.botId)
+      if (this.turn === turn) return proof
+    }
+    throw refusal('cannot_check')
   }
 
   /**
