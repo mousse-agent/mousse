@@ -138,15 +138,13 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     own.manager.unmount(runtimeId);own.entries.delete(runtimeId)
     own.window.webContents.send('applets:event',{runtimeId,type:'released'} satisfies AppletUiEvent)
   }
-  gui.on('event',(event:{type:string;profileId?:string;data?:unknown})=>{
-    if(event.type!=='applets.stateSaved')return
+  gui.on('window-event',({senderId,event}:{senderId:number;event:{type:string;data:unknown}})=>{
+    const own=owners.get(senderId)
+    if(!own||event.type!=='applets.stateSaved')return
     const saved=event.data as AppletIdentity
-    for(const own of owners.values()){
-      if(event.profileId&&event.profileId!==own.profileId)continue
-      for(const[runtimeId,entry]of own.entries)
-        if(!entry.bot&&entry.threadId===saved.threadId&&entry.appletId===saved.appletId&&entry.revisionId===saved.revisionId)
-          void follow(own,runtimeId,entry).catch(error=>logWarn('applets','reading applet state saved elsewhere failed',error,{appletId:entry.appletId}))
-    }
+    for(const[runtimeId,entry]of own.entries)
+      if(!entry.bot&&entry.threadId===saved.threadId&&entry.appletId===saved.appletId&&entry.revisionId===saved.revisionId)
+        void follow(own,runtimeId,entry).catch(error=>logWarn('applets','reading applet state saved elsewhere failed',error,{appletId:entry.appletId}))
   })
   register('applets:get',async(event,input)=>{const own=owner(event);const{bundle}=await load(own,identity(object(input)));if(owners.get(event.sender.id)!==own)throw new Error('Profile changed.');return bundle})
   register('applets:mount',async(event,input)=>{

@@ -68,7 +68,7 @@ function setup(opened: { state: unknown; readOnly?: true }) {
   const mountThread = () => handlers.get('applets:mount')!(event, { threadId: 't1', appletId: 'a1', revisionId: 'r1', sourceHash: 'h1' }) as Promise<unknown>
   const saved = async (state: unknown) => {
     threadState.value = state
-    gui.emit('event', { type: 'applets.stateSaved', profileId: 'profile-1', data: { threadId: 't1', appletId: 'a1', revisionId: 'r1' } })
+    gui.emit('window-event', { senderId: 7, event: { type: 'applets.stateSaved', data: { threadId: 't1', appletId: 'a1', revisionId: 'r1' } } })
     await new Promise((resolve) => setImmediate(resolve))
     return contents.send.mock.calls.filter(([, sent]) => (sent as { type: string }).type === 'released').map(([, sent]) => (sent as { runtimeId: string }).runtimeId)
   }
