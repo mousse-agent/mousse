@@ -307,6 +307,19 @@ describe('Browse all models', () => {
     expect(fakes.remove.mock.calls.map(([id]) => id).sort()).toEqual(['pocket-tts-de', 'pocket-tts-en'])
   })
 
+  it('finds a language of TinyASR, and a click downloads that language', async () => {
+    fakes.ready = ['tinyasr-en']
+    await openPage({ dictation: { source: 'local', modelId: 'tinyasr-en', label: 'TinyASR English' } })
+    await opened()
+    expect(names().filter((name) => name!.startsWith('TinyASR'))).toEqual(['TinyASR'])
+    await type(search(), 'tamil')
+    expect(names()).toEqual(['TinyASR Tamil'])
+    await pickModel('TinyASR Tamil')
+    expect(fakes.download.mock.calls).toEqual([['tinyasr-ta']])
+    await type(search(), 'tinyasr english')
+    expect(cells(model('TinyASR English')!).at(-1)).toBe('In use')
+  })
+
   it('keeps tooltips off the rows, where one would block the row above', async () => {
     await openPage()
     await opened()

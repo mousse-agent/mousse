@@ -94,6 +94,29 @@ describe('LocalModelManager', () => {
     expect(Buffer.from(await manager.readFile('kokoro-82m', 'onnx/model.onnx')).equals(Buffer.from(WEIGHTS))).toBe(true)
   })
 
+  it('downloads a file two models share once, and deleting one model leaves the other whole', async () => {
+    const english = fakeModel()
+    const hindi = { ...fakeModel(), id: 'kitten-tts-nano' as const }
+    const serve = servedFetch(english, { 'config.json': CONFIG, 'onnx/model.onnx': WEIGHTS })
+    const fetched: string[] = []
+    const manager = new LocalModelManager({
+      rootDir: tempRoot(),
+      models: [english, hindi],
+      fetchImpl: async (url, init) => (fetched.push(String(url)), serve(url, init))
+    })
+    await manager.download(english.id)
+    expect(fetched).toHaveLength(2)
+    expect((await manager.download(hindi.id)).state).toEqual({ status: 'downloaded' })
+    expect(fetched).toHaveLength(2)
+    await manager.delete(english.id)
+    expect(Buffer.from(await manager.readFile(hindi.id, 'onnx/model.onnx')).equals(Buffer.from(WEIGHTS))).toBe(true)
+    // A damaged file is not passed on.
+    await writeFile(join(manager.modelDir(hindi), 'config.json'), CONFIG.map(() => 0))
+    expect((await manager.download(english.id)).state).toEqual({ status: 'downloaded' })
+    expect(fetched).toHaveLength(3)
+    expect(Buffer.from(await manager.readFile(english.id, 'config.json')).equals(Buffer.from(CONFIG))).toBe(true)
+  })
+
   it('reports an error and keeps no final file when the checksum does not match', async () => {
     const model = fakeModel({ weightsSha: sha('something else') })
     const rootDir = tempRoot()

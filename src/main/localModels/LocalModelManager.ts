@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
@@ -219,6 +219,11 @@ export class LocalModelManager<M extends LocalModelManifest> {
         }
         await rm(finalPath, { force: true })
         await mkdir(dirname(finalPath), { recursive: true })
+        if (await this.takeFromAnother(file, finalPath)) {
+          receivedBytes += localModelFileDownloadBytes(file)
+          progress()
+          continue
+        }
         await this.downloadFile(model, file, finalPath, signal, (bytes) => {
           receivedBytes += bytes
           progress()
@@ -236,6 +241,18 @@ export class LocalModelManager<M extends LocalModelManifest> {
   private async hasVerifiedFile(path: string, file: LocalModelFile): Promise<boolean> {
     if ((await fileSize(path)) !== file.size) return false
     return (await hashFile(path)) === file.sha256
+  }
+
+  /** Puts the same file of another downloaded model at `finalPath`, without a second copy where the disk can: languages of TinyASR share theirs. */
+  private async takeFromAnother(file: LocalModelFile, finalPath: string): Promise<boolean> {
+    for (const model of this.models) {
+      const same = model.files.find(({ sha256 }) => sha256 === file.sha256)
+      const path = same && join(this.modelDir(model), same.path)
+      if (!path || !(await this.hasVerifiedFile(path, file))) continue
+      // Deleted meanwhile, or the disk is full: it is downloaded, which says what is wrong.
+      return link(path, finalPath).catch(() => copyFile(path, finalPath)).then(() => true, () => false)
+    }
+    return false
   }
 
   /** Downloads `file` to `finalPath`, restoring it first when the repository packs it. */

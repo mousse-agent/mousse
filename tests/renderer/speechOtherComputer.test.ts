@@ -106,6 +106,25 @@ describe('Settings, Speech for another computer', () => {
     expect([menu('Listening')!.textContent, menu('Speaking')!.textContent, control('Speed')!.textContent]).toEqual(['ParakeetStudio', 'Kitten TTS NanoStudio', '1.5×'])
   })
 
+  it('makes that computer listen in another language of TinyASR, downloaded there first', async () => {
+    const there = new Set(['tinyasr-en'])
+    saved[STUDIO]!.dictation = 'tinyasr-en'
+    fakes.studio = (call) => {
+      calls.push(call as Call)
+      if (call.method === 'speech.download') return there.add(call.params.modelId as string), { ok: true, state: { status: 'downloaded' } }
+      const offer = answer(call as Call) as Record<string, unknown>
+      if (call.method !== 'speech.options' || call.params.kind !== 'dictation') return offer
+      const language = (id: string, name: string) => ({ id, language: name, bytes: 34e6, ...(there.has(id) ? { state: { status: 'downloaded' } } : {}) })
+      return { ...offer, local: [{ ...theirs(saved[STUDIO]!.dictation, 'TinyASR', 'downloaded'), languages: [language('tinyasr-en', 'English'), language('tinyasr-hi', 'Hindi')] }] }
+    }
+    await set('Computer', 'Studio')
+    expect([menu('Listening')!.textContent, menu('Language')!.textContent]).toEqual(['TinyASRStudio', 'English'])
+    await click(menu('Language'))
+    await click([...document.querySelectorAll('[role=option]')].find((option) => option.textContent!.startsWith('Hindi')))
+    expect(changes().map(({ method, params }) => [method, params.modelId ?? params.selection])).toEqual([['speech.download', 'tinyasr-hi'], ['speech.choose', { source: 'local', modelId: 'tinyasr-hi' }]])
+    expect(menu('Language')!.textContent).toBe('Hindi')
+  })
+
   it('never shows one computer the answer of another, nor sends it its changes, when switching while calls are out', async () => {
     const read = held()
     before = ({ node, method }) => (node === STUDIO && method === 'speech.options' ? read.promise : undefined)

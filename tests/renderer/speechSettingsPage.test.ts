@@ -287,6 +287,19 @@ describe('Settings, Speech', () => {
     expect(menu('Language')!.textContent).toBe('German')
   })
 
+  it('listens in another language of TinyASR, and asks for no download when the same file has it', async () => {
+    fakes.ready = ['tinyasr-en']
+    fakes.download.mockImplementation(async (modelId: string) => ({ modelId, state: { status: 'downloaded' } }))
+    await openPage({ dictation: { source: 'local', modelId: 'tinyasr-en', label: 'TinyASR English' } })
+    expect(menu('Listening')!.textContent).toBe('TinyASRThis computer')
+    const listed = await openMenu('Language')
+    expect(listed.find((option) => option.startsWith('  Hindi'))).toMatch(/Downloads \d+ MB$/)
+    expect(listed).toContain('  Russian')
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')].find((option) => option.textContent!.startsWith('Hindi'))!.click())
+    expect(useDictationStore.getState().selection).toEqual({ source: 'local', modelId: 'tinyasr-hi', label: 'TinyASR Hindi' })
+    expect(menu('Language')!.textContent).toBe('Hindi')
+  })
+
   it('asks for the language you speak only with a model that takes one', async () => {
     fakes.ready = ['whisper-small', 'moonshine-base']
     await openPage({ dictation: { source: 'local', modelId: 'whisper-small', label: 'Whisper Small' } })

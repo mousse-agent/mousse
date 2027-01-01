@@ -1,12 +1,12 @@
 import { useId, useState } from 'react'
-import { COHERE_LANGUAGES, type DictationSelection } from '../../shared/dictation'
-import type { PhoneSpeechSelection } from '../../shared/speechRelay'
+import { COHERE_LANGUAGES } from '../../shared/dictation'
 import { SettingsRow } from '../components/settings/SettingsRow'
 import { Select } from '../components/ui/Select'
 import { sizeText } from '../speechModels/modelColumns'
 import { FILTER_AFTER } from '../speechModels/ModelSelect'
-import type { CurrentModel, LanguagePack, ModelRow } from '../speechModels/speechCatalogue'
-import { dictationLanguageChoice, SPEECH_SPEEDS } from './speechPreferences'
+import type { LanguagePack } from '../speechModels/languagePacks'
+import type { CurrentModel, ModelRow } from '../speechModels/speechCatalogue'
+import { SPEECH_SPEEDS } from './speechPreferences'
 
 /** The rows of Settings, Speech that this computer's page and another computer's share. */
 
@@ -28,17 +28,15 @@ export function usesText(listening: boolean, speaking: boolean): string | undefi
 }
 
 /** The language a listening model expects. */
-export function LanguageRow({ selection, language, disabled, onChange }: { selection: DictationSelection | PhoneSpeechSelection | null; language: string; disabled?: boolean; onChange(language: string): void }) {
+export function LanguageRow({ language, disabled, onChange }: { language: string; disabled?: boolean; onChange(language: string): void }) {
   const id = useId()
-  const { codes, value } = dictationLanguageChoice(selection, language)
-  const options = codes ? DICTATION_LANGUAGE_OPTIONS.filter((option) => codes.includes(option.value)) : DICTATION_LANGUAGE_OPTIONS
   return (
-    <SettingsRow title="Language" anchor="speech-dictation-language" leading={<span />} htmlFor={id} control={<Select id={id} className="sp-voice" align="end" filterAfter={FILTER_AFTER} disabled={disabled} value={value} onChange={onChange} options={options} />} />
+    <SettingsRow title="Language" anchor="speech-dictation-language" leading={<span />} htmlFor={id} control={<Select id={id} className="sp-voice" align="end" filterAfter={FILTER_AFTER} disabled={disabled} value={language} onChange={onChange} options={DICTATION_LANGUAGE_OPTIONS} />} />
   )
 }
 
-/** The language of a speaking model that comes as one download per language; one that is not there yet is downloaded first. */
-export function PackLanguageRow({ current, disabled, onSwitch }: { current: CurrentModel | null; disabled?: boolean; onSwitch(row: ModelRow, pack: LanguagePack): void }) {
+/** The language of a model that comes as a download per language; one that is not there yet is downloaded first. */
+export function PackLanguageRow({ current, anchor, disabled, onSwitch }: { current: CurrentModel | null; anchor: string; disabled?: boolean; onSwitch(row: ModelRow, pack: LanguagePack): void }) {
   const id = useId()
   const [wanted, setWanted] = useState<string | null>(null)
   const row = current?.row
@@ -56,7 +54,7 @@ export function PackLanguageRow({ current, disabled, onSwitch }: { current: Curr
   return (
     <SettingsRow
       title="Language"
-      anchor="speech-language"
+      anchor={anchor}
       leading={<span />}
       htmlFor={id}
       description={text}
@@ -65,9 +63,10 @@ export function PackLanguageRow({ current, disabled, onSwitch }: { current: Curr
           id={id}
           className="sp-voice"
           align="end"
+          filterAfter={FILTER_AFTER}
           disabled={disabled}
           value={modelId}
-          options={packs.map((pack) => ({ value: pack.id, label: pack.language, ...(pack.state.status === 'downloaded' ? {} : { description: `Downloads ${sizeText(row.bytes ?? 0)}` }) }))}
+          options={[...packs].sort((a, b) => a.language.localeCompare(b.language)).map((pack) => ({ value: pack.id, label: pack.language, ...(pack.state.status === 'downloaded' || !pack.bytes ? {} : { description: `Downloads ${sizeText(pack.bytes)}` }) }))}
           onChange={(packId) => {
             const pack = packs.find((entry) => entry.id === packId)
             if (!pack) return

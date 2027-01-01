@@ -17,6 +17,7 @@ import {
   type ReadAloudSelection
 } from '../../shared/readAloud'
 import {
+  everyLocalModel,
   PHONE_SPEECH_AUDIO_PART_BYTES,
   PHONE_SPEECH_METHODS,
   PHONE_SPEECH_PCM,
@@ -44,6 +45,7 @@ import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '
 import { forOlderComputer, notReadyText, RemoteSpeechError } from '../speech/olderComputer'
 import { DICTATION_LANGUAGES, supportsDictationLanguage, type RemoteSpeechModel, type SpeechPreferences } from '../speech/speechPreferences'
 import { goneText, speechNode, speechRoute } from '../speech/speechRoute'
+import { languageCount, languagePacks, packFor } from '../speechModels/languagePacks'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import { base64ToBytes, bytesToBase64, encodeWav } from './audioEncoding'
@@ -200,6 +202,31 @@ async function waitingSound(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promi
   return typeof on === 'boolean' ? on : undefined
 }
 
+/** This computer's downloadable models; one that comes per language is listed once, as its languages take little room. */
+function localOffer(kind: PhoneSpeechKind, states: ReadonlyMap<string, LocalModelState>, used: string | undefined): PhoneSpeechLocalModel[] {
+  const manifests = localManifests(kind)
+  const stateOf = (id: string): LocalModelState => states.get(id) ?? { status: 'not-downloaded' }
+  const firsts = manifests.filter(({ pack }, index) => !pack || manifests.findIndex((other) => other.pack?.of === pack.of) === index)
+  return firsts.map((first) => {
+    const packs = first.pack && languagePacks(manifests, first.pack.of, stateOf)
+    const shown = packs && packFor(packs, used)
+    const model = manifests.find(({ id }) => id === shown?.id) ?? first
+    return {
+      id: model.id,
+      label: model.pack?.name ?? model.label,
+      description: packs ? `${languageCount(packs)} languages` : model.description,
+      parameters: model.parameters,
+      license: model.license,
+      homepage: model.homepage,
+      bytes: localModelBytes(model),
+      state: stateOf(model.id),
+      // Lets a phone pick a first model by the same rule as this computer (dictation/firstModel.ts).
+      ...(kind === 'dictation' && model.id === RECOMMENDED_STT_MODEL_ID ? { recommended: true as const } : {}),
+      ...(packs ? { languages: packs.map(({ id, language, bytes, state }) => ({ id, language, bytes, ...(state.status === 'not-downloaded' ? {} : { state }) })) } : {})
+    }
+  })
+}
+
 async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<PhoneSpeechOptions> {
   const { kind } = job
   // Only a phone hears it: a computer that predates it would pass it on as its own to the phone that asked it.
@@ -209,19 +236,8 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     localStates(kind, deps),
     forPhone ? waitingSound(kind, deps) : undefined
   ])
-  const local: PhoneSpeechLocalModel[] = localManifests(kind).map((model) => ({
-    id: model.id,
-    label: model.label,
-    description: model.description,
-    parameters: model.parameters,
-    license: model.license,
-    homepage: model.homepage,
-    bytes: localModelBytes(model),
-    state: states.get(model.id) ?? { status: 'not-downloaded' },
-    // Lets a phone pick a first model by the same rule as this computer (dictation/firstModel.ts).
-    ...(kind === 'dictation' && model.id === RECOMMENDED_STT_MODEL_ID ? { recommended: true as const } : {})
-  }))
   const selection = selectionOf(kind, deps)
+  const local = localOffer(kind, states, selection?.source === 'local' ? selection.modelId : undefined)
   const preferences = deps.preferences()
   const asked = kind === 'readAloud' && job.params.model ? await chosenModel('readAloud', job, deps) : selection
   const speaker = kind === 'readAloud' && asked && !('ok' in asked) ? (asked as ReadAloudSelection) : null
@@ -658,7 +674,7 @@ function namedFor(job: SpeechJobInput, mine: RemoteSpeechModel | undefined): Nam
 /** A phone's choice while this computer asks `node` for a model by name: that name changes, not the choice made there. */
 function chooseThere(choice: PhoneSpeechChoice, offer: PhoneSpeechOptions): RemoteSpeechModel | null {
   if (choice.source === 'local') {
-    const model = offer.local.find((entry) => entry.id === choice.modelId && entry.state.status === 'downloaded')
+    const model = everyLocalModel(offer.local).find((entry) => entry.id === choice.modelId && entry.state.status === 'downloaded')
     return model ? { model: choice, label: model.label } : null
   }
   const model = [...offer.providers, ...(offer.onlyWhenPicked ?? [])].find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)

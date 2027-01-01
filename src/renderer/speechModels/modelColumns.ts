@@ -81,8 +81,27 @@ export function sortRows(rows: readonly ModelRow[], columns: readonly ModelColum
   })
 }
 
-/** Whether every word of `query` is in the model's name, maker or language. */
-export function matches(row: ModelRow, query: string): boolean {
-  const text = `${row.name} ${row.maker ?? ''} ${row.languages?.name ?? ''} ${row.packs?.map((pack) => pack.language).join(' ') ?? ''}`.toLowerCase()
-  return query.toLowerCase().split(/\s+/).every((word) => text.includes(word))
+/**
+ * `rows` with every word of `query` in the model's name, maker or language. Of a model that comes per language the
+ * languages found are rows of their own, so that a click is about that language.
+ */
+export function findRows(rows: readonly ModelRow[], query: string): ModelRow[] {
+  const words = query.toLowerCase().split(/\s+/)
+  const has = (text: string): boolean => words.every((word) => text.toLowerCase().includes(word))
+  return rows.flatMap((row) => {
+    if (has(`${row.name} ${row.maker ?? ''} ${row.packs ? '' : row.languages?.name ?? ''}`)) return [row]
+    return (row.packs ?? []).filter(({ label }) => has(label)).map((pack): ModelRow => ({
+      ...row,
+      key: pack.id === row.model.modelId ? row.key : `${row.key}:${pack.code}`,
+      model: { source: 'local', modelId: pack.id },
+      name: pack.label,
+      label: pack.label,
+      title: undefined,
+      ready: pack.state.status === 'downloaded',
+      state: pack.state,
+      bytes: pack.bytes,
+      languages: { count: 1, name: pack.language },
+      packs: [pack]
+    }))
+  })
 }

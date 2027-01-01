@@ -10,7 +10,7 @@ import { connectable, ConnectProvider } from './ConnectProvider'
 import { SPEECH_KINDS } from './speechKinds'
 import { useOnlineVoiceModels } from './useOnlineVoiceModels'
 import { cancelDownload, readComputerAgain } from './modelStates'
-import { columnsOf, matches, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
+import { columnsOf, findRows, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
 import { canDelete, deleteRow, pickRow, useSpeechCatalogue, type Catalogue, type ModelPlace, type ModelRow } from './speechCatalogue'
 import { useLeaving } from './useLeaving'
 import '../styles/speech.css'
@@ -105,7 +105,7 @@ function Browse({ kind, computer, catalogue, read, at, leaving, onPick, onClose,
 
   const shown = (find ? places : [place]).flatMap((entry) => {
     const columns = columnsOf(kind, entry)
-    const rows = sortRows(find ? entry.rows.filter((row) => matches(row, find)) : entry.rows, columns, find ? null : sort, rankOf)
+    const rows = sortRows(find ? findRows(entry.rows, find) : entry.rows, columns, find ? null : sort, rankOf)
     return rows.length > 0 ? [{ place: entry, columns, sections: sectionsOf(kind, entry, rows) }] : []
   })
   const rows = shown.flatMap(({ sections }) => sections.flatMap((section) => section.rows))
@@ -198,7 +198,7 @@ function Browse({ kind, computer, catalogue, read, at, leaving, onPick, onClose,
                     key={row.key}
                     row={row}
                     columns={columns}
-                    used={row === current?.row}
+                    used={row.key === current?.row?.key}
                     stop={row.key === stop}
                     onFocus={() => setFocusedKey(row.key)}
                     onKeyDown={(event) => move(event, rows.indexOf(row))}
