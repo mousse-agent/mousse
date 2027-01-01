@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { appletFromFiles, appletTools, prepareAppletArgs } from '../../src/mms/run/mcp/appTools/applets'
 import { appletDocument } from '../../src/shared/appletDocument'
 import { APPLET_SOURCE_LIMIT, validateAppletSubmission } from '../../src/shared/applets'
+import type { AppletPreviewOutcome } from '../../src/mms/applets/preview/AppletPreviewService'
 import type { AppletPreviewRequest } from '../../src/shared/appletPreview'
 import type { WebPictures } from '../../src/mms/webPictures/WebPictures'
 import type { AppToolTurn, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
@@ -153,5 +154,46 @@ describe('a preview of an applet with pictures from the web', () => {
     const { fetched, drawn, report } = await preview(bot, off)
     expect([fetched, drawn]).toEqual([[], undefined])
     expect(report).toContain(HOUSE)
+  })
+})
+
+describe('an applet as the person left it (read_applet, part screen)', () => {
+  const source = validateAppletSubmission({ schemaVersion: 1, title: 'Sudoku', description: 'D', html: '<p>Board</p>', css: '', js: '' })
+  const PAGE = { frames: [{ name: 'chat' as const, width: 736, heights: [], ready: true, unsettled: false, errors: [], console: [], text: { text: 'Row 1: 5 3', truncated: false } }], image: { png: 'cGljdHVyZQ==', width: 736, height: 400, cropped: false }, ms: 1 }
+  async function look(seen: { saved?: { state: unknown; at: string }; saves: boolean }, options: { toolImages?: boolean; outcome?: AppletPreviewOutcome } = {}) {
+    let drawn: AppletPreviewRequest | undefined
+    const tool = appletTools({ appletPreview: () => ({ preview: async (request) => { drawn = request; return options.outcome ?? { result: PAGE } } }) }).find((t) => t.name === 'read_applet')!
+    const out = await tool.handler({ appletId: 'a1', part: 'screen' }, {
+      caller: { threadId: 't1', runId: 'r1', provider: 'pi', accessLevel: 'manage' },
+      turn: { turnToken: 'tok', ...appTurn({ threadId: 't1', runId: 'r1', toolImages: options.toolImages ?? true, onReadApplet: () => ({}), onSeeApplet: () => ({ threadId: 't1', source, look: { appletId: 'a1', title: 'Sudoku', ...seen } }) }) },
+      toolCallId: 'c1',
+      signal: new AbortController().signal,
+      transport: 'mcp'
+    })
+    return { ...out, drawn }
+  }
+  const saved = { state: { rows: ['53..7....'] }, at: '2027-01-01T10:00:00.000Z' }
+
+  it('is drawn from what was saved, and comes with its picture, its text and the saved data', async () => {
+    const { text, images, drawn } = await look({ saved, saves: true })
+    expect(drawn).toMatchObject({ state: saved.state, screenshot: 'chat' })
+    expect(images).toEqual([{ data: 'cGljdHVyZQ==', mimeType: 'image/png' }])
+    expect(text).toContain('Row 1: 5 3')
+    expect(text).toContain('{"rows":["53..7...."]}')
+  })
+
+  it('never passes a fresh page off as what the person sees when the applet saves nothing', async () => {
+    expect((await look({ saves: false })).text).toMatch(/NOT as the person sees it/)
+    expect((await look({ saves: true })).text).toMatch(/nothing has been saved in it yet/)
+    expect((await look({ saved, saves: true })).text).not.toMatch(/as it starts/)
+  })
+
+  it('still tells what was saved when there is no picture: the model reads none, or this computer draws none', async () => {
+    const blind = await look({ saved, saves: true }, { toolImages: false })
+    expect(blind.images).toBeUndefined()
+    expect(blind.drawn?.screenshot).toBeUndefined()
+    const undrawn = await look({ saved, saves: true }, { outcome: { unavailable: 'No renderer here.' } })
+    expect(undrawn.text).toContain('No renderer here.')
+    for (const { text } of [blind, undrawn]) expect(text).toContain('53..7....')
   })
 })

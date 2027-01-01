@@ -15,7 +15,7 @@ import { logWarn } from '../../mms/log/diag'
 
 type Register = (channel:string, handler:(event:IpcMainInvokeEvent, input:unknown)=>unknown)=>void
 /** A running applet: what it is, and `readOnly` when its state is not saved (another computer's bot, shown from the copy). */
-type Entry=AppletIdentity&{readOnly?:true}
+type Entry=AppletIdentity&{readOnly?:true;/** As JSON, what its page started from or last saved. */state:string}
 interface Owner {manager:AppletRuntimeManager;window:BrowserWindow;profileId:string;epoch:number;entries:Map<string,Entry>}
 /** What the daemon answers for an applet of another computer's bot (`bots.remote.applet`). */
 interface RemoteAppletOpened {bundle:Pick<AppletBundle,'appletId'|'revisionId'|'sourceHash'|'title'|'description'|'source'>;state:unknown;readOnly?:true}
@@ -64,6 +64,7 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     if(opened?.bundle?.appletId!==id.appletId||opened.bundle.revisionId!==id.revisionId)throw new Error('Applet unavailable.')
     return{bundle:opened.bundle,state:opened.state,...(opened.readOnly?{readOnly:true as const}:{})}
   }
+  const stateJson=(state:unknown)=>JSON.stringify(state??null)
   const threadParams=(id:AppletIdentity)=>({threadId:id.threadId,appletId:id.appletId,revisionId:id.revisionId})
   /**
    * The pictures from the web an applet shows, and how one is read: by the service of the computer that has its thread,
@@ -99,11 +100,12 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
         win.webContents.send('applets:event',{runtimeId:eventData.runtimeId,type:'state-changed'} satisfies AppletUiEvent)
         // Shown from the copy while its bot's computer is away: nothing is saved, and nothing is kept to save later.
         if(entry.readOnly)return
-        const {bot,readOnly:_readOnly,...thread}=entry
+        entry.state=stateJson(eventData.payload)
+        const bot=entry.bot
         void gui.runWithSender(win.webContents,()=>bot
           // An applet of another computer's bot: saved there, which owns its state.
           ?gui.request('bots.remote.appletState',{profileId:ownProfile(value),botId:bot.botId,messageId:bot.messageId,appletId:entry.appletId,revisionId:entry.revisionId,state:eventData.payload})
-          :gui.request('applets.state.save',{...thread,profileId:ownProfile(value),state:eventData.payload})).catch(error=>logWarn('applets','saving applet state failed',error,{appletId:entry.appletId}))
+          :gui.request('applets.state.save',{...threadParams(entry),profileId:ownProfile(value),state:eventData.payload})).catch(error=>logWarn('applets','saving applet state failed',error,{appletId:entry.appletId}))
         return
       }
       const result:AppletUiEvent={runtimeId:eventData.runtimeId,type:eventData.type,
@@ -124,6 +126,28 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     return value
   }
   const ownProfile = (own:Owner) => own.profileId
+  /**
+   * The applet was saved: when it was used elsewhere (on the phone, in another window), its page here is let go, and a
+   * card near the screen starts it again from what was saved there. Left as it was, its next change would undo that.
+   */
+  const follow=async(own:Owner,runtimeId:string,entry:Entry):Promise<void>=>{
+    const shown=entry.state
+    const{state}=await gui.runWithSender(own.window.webContents,()=>gui.request<{state:unknown}>('applets.state.get',{...threadParams(entry),profileId:own.profileId}))
+    // Its own change was what was saved, or it is used here meanwhile.
+    if(own.entries.get(runtimeId)!==entry||entry.state!==shown||stateJson(state)===shown)return
+    own.manager.unmount(runtimeId);own.entries.delete(runtimeId)
+    own.window.webContents.send('applets:event',{runtimeId,type:'released'} satisfies AppletUiEvent)
+  }
+  gui.on('event',(event:{type:string;profileId?:string;data?:unknown})=>{
+    if(event.type!=='applets.stateSaved')return
+    const saved=event.data as AppletIdentity
+    for(const own of owners.values()){
+      if(event.profileId&&event.profileId!==own.profileId)continue
+      for(const[runtimeId,entry]of own.entries)
+        if(!entry.bot&&entry.threadId===saved.threadId&&entry.appletId===saved.appletId&&entry.revisionId===saved.revisionId)
+          void follow(own,runtimeId,entry).catch(error=>logWarn('applets','reading applet state saved elsewhere failed',error,{appletId:entry.appletId}))
+    }
+  })
   register('applets:get',async(event,input)=>{const own=owner(event);const{bundle}=await load(own,identity(object(input)));if(owners.get(event.sender.id)!==own)throw new Error('Profile changed.');return bundle})
   register('applets:mount',async(event,input)=>{
     const own=owner(event),raw=object(input),id=identity(raw),appearance=raw.appearance===undefined?undefined:validateAppletAppearance(raw.appearance)
@@ -132,7 +156,7 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     // Another computer's bot's applet came with its state; a thread's is read here.
     const state=id.bot?loaded.state:(await gui.request<{state:unknown}>('applets.state.get',{...threadParams(id),profileId:own.profileId})).state
     if(owners.get(event.sender.id)!==own||gui.getWindowBindingForSender(event.sender.id)?.profileId!==own.profileId||gui.getWindowBindingForSender(event.sender.id)?.epoch!==own.epoch)throw new Error('Profile changed while opening applet.')
-    const runtimeId=randomUUID();own.entries.set(runtimeId,{...id,...(loaded.readOnly?{readOnly:true as const}:{})})
+    const runtimeId=randomUUID();own.entries.set(runtimeId,{...id,state:stateJson(state),...(loaded.readOnly?{readOnly:true as const}:{})})
     // The same sandboxed page as every applet, whichever computer its source came from.
     try{return{runtimeId,src:own.manager.mount({runtimeId,threadId:id.threadId,revisionId:id.revisionId,source:loaded.bundle.source,state,appearance,pictures:picturesOf(own,id,loaded.bundle.source)}),...(loaded.readOnly?{readOnly:true as const}:{})}}
     catch(error){own.entries.delete(runtimeId);throw error}

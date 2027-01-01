@@ -748,6 +748,7 @@ export type ProtocolEventType =
   | 'mcp.changed'
   | 'extensions.changed'
   | 'quickActions.updated'
+  | 'applets.stateSaved'
   | 'ui.open-path'
   | 'ui.notify'
   | 'server.shutdown'

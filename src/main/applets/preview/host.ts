@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { configureWindowlessElectron } from '../../../cli/electronContext'
 import { validateAppletAppearance } from '../../../shared/appletAppearance'
+import { pageTextScript } from '../../pageText'
 import {
+  APPLET_LOOK_TEXT_CHARS,
   APPLET_PREVIEW_COLLECTOR,
   APPLET_PREVIEW_DIR_ARGUMENT,
   APPLET_PREVIEW_FRAMES,
@@ -176,7 +178,7 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
           else if (result.errors.length < 8 && !result.errors.includes(event.payload.slice(0, 300))) result.errors.push(event.payload.slice(0, 300))
         }
       })
-      const src = manager.mount({ runtimeId, threadId: 'preview', revisionId: `preview-${name}`, source: request.source, pictures, ...(appearance ? { appearance } : {}) })
+      const src = manager.mount({ runtimeId, threadId: 'preview', revisionId: `preview-${name}`, source: request.source, state: request.state, pictures, ...(appearance ? { appearance } : {}) })
       let guest: WebContents | undefined
       let active = true
       onGuest = (attached) => {
@@ -215,7 +217,10 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
             guest.executeJavaScriptInIsolatedWorld(COLLECTOR_WORLD, [{ code: APPLET_PREVIEW_COLLECTOR }]) as Promise<AppletPreviewScan>,
             delay(3000).then(() => undefined)
           ])
-          if (scan && typeof scan === 'object') result.scan = scan
+          if (scan && typeof scan === 'object') {
+            result.scan = scan
+            if (request.text) result.text = (await guest.executeJavaScriptInIsolatedWorld(COLLECTOR_WORLD, [{ code: pageTextScript(APPLET_LOOK_TEXT_CHARS, false) }])) as AppletPreviewFrameResult['text']
+          }
           else {
             // The page did not answer: a loop blocks it. The watchdog ends it within its own 5 s, as in the app.
             for (let waited = 0; waited < 4000 && !result.stopped; waited += 100) await delay(100)

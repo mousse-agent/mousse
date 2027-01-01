@@ -9,6 +9,7 @@ import { DEFAULT_APPLET_APPEARANCE, LIGHT_APPLET_SURFACES } from '../../../../sh
 import {
   APPLET_PREVIEW_DEFAULT_FRAMES,
   APPLET_PREVIEW_FRAME_NAMES,
+  formatAppletLook,
   formatAppletPreview,
   type AppletPreviewFrameName,
   type AppletPreviewPicture,
@@ -20,7 +21,7 @@ import { BOT_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_READ_APPLET_TOOL } from '
 import type { AppletPreviewOutcome } from '../../../applets/preview/AppletPreviewService'
 import type { WebPictures } from '../../../webPictures/WebPictures'
 import { refused } from './refusal'
-import { plainSchema, type AppToolTurn, type MousseTool } from './types'
+import { plainSchema, type AppToolTurn, type MousseTool, type SeenApplet } from './types'
 
 /** `publish_applet`'s arguments, which `preview_applet` takes too. */
 const PUBLISH_APPLET_ARGUMENTS = {
@@ -30,7 +31,7 @@ const PUBLISH_APPLET_ARGUMENTS = {
   html: Type.Optional(Type.String({ description: 'Inline HTML. Omitted parts default to empty when creating a new applet.' })),
   css: Type.Optional(Type.String({ description: 'Inline CSS. Omitted parts default to empty when creating a new applet.' })),
   // The page's own calls: a bot that calls the tool before loading it is shown these arguments, not the description.
-  js: Type.Optional(Type.String({ description: 'Inline JavaScript, with addEventListener (inline handlers are blocked). Omitted parts default to empty when creating a new applet. The page can\'t message you: on a click, window.mousseApplet.requestConversationInput(text) puts text in the message the person is writing, for them to send. window.mousseApplet.saveState(json) keeps what they did; read window.mousseApplet.state on load.' })),
+  js: Type.Optional(Type.String({ description: 'Inline JavaScript, with addEventListener (inline handlers are blocked). Omitted parts default to empty when creating a new applet. The page can\'t message you: on a click, window.mousseApplet.requestConversationInput(text) puts text in the message the person is writing, for them to send. window.mousseApplet.saveState({board}) after every change they make keeps it, and is how you see it later (read_applet); start from window.mousseApplet.state on load, which is that same object (no JSON.stringify or JSON.parse).' })),
   htmlPath: Type.Optional(Type.String({ description: "An HTML file in this thread's folder, instead of html." })),
   cssPath: Type.Optional(Type.String({ description: "A CSS file in this thread's folder, instead of css." })),
   jsPath: Type.Optional(Type.String({ description: "A JavaScript file in this thread's folder, instead of js." })),
@@ -53,20 +54,26 @@ export const PUBLISH_APPLET_TOOL: Tool = {
   parameters: Type.Object(PUBLISH_APPLET_ARGUMENTS)
 }
 
-/** `read_applet`: one bounded page of a published applet's stored source, so revising never needs it in context. */
+/**
+ * `read_applet`: the applets of the conversation, one as the person left it (part `screen`), or one bounded page of its
+ * stored source, so revising never needs it in context.
+ */
 export const READ_APPLET_TOOL: Tool = {
   name: 'read_applet',
   description:
-    'Read a published applet\'s stored source, to revise it with publish_applet edits. Without part: the sizes of its parts. With part: up to limit characters from offset (default 16384, at most 65536, and at most 64 KiB), with nextOffset for the next page, or with search the lines that contain that text. Reads the latest revision this conversation shows, or an earlier one it shows by revisionId.',
+    'See an applet of this conversation as the person left it, or read its stored source. Without appletId: lists the applets here, the one something was last saved in first. With part "screen": a picture of it, its text and what was saved in it, drawn from what it last saved (saveState), on whichever device that was; use it whenever the person asks about or wants help with an applet they are using, instead of asking them to describe it. Without appletId it shows the one used last. With part html, css, js or data: up to limit characters of the source from offset (default 16384, at most 65536, and at most 64 KiB), with nextOffset for the next page, or with search the lines that contain that text, to revise it with publish_applet edits. With appletId alone: the sizes of its parts. Reads the latest revision this conversation shows, or an earlier one it shows by revisionId.',
   parameters: Type.Object({
-    appletId: Type.String(),
+    appletId: Type.Optional(Type.String({ description: 'Omit to list the applets here, or with part "screen" to see the one used last.' })),
     revisionId: Type.Optional(Type.String()),
-    part: Type.Optional(Type.Union([Type.Literal('html'), Type.Literal('css'), Type.Literal('js'), Type.Literal('data')])),
+    part: Type.Optional(Type.Union([Type.Literal('screen'), Type.Literal('html'), Type.Literal('css'), Type.Literal('js'), Type.Literal('data')], { description: 'screen: how it looks now, as the person left it.' })),
     offset: Type.Optional(Type.Integer({ minimum: 0 })),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 65536 })),
     search: Type.Optional(Type.String({ description: 'Text to find in the part; returns the lines that contain it, with line numbers.' }))
   })
 }
+
+/** The frame a look draws an applet in: as the chat shows it, so the whole page is in the picture. */
+const LOOK_FRAME: AppletPreviewFrameName = 'chat'
 
 const FRAME = Type.Union(APPLET_PREVIEW_FRAME_NAMES.map((name) => Type.Literal(name)))
 
@@ -90,21 +97,24 @@ export interface AppletPreviewer {
 /** How long a preview waits for its pictures from the web, all together. */
 const PREVIEW_PICTURES_MS = 15_000
 
+/** Whether a draft's pictures may be read for its preview: a turn that may not use `web_fetch` reads none, as nobody asked to see it yet. */
+const mayReadDraftPictures = (turn: AppToolTurn): boolean => turn.settingsEnabled('web_fetch') && (!turn.bot || turn.bot.appTools.has('web_fetch'))
+
 /**
- * The pictures from the web a draft shows, read as they will be once it is published (and kept, so they show at once
- * then), and why each other one can't be (`missing`). A turn that may not use `web_fetch` reads none here: nobody asked to see it yet.
+ * The pictures from the web an applet shows, kept with the thread it is (or will be) published in, and why each other
+ * one can't be read (`missing`). Without `pictures`, none is read.
  */
-async function previewPictures(submission: AppletSubmission, turn: AppToolTurn, pictures: WebPictures | undefined, signal?: AbortSignal): Promise<{ pictures: AppletPreviewPicture[]; missing: Map<string, string> }> {
+async function previewPictures(submission: AppletSubmission, threadId: string, pictures: WebPictures | undefined, signal?: AbortSignal): Promise<{ pictures: AppletPreviewPicture[]; missing: Map<string, string> }> {
   const found: AppletPreviewPicture[] = []
   const missing = new Map<string, string>()
   const addresses = appletWebPictures(submission)
   if (!addresses.length) return { pictures: found, missing }
-  if (!pictures || !turn.settingsEnabled('web_fetch') || (turn.bot && !turn.bot.appTools.has('web_fetch'))) {
+  if (!pictures) {
     for (const address of addresses) missing.set(address, 'Not read for a preview here:')
     return { pictures: found, missing }
   }
   for (const address of addresses) missing.set(address, 'Took too long to load:')
-  const reads = addresses.map((address) => pictures.get({ kind: 'thread', id: turn.threadId }, address).then(
+  const reads = addresses.map((address) => pictures.get({ kind: 'thread', id: threadId }, address).then(
     (kept) => { found.push({ address, path: kept.path, mimeType: kept.mimeType }); missing.delete(address) },
     (error: unknown) => { missing.set(address, error instanceof Error ? error.message : 'The picture could not be read.') }
   ))
@@ -262,14 +272,34 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
     available: (turn) => (turn.onReadApplet && (!turn.bot || turn.bot.appTools.has(BOT_READ_APPLET_TOOL)) ? true : 'Applets are off for this turn.'),
     offered: (turn) => Boolean(turn.onReadApplet) && (!turn.bot || turn.bot.appTools.has(BOT_READ_APPLET_TOOL)),
     describe: (args) => `Read applet${typeof args.appletId === 'string' ? ` ${args.appletId}` : ''}`,
-    handler: (args, ctx) => {
+    handler: async (args, ctx) => {
       const read = ctx.turn.onReadApplet
-      if (!read) throw new Error('Unknown tool: read_applet')
+      const see = ctx.turn.onSeeApplet
+      if (!read || !see) throw new Error('Unknown tool: read_applet')
+      let seen: SeenApplet
       try {
-        return { text: JSON.stringify(read(args)) }
+        if (args.part !== 'screen') return { text: JSON.stringify(read(args)) }
+        seen = see(args)
       } catch (error) {
         return refused('invalid_arguments', error instanceof Error ? error.message : 'The applet could not be read.')
       }
+      const { source, look } = seen
+      const previewer = host.appletPreview?.()
+      // Its chat shows these pictures already, so drawing them here tells the web nothing new.
+      const { pictures } = previewer ? await previewPictures(source, seen.threadId, host.webPictures?.(), ctx.signal) : { pictures: [] }
+      const outcome: AppletPreviewOutcome = previewer
+        ? await previewer.preview({
+            source: { html: source.html, css: source.css, js: source.js, ...(source.data !== undefined ? { data: source.data } : {}) },
+            appearance: previewAppearance(host.appearance?.()?.get()).appearance,
+            frames: [LOOK_FRAME],
+            text: true,
+            ...(look.saved ? { state: look.saved.state } : {}),
+            ...(pictures.length ? { pictures } : {}),
+            ...(ctx.turn.toolImages ? { screenshot: LOOK_FRAME } : {})
+          }, ctx.signal)
+        : { unavailable: 'This computer cannot draw applets here.' }
+      const image = 'result' in outcome && ctx.turn.toolImages ? outcome.result.image : undefined
+      return { text: formatAppletLook(look, outcome, ctx.turn.toolImages ? 'asked' : 'unreadable'), ...(image ? { images: [{ data: image.png, mimeType: 'image/png' }] } : {}) }
     }
   }, {
     name: PREVIEW_APPLET_TOOL.name,
@@ -306,7 +336,7 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
       const previewer = host.appletPreview?.()
       if (!previewer) return { text: 'Preview is not available here. Publish without it.' }
       const { appearance, label } = previewAppearance(host.appearance?.()?.get())
-      const { pictures, missing } = await previewPictures(submission, ctx.turn, host.webPictures?.(), ctx.signal)
+      const { pictures, missing } = await previewPictures(submission, ctx.turn.threadId, mayReadDraftPictures(ctx.turn) ? host.webPictures?.() : undefined, ctx.signal)
       const outcome = await previewer.preview({
         source: { html: submission.html, css: submission.css, js: submission.js, ...(submission.data !== undefined ? { data: submission.data } : {}) },
         appearance,
@@ -314,11 +344,13 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
         ...(pictures.length ? { pictures } : {}),
         ...(screenshot && ctx.turn.toolImages ? { screenshot: screenshot as AppletPreviewFrameName } : {})
       }, ctx.signal)
-      if ('unavailable' in outcome) return { text: outcome.unavailable }
+      if ('unavailable' in outcome) return { text: outcome.applet ? outcome.unavailable : `${outcome.unavailable} Publish without it.` }
       const report = formatAppletPreview(outcome.result, { title: submission.title, theme: label, missing })
       // A model that cannot read images still gets the report, and is told why there is no picture.
-      const text = screenshot !== undefined && !ctx.turn.toolImages ? `${report}\nscreenshot: none, this model cannot read images in tool results` : report
       const image = outcome.result.image
+      const text = screenshot === undefined ? report
+        : !ctx.turn.toolImages ? `${report}\nscreenshot: none, this model cannot read images in tool results`
+        : image ? report : `${report}\nscreenshot: none, it could not be taken`
       return { text, ...(image && screenshot !== undefined && ctx.turn.toolImages ? { images: [{ data: image.png, mimeType: 'image/png' }] } : {}) }
     }
   }]

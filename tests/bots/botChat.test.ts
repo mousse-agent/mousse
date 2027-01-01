@@ -217,6 +217,19 @@ describe('bots.chat.send', () => {
     expect(chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)).toEqual(replies)
   })
 
+  it("a chat turn may read every applet its chat shows, whichever of the bot's threads made it; the bot's other work may not", async () => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Help me with the sudoku', clientRequestId: 'sudoku' })
+    await flush()
+    const row = { botId, author: 'bot', kind: 'text', text: '', chips: [], cards: null, askId: null, error: null, activationId: message.activationId, clientRequestId: null }
+    const applet = (title: string, threadId: string) => ({ name: title, path: '', applet: { threadId, reference: { appletId: title, revisionId: 'r1', sourceHash: 'h', title, description: '' } } })
+    f.store.insertMessage({ ...row, id: 'made-1', at: at(), attachments: [{ name: 'plan.md', path: '/plan.md' }, applet('Sudoku', 'work-thread')] } as never)
+    f.store.insertMessage({ ...row, id: 'made-2', at: at(), attachments: [applet('Dice', 'home-thread')] } as never)
+    const chat = await start(f, message.activationId!)
+    expect(chat.prepared.chatApplets?.().map(({ threadId, reference }) => `${threadId}: ${reference.title}`)).toEqual(['work-thread: Sudoku', 'home-thread: Dice'])
+    const work = await f.bots.activate({ botId, input: 'tidy up', clientRequestId: 'tidy' })
+    expect((await start(f, work.id)).prepared.chatApplets).toBeUndefined()
+  })
+
   it('a reply posted before the owner\'s next message whose file is missing keeps its words, and the turn\'s last reply says the file is missing', async () => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: 'plan-gone' })
     await flush()

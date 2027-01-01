@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents and bots can now see an applet they made as you left it. Play the sudoku, ask for help, and they look at your board first.
+- An applet you use on your phone goes on where you left it on the computer, and the other way round.
+- When an agent checks how its applet looks before giving it to you, it now gets the picture. On some Linux computers none came.
 - When you ask agents to discuss something, each now answers alone first and then reads the others' full answers instead of a summary. Ask for separate answers and they stay separate.
 - The agent you talk to now gets its helpers' answers whole, up to 20,000 characters. Before, it saw only the start of a long one.
 - People in Groups now have their picture. The one of your Mousse ID is there by itself, and on your own card you can choose another one for one Group.

@@ -137,7 +137,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   },
   {
     id: 'showing',
-    line: 'charts, comparisons, calculators and dashboards as applets under your reply; handing the user a file',
+    line: 'charts, comparisons, calculators and dashboards as applets under your reply, and seeing one as the user left it (read_applet {"part":"screen"}); handing the user a file',
     tools: ['publish_applet', 'read_applet', 'preview_applet', 'files_attach'],
     guidance: [bullet(APPLETS_BULLET), bullet(FILES_ATTACH_BULLET), APPLET_GENERATION_GUIDANCE.trim()].join('\n')
   },
