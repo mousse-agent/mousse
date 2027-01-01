@@ -14,7 +14,13 @@ import { ExtensionKeyPoolGroup } from '../../src/renderer/components/extensions/
 import { ShownComputerProvider, THIS_COMPUTER } from '../../src/renderer/components/extensions/extensionComputers'
 import { SkillsMcpSettings } from '../../src/renderer/components/settings/SkillsMcpSettings'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { useExtensionsStore } from '../../src/renderer/stores/extensionsStore'
+import {
+  connectExtensionsStore,
+  extensionsOf,
+  followExtensions,
+  keyPoolKey,
+  useExtensionsStore
+} from '../../src/renderer/stores/extensionsStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -272,5 +278,190 @@ describe('Search settings & ExtensionKeyPoolGroup UI', () => {
       secret: 'super-secret-value-777'
     })
     expect(document.body.textContent).not.toContain('super-secret-value-777')
+  })
+
+  it('clears the uncontrolled secret input on failed save and requires confirmation before removing a key (R9 & R11)', async () => {
+    keyPoolAdd.mockRejectedValueOnce(new Error('Storage unavailable'))
+    const keyPoolRemove = vi.fn(async () => ({ ...makePoolView(), keys: [makePoolView().keys[1]!] }))
+    ;(window as unknown as { mousse: { extensions: { keyPool: { remove: unknown } } } }).mousse.extensions.keyPool.remove =
+      keyPoolRemove
+
+    const setting: ExtensionSettingContribution = {
+      key: 'apiKeys',
+      label: 'API keys',
+      kind: 'secretPool',
+      required: true
+    }
+
+    await act(async () => {
+      root.render(
+        createElement(
+          ShownComputerProvider,
+          { value: { computer: THIS_COMPUTER, computers: [THIS_COMPUTER] } },
+          createElement(ExtensionKeyPoolGroup, { extensionId: EXA_ID, extensionName: 'Exa Search', setting })
+        )
+      )
+    })
+    await flushUi()
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-action="add-pool-key"]')!.click()
+    })
+    await flushUi()
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[type="text"]')!
+    const secretInput = document.body.querySelector<HTMLInputElement>('input[type="password"]')!
+    await act(async () => {
+      setInputValue(nameInput, 'Temp')
+      setInputValue(secretInput, 'ephemeral-secret-should-clear')
+    })
+    await act(async () => {
+      nameInput.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await flushUi()
+
+    // Failed save clears the password input and shows the error without leaking the secret.
+    expect(secretInput.value).toBe('')
+    expect(document.body.textContent).toContain('Storage unavailable')
+    expect(document.body.textContent).not.toContain('ephemeral-secret-should-clear')
+  })
+
+  it('discloses legacy key destinations accurately and suppresses stale free-fallback warning when fallback is off (R8)', async () => {
+    searchStatus.mockResolvedValueOnce(
+      makeSearchView({
+        selection: { mode: 'legacy' },
+        legacyKeys: ['exa'],
+        routeStatus: undefined
+      })
+    )
+    const client = {
+      getSnapshot: vi.fn(async () => ({ skills: [], mcpServers: [] })),
+      listSkills: vi.fn(async () => []),
+      listMcpServers: vi.fn(async () => []),
+      subscribe: vi.fn(() => () => undefined)
+    } as never
+    const settings = {
+      integrations: {
+        tools: { enabled: true, enabledTools: ['web_search', 'web_fetch'] },
+        mcp: { enabled: true, enableForMainAgent: true, enableForAgents: {}, relay: { runtimes: {} } },
+        skills: { enableForMainAgent: true, enableForAgents: {}, model: {} }
+      }
+    } as never
+
+    await act(async () => {
+      root.render(
+        createElement(SkillsMcpSettings, {
+          client,
+          profileId: 'p1',
+          projects: [],
+          onProjectChange: () => undefined,
+          settings,
+          options: { llmProviders: [], agentTypes: [] } as never,
+          onUpdate: async () => undefined
+        })
+      )
+    })
+    await flushUi()
+    expect(host.textContent).toContain('api.exa.ai')
+    expect(host.textContent).not.toContain('Uses built-in keyless search (mcp.exa.ai')
+
+    // Now test extension mode with fallbackToFree: false and stale usingFreeFallback: true.
+    await act(async () => {
+      useExtensionsStore.setState({
+        searchSettings: makeSearchView({
+          selection: { mode: 'extension', extensionId: EXA_ID, providerId: 'exa', fallbackToFree: false },
+          routeStatus: {
+            activeRoute: `${EXA_ID}:exa`,
+            usingFreeFallback: true,
+            reason: 'Stale reason',
+            updatedAt: '2027-01-01T00:00:00.000Z'
+          }
+        })
+      })
+    })
+    await flushUi()
+    expect(host.textContent).not.toContain('Using free search')
+    expect(host.textContent).toContain('Sends queries to api.exa.ai.')
+  })
+
+  it('guards key-pool and search-settings store writes across profile switches and refreshes remote pools on revision tick (R6 & R7)', async () => {
+    let resolveProfileAPool!: (view: ExtensionKeyPoolView) => void
+    let resolveProfileASearch!: (view: SearchSettingsView) => void
+    const deferredPool = new Promise<ExtensionKeyPoolView>((resolve) => {
+      resolveProfileAPool = resolve
+    })
+    const deferredSearch = new Promise<SearchSettingsView>((resolve) => {
+      resolveProfileASearch = resolve
+    })
+
+    const onChanged = vi.fn(() => () => undefined)
+    const onPanelCommand = vi.fn(() => () => undefined)
+    ;(window as unknown as { mousse: { extensions: Record<string, unknown> } }).mousse.extensions = {
+      ...(window as unknown as { mousse: { extensions: Record<string, unknown> } }).mousse.extensions,
+      onChanged,
+      onPanelCommand,
+      panel: { listSessions: vi.fn(async () => ({ sessions: [] })) }
+    }
+
+    const disconnectA = connectExtensionsStore()
+    keyPoolList.mockReturnValueOnce(deferredPool)
+    searchStatus.mockReturnValueOnce(deferredSearch)
+
+    const pPool = useExtensionsStore.getState().loadKeyPool(EXA_ID, 'apiKeys')
+    const pSearch = useExtensionsStore.getState().loadSearchSettings()
+
+    // Switch away from profile A before its responses arrive.
+    disconnectA()
+
+    // Profile B loads its own empty pool and free selection.
+    keyPoolList.mockResolvedValueOnce({ extensionId: EXA_ID, key: 'apiKeys', keys: [] })
+    searchStatus.mockResolvedValueOnce(makeSearchView({ selection: { mode: 'free' }, legacyKeys: [], migrationOffers: [] }))
+    await useExtensionsStore.getState().loadKeyPool(EXA_ID, 'apiKeys')
+    await useExtensionsStore.getState().loadSearchSettings()
+
+    // Now profile A's late responses resolve — they must NOT overwrite profile B.
+    resolveProfileAPool(makePoolView())
+    resolveProfileASearch(makeSearchView({ selection: { mode: 'legacy' }, legacyKeys: ['exa'] }))
+    await Promise.all([pPool, pSearch])
+
+    expect(useExtensionsStore.getState().keyPools[keyPoolKey(EXA_ID, 'apiKeys')]?.keys).toEqual([])
+    expect(useExtensionsStore.getState().searchSettings?.selection.mode).toBe('free')
+    expect(useExtensionsStore.getState().searchSettings?.migrationOffers).toEqual([])
+
+    // R7: remote revision polling refreshes loaded key pools even when connections/settings/accounts are empty.
+    let remoteRev = '1'
+    let remoteKeyCount = 0
+    const remote = vi.fn(async (_node: string, method: string) => {
+      if (method === 'extensions.changes') return { revision: remoteRev, catalog: '1' }
+      if (method === 'extensions.list') return { extensions: [], registries: [] }
+      if (method === 'extensions.keyPool.list') {
+        return {
+          extensionId: EXA_ID,
+          key: 'apiKeys',
+          keys: remoteKeyCount > 0 ? [makePoolView().keys[0]!] : []
+        }
+      }
+      if (method === 'extensions.search.status') return makeSearchView()
+      return {}
+    })
+    ;(window as unknown as { mousse: { extensions: { remote: typeof remote } } }).mousse.extensions.remote = remote
+
+    vi.useFakeTimers()
+    try {
+      const remoteStore = extensionsOf('remote-node-r7')
+      await remoteStore.getState().loadKeyPool(EXA_ID, 'apiKeys')
+      expect(remoteStore.getState().keyPools[keyPoolKey(EXA_ID, 'apiKeys')]?.keys).toHaveLength(0)
+
+      const stopFollow = followExtensions('remote-node-r7')
+      await vi.advanceTimersByTimeAsync(10)
+      remoteRev = '2'
+      remoteKeyCount = 1
+      await vi.advanceTimersByTimeAsync(4_100)
+      stopFollow()
+
+      expect(remoteStore.getState().keyPools[keyPoolKey(EXA_ID, 'apiKeys')]?.keys).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

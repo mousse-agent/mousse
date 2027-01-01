@@ -55,14 +55,15 @@ export interface LegacyWebCredentialAdapter {
 
 interface MigrationJournal {
   schemaVersion: 1
-  stage: 'copied' | 'routed'
+  stage: 'pending' | 'copied' | 'routed'
   service: LegacyWebSearchService
   extensionId: string
   providerId: string
   keyPool: string
-  keyId: string
+  keyId?: string
   label: string
   secretSha256: string
+  fallbackToFree?: boolean
   startedAt: string
 }
 
@@ -75,7 +76,7 @@ export interface SearchKeyMigrationOptions {
   legacy: LegacyWebCredentialAdapter
   now?: () => Date
   /** Optional hook for tests to simulate a crash/interruption before a stage runs. */
-  onBeforeStage?: (stage: 'copy' | 'route' | 'retire' | 'cleanup') => void | Promise<void>
+  onBeforeStage?: (stage: 'copy' | 'journal_copied' | 'route' | 'retire' | 'cleanup') => void | Promise<void>
 }
 
 function sha256Hex(value: string): string {
@@ -89,13 +90,15 @@ function readJournalSync(filePath: string): MigrationJournal | undefined {
     if (
       parsed &&
       parsed.schemaVersion === 1 &&
-      (parsed.stage === 'copied' || parsed.stage === 'routed') &&
+      (parsed.stage === 'pending' || parsed.stage === 'copied' || parsed.stage === 'routed') &&
       (parsed.service === 'exa' || parsed.service === 'parallel') &&
       typeof parsed.extensionId === 'string' &&
       typeof parsed.providerId === 'string' &&
       typeof parsed.keyPool === 'string' &&
-      typeof parsed.keyId === 'string' &&
-      typeof parsed.secretSha256 === 'string'
+      (parsed.keyId === undefined || typeof parsed.keyId === 'string') &&
+      typeof parsed.label === 'string' &&
+      typeof parsed.secretSha256 === 'string' &&
+      (parsed.fallbackToFree === undefined || typeof parsed.fallbackToFree === 'boolean')
     ) {
       return parsed as MigrationJournal
     }
@@ -136,6 +139,11 @@ export class SearchKeyMigration {
     const run = this.lock.then(fn, fn)
     this.lock = run.catch(() => undefined)
     return run
+  }
+
+  /** Serializes competing key-pool and legacy credential mutations against an in-flight migration. */
+  runExclusive<T>(fn: () => Promise<T> | T): Promise<T> {
+    return this.withLock(() => Promise.resolve(fn()))
   }
 
   /** Legacy `web-tool:*` services that currently hold a saved key in this profile. */
@@ -187,9 +195,9 @@ export class SearchKeyMigration {
       // First finish any previously interrupted migration so only one transfer is ever active.
       const existingJournal = readJournalSync(this.journalPath)
       if (existingJournal) {
-        await this.finishFromJournal(existingJournal)
-        if (existingJournal.service === input.service && existingJournal.extensionId === input.extensionId) {
-          return { keyId: existingJournal.keyId }
+        const resumedKeyId = await this.finishFromJournal(existingJournal)
+        if (existingJournal.service === input.service && existingJournal.extensionId === input.extensionId && resumedKeyId) {
+          return { keyId: resumedKeyId }
         }
       }
 
@@ -216,80 +224,148 @@ export class SearchKeyMigration {
 
       const label = (input.label?.trim() || (input.service === 'exa' ? 'Existing Exa key' : 'Existing Parallel key')).slice(0, 80)
       const secretSha256 = sha256Hex(legacySecret)
+      const currentSelection = this.options.router.getSelection()
+      const preservedFallback =
+        currentSelection.mode === 'extension' &&
+        currentSelection.extensionId === matched.record.extensionId &&
+        currentSelection.providerId === matched.providerId &&
+        typeof currentSelection.fallbackToFree === 'boolean'
+          ? currentSelection.fallbackToFree
+          : undefined
 
-      await this.options.onBeforeStage?.('copy')
-      // Idempotent copy: reuse existing identical key if already present in pool, otherwise add it.
-      let entry = this.options.keyPool.findKeyBySecretHash(matched.record, matched.keyPool, secretSha256)
-      if (!entry) {
-        entry = this.options.keyPool.addKey(matched.record, matched.keyPool, { label, secret: legacySecret })
-      }
-      // Verify the stored secret matches before recording the route or retiring the old copy.
-      if (!this.options.keyPool.verifyKeySecretHash(matched.record, matched.keyPool, entry.id, secretSha256)) {
-        throw new SearchMigrationError('migration_verification_failed', 'Could not verify the copied key in the extension key pool.')
-      }
-
+      // Persist migration intent BEFORE the first durable mutation so a crash right after `addKey` is recovered on startup.
       const journal: MigrationJournal = {
         schemaVersion: 1,
-        stage: 'copied',
+        stage: 'pending',
         service: input.service,
         extensionId: matched.record.extensionId,
         providerId: matched.providerId,
         keyPool: matched.keyPool,
-        keyId: entry.id,
-        label: entry.label,
+        label,
         secretSha256,
+        ...(preservedFallback !== undefined ? { fallbackToFree: preservedFallback } : {}),
         startedAt: this.now().toISOString()
       }
       await writeJsonAtomic(this.journalPath, journal)
 
-      await this.finishFromJournal(journal)
-      return { keyId: entry.id }
+      const keyId = await this.finishFromJournal(journal, legacySecret)
+      if (!keyId) {
+        throw new SearchMigrationError('migration_verification_failed', 'Could not verify the copied key in the extension key pool.')
+      }
+      return { keyId }
     })
   }
 
-  private async finishFromJournal(journal: MigrationJournal): Promise<void> {
-    const record = this.options.store.getInstalled(journal.extensionId)
-    const matched = isVerifiedMatchingRecord(record, journal.service)
+  private async finishFromJournal(journal: MigrationJournal, knownLegacySecret?: string): Promise<string | undefined> {
+    const initialRecord = this.options.store.getInstalled(journal.extensionId)
+    const matched = isVerifiedMatchingRecord(initialRecord, journal.service)
 
-    // If the extension was removed or disabled before completion, abort cleanly while keeping the legacy key intact.
+    // If the extension was removed, disabled, or replaced with an unverified package, abort cleanly keeping the legacy key intact.
     if (!matched) {
       await rm(this.journalPath, { force: true }).catch(() => undefined)
-      return
+      return undefined
     }
 
-    // Re-verify the copied secret before advancing; if somehow missing, restore from legacy store if still present.
-    let verified = this.options.keyPool.verifyKeySecretHash(matched.record, journal.keyPool, journal.keyId, journal.secretSha256)
+    if (journal.stage === 'pending') {
+      await this.options.onBeforeStage?.('copy')
+      let entry = this.options.keyPool.findKeyBySecretHash(matched.record, journal.keyPool, journal.secretSha256)
+      if (entry) {
+        // Re-enable and enforce verified-trust restriction on an already-present matching entry.
+        const currentLegacy = knownLegacySecret ?? (await this.options.legacy.readKey(journal.service))?.trim()
+        if (currentLegacy && sha256Hex(currentLegacy) === journal.secretSha256) {
+          entry = this.options.keyPool.ensureMigratedKey(matched.record, journal.keyPool, {
+            label: journal.label,
+            secret: currentLegacy,
+            secretSha256: journal.secretSha256
+          })
+        } else if (entry.disabled) {
+          entry = this.options.keyPool.updateKey(matched.record, journal.keyPool, entry.id, { disabled: false })
+        }
+      } else {
+        const legacySecret = knownLegacySecret ?? (await this.options.legacy.readKey(journal.service))?.trim()
+        if (!legacySecret || sha256Hex(legacySecret) !== journal.secretSha256) {
+          // Legacy credential disappeared or was replaced before copy; discard stale pending intent without touching it.
+          await rm(this.journalPath, { force: true }).catch(() => undefined)
+          return undefined
+        }
+        entry = this.options.keyPool.ensureMigratedKey(matched.record, journal.keyPool, {
+          label: journal.label,
+          secret: legacySecret,
+          secretSha256: journal.secretSha256
+        })
+      }
+
+      if (!this.options.keyPool.verifyKeySecretHash(matched.record, journal.keyPool, entry.id, journal.secretSha256)) {
+        throw new SearchMigrationError('migration_verification_failed', 'Could not verify the copied key in the extension key pool.')
+      }
+
+      await this.options.onBeforeStage?.('journal_copied')
+      journal.keyId = entry.id
+      journal.stage = 'copied'
+      await writeJsonAtomic(this.journalPath, journal)
+    }
+
+    // Re-verify the copied secret before advancing; if missing or disabled, restore/re-enable only from the matching legacy key.
+    let verified =
+      typeof journal.keyId === 'string' &&
+      this.options.keyPool.verifyKeySecretHash(matched.record, journal.keyPool, journal.keyId, journal.secretSha256)
     if (!verified) {
-      const legacySecret = (await this.options.legacy.readKey(journal.service))?.trim()
+      const legacySecret = knownLegacySecret ?? (await this.options.legacy.readKey(journal.service))?.trim()
       if (legacySecret && sha256Hex(legacySecret) === journal.secretSha256) {
-        const added =
-          this.options.keyPool.findKeyBySecretHash(matched.record, journal.keyPool, journal.secretSha256) ??
-          this.options.keyPool.addKey(matched.record, journal.keyPool, { label: journal.label, secret: legacySecret })
-        journal.keyId = added.id
+        const restored = this.options.keyPool.ensureMigratedKey(matched.record, journal.keyPool, {
+          label: journal.label,
+          secret: legacySecret,
+          secretSha256: journal.secretSha256
+        })
+        journal.keyId = restored.id
         verified = this.options.keyPool.verifyKeySecretHash(matched.record, journal.keyPool, journal.keyId, journal.secretSha256)
       }
     }
-    if (!verified) {
+    if (!verified || !journal.keyId) {
       throw new SearchMigrationError('migration_verification_failed', 'Interrupted key migration could not be verified.')
     }
 
     if (journal.stage === 'copied') {
       await this.options.onBeforeStage?.('route')
+      const liveSelection = this.options.router.getSelection()
+      const fallbackToFree =
+        liveSelection.mode === 'extension' &&
+        liveSelection.extensionId === journal.extensionId &&
+        liveSelection.providerId === journal.providerId &&
+        typeof liveSelection.fallbackToFree === 'boolean'
+          ? liveSelection.fallbackToFree
+          : journal.fallbackToFree
       await this.options.router.setSelection({
         mode: 'extension',
         extensionId: journal.extensionId,
-        providerId: journal.providerId
+        providerId: journal.providerId,
+        ...(fallbackToFree !== undefined ? { fallbackToFree } : {})
       })
       journal.stage = 'routed'
       await writeJsonAtomic(this.journalPath, journal)
     }
 
     await this.options.onBeforeStage?.('retire')
+
+    // Re-verify right before retiring: never delete the only copy or a replacement legacy credential.
+    const latestRecord = this.options.store.getInstalled(journal.extensionId)
+    const latestMatched = isVerifiedMatchingRecord(latestRecord, journal.service)
+    const poolStillValid =
+      latestMatched !== undefined &&
+      this.options.keyPool.verifyKeySecretHash(latestMatched.record, journal.keyPool, journal.keyId, journal.secretSha256)
+    if (!poolStillValid) {
+      throw new SearchMigrationError('migration_verification_failed', 'Copied key is no longer active; keeping legacy key intact.')
+    }
+
     if (this.options.legacy.has(journal.service)) {
-      await this.options.legacy.retire(journal.service)
+      const currentLegacy = (await this.options.legacy.readKey(journal.service))?.trim()
+      if (currentLegacy && sha256Hex(currentLegacy) === journal.secretSha256) {
+        await this.options.legacy.retire(journal.service)
+      }
     }
 
     await this.options.onBeforeStage?.('cleanup')
     await rm(this.journalPath, { force: true })
+    return journal.keyId
   }
 }

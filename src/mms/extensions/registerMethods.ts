@@ -843,6 +843,8 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     const p = domainObject(params, ['profileId', 'extensionId', 'key', ...extra])
     return { p, extensionId: extensionId(p.extensionId), key: settingKey(p.key) }
   }
+  const withMigrationLock = <T>(services: ExtensionDomainServices, fn: () => Promise<T> | T): Promise<T> =>
+    services.searchMigration ? services.searchMigration.runExclusive(fn) : Promise.resolve(fn())
   register({
     method: 'extensions.keyPool.list',
     refs: ROUTED_METHODS['extensions.keyPool.list'].refs,
@@ -857,16 +859,17 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
       const { p, extensionId: id, key } = keyPoolTarget(params, ['label', 'secret'])
       return { extensionId: id, key, label: text(p.label, 'label', { max: 80 })!, secret: text(p.secret, 'secret', { max: MAX_SECRET })! }
     },
-    handle: async (services, params) => {
-      const record = requireRecord(services, params.extensionId)
-      keyPoolOf(services).addKey(record, params.key, { label: params.label, secret: params.secret })
-      if (record.status === 'failed') {
-        await services.installer.setEnabled({ extensionId: record.extensionId, expectedGeneration: record.generation, enabled: true })
-      } else {
-        await services.changed('settings', [record.extensionId])
-      }
-      return keyPoolView(services, services.store.getInstalled(record.extensionId) ?? record, params.key)
-    }
+    handle: (services, params) =>
+      withMigrationLock(services, async () => {
+        const record = requireRecord(services, params.extensionId)
+        keyPoolOf(services).addKey(record, params.key, { label: params.label, secret: params.secret })
+        if (record.status === 'failed') {
+          await services.installer.setEnabled({ extensionId: record.extensionId, expectedGeneration: record.generation, enabled: true })
+        } else {
+          await services.changed('settings', [record.extensionId])
+        }
+        return keyPoolView(services, services.store.getInstalled(record.extensionId) ?? record, params.key)
+      })
   })
   register({
     method: 'extensions.keyPool.replace',
@@ -882,19 +885,20 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
         label: text(p.label, 'label', { optional: true, max: 80 })
       }
     },
-    handle: async (services, params) => {
-      const record = requireRecord(services, params.extensionId)
-      keyPoolOf(services).replaceKey(record, params.key, params.keyId, {
-        secret: params.secret,
-        ...(params.label !== undefined ? { label: params.label } : {})
+    handle: (services, params) =>
+      withMigrationLock(services, async () => {
+        const record = requireRecord(services, params.extensionId)
+        keyPoolOf(services).replaceKey(record, params.key, params.keyId, {
+          secret: params.secret,
+          ...(params.label !== undefined ? { label: params.label } : {})
+        })
+        if (record.status === 'failed') {
+          await services.installer.setEnabled({ extensionId: record.extensionId, expectedGeneration: record.generation, enabled: true })
+        } else {
+          await services.changed('settings', [record.extensionId])
+        }
+        return keyPoolView(services, services.store.getInstalled(record.extensionId) ?? record, params.key)
       })
-      if (record.status === 'failed') {
-        await services.installer.setEnabled({ extensionId: record.extensionId, expectedGeneration: record.generation, enabled: true })
-      } else {
-        await services.changed('settings', [record.extensionId])
-      }
-      return keyPoolView(services, services.store.getInstalled(record.extensionId) ?? record, params.key)
-    }
   })
   register({
     method: 'extensions.keyPool.update',
@@ -910,15 +914,16 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
         disabled: p.disabled === undefined ? undefined : bool(p.disabled, 'disabled')
       }
     },
-    handle: async (services, params) => {
-      const record = requireRecord(services, params.extensionId)
-      keyPoolOf(services).updateKey(record, params.key, params.keyId, {
-        ...(params.label !== undefined ? { label: params.label } : {}),
-        ...(params.disabled !== undefined ? { disabled: params.disabled } : {})
+    handle: (services, params) =>
+      withMigrationLock(services, async () => {
+        const record = requireRecord(services, params.extensionId)
+        keyPoolOf(services).updateKey(record, params.key, params.keyId, {
+          ...(params.label !== undefined ? { label: params.label } : {}),
+          ...(params.disabled !== undefined ? { disabled: params.disabled } : {})
+        })
+        await services.changed('settings', [record.extensionId])
+        return keyPoolView(services, record, params.key)
       })
-      await services.changed('settings', [record.extensionId])
-      return keyPoolView(services, record, params.key)
-    }
   })
   register({
     method: 'extensions.keyPool.reorder',
@@ -932,12 +937,13 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
       const orderedIds = p.orderedIds.map((item) => text(item, 'orderedIds', { max: 128 })!)
       return { extensionId: id, key, orderedIds }
     },
-    handle: async (services, params) => {
-      const record = requireRecord(services, params.extensionId)
-      keyPoolOf(services).reorderKeys(record, params.key, params.orderedIds)
-      await services.changed('settings', [record.extensionId])
-      return keyPoolView(services, record, params.key)
-    }
+    handle: (services, params) =>
+      withMigrationLock(services, async () => {
+        const record = requireRecord(services, params.extensionId)
+        keyPoolOf(services).reorderKeys(record, params.key, params.orderedIds)
+        await services.changed('settings', [record.extensionId])
+        return keyPoolView(services, record, params.key)
+      })
   })
   register({
     method: 'extensions.keyPool.remove',
@@ -947,15 +953,16 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
       const { p, extensionId: id, key } = keyPoolTarget(params, ['keyId'])
       return { extensionId: id, key, keyId: text(p.keyId, 'keyId', { max: 128 })! }
     },
-    handle: async (services, params) => {
-      const record = requireRecord(services, params.extensionId)
-      keyPoolOf(services).removeKey(record, params.key, params.keyId)
-      for (const providerKey of searchProviderKeysForSlot(record, params.key)) {
-        await services.searchAvailability?.removeKey(providerKey, params.keyId)
-      }
-      await services.changed('settings', [record.extensionId])
-      return keyPoolView(services, record, params.key)
-    }
+    handle: (services, params) =>
+      withMigrationLock(services, async () => {
+        const record = requireRecord(services, params.extensionId)
+        keyPoolOf(services).removeKey(record, params.key, params.keyId)
+        for (const providerKey of searchProviderKeysForSlot(record, params.key)) {
+          await services.searchAvailability?.removeKey(providerKey, params.keyId)
+        }
+        await services.changed('settings', [record.extensionId])
+        return keyPoolView(services, record, params.key)
+      })
   })
   register({
     method: 'extensions.keyPool.checkAgain',
@@ -1003,17 +1010,18 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
       }
       return { mode }
     },
-    handle: async (services, params) => {
-      if (!services.searchFailover) throw new DomainRpcError('not_supported', 'Search routing is not available here.')
-      if (params.mode === 'extension') {
-        const record = requireRecord(services, params.extensionId!)
-        const declared = (record.manifest.contributes?.searchProviders ?? []).some((item) => item.id === params.providerId)
-        if (!declared) throw new DomainRpcError('invalid_params', `${params.extensionId} does not provide search provider '${params.providerId}'.`)
-      }
-      await services.searchFailover.setSelection(params)
-      await services.changed('settings', params.extensionId ? [params.extensionId] : [])
-      return searchStatusView(services)
-    }
+    handle: (services, params) =>
+      withMigrationLock(services, async () => {
+        if (!services.searchFailover) throw new DomainRpcError('not_supported', 'Search routing is not available here.')
+        if (params.mode === 'extension') {
+          const record = requireRecord(services, params.extensionId!)
+          const declared = (record.manifest.contributes?.searchProviders ?? []).some((item) => item.id === params.providerId)
+          if (!declared) throw new DomainRpcError('invalid_params', `${params.extensionId} does not provide search provider '${params.providerId}'.`)
+        }
+        await services.searchFailover.setSelection(params)
+        await services.changed('settings', params.extensionId ? [params.extensionId] : [])
+        return searchStatusView(services)
+      })
   })
   register({
     method: 'extensions.search.migrateLegacyKey',

@@ -289,6 +289,8 @@ function manage(api: () => ManagementApi) {
   let listSeq = 0
   let catalogSeq = 0
   let syncSeq = 0
+  let searchSeq = 0
+  const keyPoolSeqs = new Map<string, number>()
   let lastCatalogQuery: string | undefined
   const mediaInFlight = new Map<string, Promise<ExtensionMediaResponse>>()
 
@@ -311,6 +313,32 @@ function manage(api: () => ManagementApi) {
       const profile = profileSeq
       const view = await answer
       if (profile === profileSeq) set((state) => ({ accounts: { ...state.accounts, [accountsKey(view.extensionId, view.key)]: view } }))
+      return view
+    }
+
+    /** Shows an answer about a key pool, unless the profile changed or a newer call superseded it. */
+    const showKeyPool = async (
+      extensionId: string,
+      key: string,
+      answer: Promise<ExtensionKeyPoolView>
+    ): Promise<ExtensionKeyPoolView> => {
+      const profile = profileSeq
+      const mapKey = keyPoolKey(extensionId, key)
+      const seq = (keyPoolSeqs.get(mapKey) ?? 0) + 1
+      keyPoolSeqs.set(mapKey, seq)
+      const view = await answer
+      if (profile === profileSeq && keyPoolSeqs.get(mapKey) === seq) {
+        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
+      }
+      return view
+    }
+
+    /** Shows an answer about search settings, unless the profile changed or a newer call superseded it. */
+    const showSearchSettings = async (answer: Promise<SearchSettingsView>): Promise<SearchSettingsView> => {
+      const profile = profileSeq
+      const seq = ++searchSeq
+      const view = await answer
+      if (profile === profileSeq && seq === searchSeq) set({ searchSettings: view })
       return view
     }
 
@@ -471,58 +499,37 @@ function manage(api: () => ManagementApi) {
       cancelConnect: async (extensionId, attemptId) => { await api().accounts.cancelConnect({ extensionId, attemptId }) },
       setDefaultAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.setDefault({ extensionId, key, email })) },
       removeAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.remove({ extensionId, key, email })) },
-      loadKeyPool: async (extensionId, key) => {
-        const view = await api().keyPool.list({ extensionId, key })
-        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
-        return view
-      },
+      loadKeyPool: async (extensionId, key) => showKeyPool(extensionId, key, api().keyPool.list({ extensionId, key })),
       addPoolKey: async (extensionId, key, input) => {
-        const view = await api().keyPool.add({ extensionId, key, ...input })
-        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
-        await get().refresh()
+        const profile = profileSeq
+        const view = await showKeyPool(extensionId, key, api().keyPool.add({ extensionId, key, ...input }))
+        if (profile === profileSeq) await get().refresh()
         return view
       },
       replacePoolKey: async (extensionId, key, keyId, input) => {
-        const view = await api().keyPool.replace({ extensionId, key, keyId, ...input })
-        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
-        await get().refresh()
+        const profile = profileSeq
+        const view = await showKeyPool(extensionId, key, api().keyPool.replace({ extensionId, key, keyId, ...input }))
+        if (profile === profileSeq) await get().refresh()
         return view
       },
-      updatePoolKey: async (extensionId, key, keyId, patch) => {
-        const view = await api().keyPool.update({ extensionId, key, keyId, ...patch })
-        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
-        return view
-      },
-      reorderPoolKeys: async (extensionId, key, orderedIds) => {
-        const view = await api().keyPool.reorder({ extensionId, key, orderedIds })
-        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
-        return view
-      },
+      updatePoolKey: async (extensionId, key, keyId, patch) =>
+        showKeyPool(extensionId, key, api().keyPool.update({ extensionId, key, keyId, ...patch })),
+      reorderPoolKeys: async (extensionId, key, orderedIds) =>
+        showKeyPool(extensionId, key, api().keyPool.reorder({ extensionId, key, orderedIds })),
       removePoolKey: async (extensionId, key, keyId) => {
-        const view = await api().keyPool.remove({ extensionId, key, keyId })
-        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
-        await get().refresh()
+        const profile = profileSeq
+        const view = await showKeyPool(extensionId, key, api().keyPool.remove({ extensionId, key, keyId }))
+        if (profile === profileSeq) await get().refresh()
         return view
       },
-      checkPoolKeyAgain: async (extensionId, key, keyId) => {
-        const view = await api().keyPool.checkAgain({ extensionId, key, keyId })
-        set((state) => ({ keyPools: { ...state.keyPools, [keyPoolKey(view.extensionId, view.key)]: view } }))
-        return view
-      },
-      loadSearchSettings: async () => {
-        const view = await api().search.status()
-        set({ searchSettings: view })
-        return view
-      },
-      selectSearchProvider: async (selection) => {
-        const view = await api().search.select(selection)
-        set({ searchSettings: view })
-        return view
-      },
+      checkPoolKeyAgain: async (extensionId, key, keyId) =>
+        showKeyPool(extensionId, key, api().keyPool.checkAgain({ extensionId, key, keyId })),
+      loadSearchSettings: async () => showSearchSettings(api().search.status()),
+      selectSearchProvider: async (selection) => showSearchSettings(api().search.select(selection)),
       migrateLegacySearchKey: async (request) => {
-        const view = await api().search.migrateLegacyKey(request)
-        set({ searchSettings: view })
-        await get().refresh()
+        const profile = profileSeq
+        const view = await showSearchSettings(api().search.migrateLegacyKey(request))
+        if (profile === profileSeq) await get().refresh()
         return view
       }
     }
@@ -561,6 +568,8 @@ function manage(api: () => ManagementApi) {
     listSeq += 1
     catalogSeq += 1
     syncSeq += 1
+    searchSeq += 1
+    keyPoolSeqs.clear()
     lastCatalogQuery = undefined
     mediaInFlight.clear()
   }
@@ -700,8 +709,18 @@ export function followExtensions(node: string): () => void {
         if (!last) void store.getState().refresh()
         else if (last.catalog !== next.catalog) changed({ extensionIds: [], reason: 'catalog' })
         if (last && last.revision !== next.revision) {
-          const { connections, settings, accounts } = store.getState()
-          changed({ extensionIds: [...new Set([...Object.keys(connections), ...Object.keys(settings), ...Object.values(accounts).map((view) => view.extensionId)])], reason: 'settings' })
+          const { connections, settings, accounts, keyPools } = store.getState()
+          changed({
+            extensionIds: [
+              ...new Set([
+                ...Object.keys(connections),
+                ...Object.keys(settings),
+                ...Object.values(accounts).map((view) => view.extensionId),
+                ...Object.values(keyPools).map((view) => view.extensionId)
+              ])
+            ],
+            reason: 'settings'
+          })
         }
         last = next
       }

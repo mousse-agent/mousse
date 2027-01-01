@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import type {
   ExtensionKeyPoolRow,
   ExtensionSettingContribution,
@@ -61,6 +61,7 @@ export function ExtensionKeyPoolGroup({
   const migrateLegacySearchKey = useComputerExtensions((s) => s.migrateLegacySearchKey)
 
   const [dialog, setDialog] = useState<KeyDialogMode | null>(null)
+  const [confirmRemove, setConfirmRemove] = useState<ExtensionKeyPoolRow | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [migrating, setMigrating] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -232,7 +233,7 @@ export function ExtensionKeyPoolGroup({
                       label: 'Remove',
                       action: 'remove-key',
                       danger: true,
-                      onSelect: () => void runRowAction(row.id, () => removePoolKey(extensionId, slot, row.id))
+                      onSelect: () => setConfirmRemove(row)
                     }
                   ]}
                 />
@@ -246,6 +247,37 @@ export function ExtensionKeyPoolGroup({
         <p className="settings-status-bad extension-group-line" role="alert">
           {error}
         </p>
+      )}
+
+      {confirmRemove && (
+        <Modal
+          open
+          onClose={() => setConfirmRemove(null)}
+          title={`Remove ${confirmRemove.label}?`}
+          className="extension-key-modal"
+        >
+          <p className="settings-muted">
+            Mousse will delete this saved API key from this profile. You will need to paste it again to restore it.
+          </p>
+          <div className="modal-footer">
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirmRemove(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              data-action="confirm-remove-key"
+              disabled={busyId !== null}
+              onClick={() => {
+                const target = confirmRemove
+                setConfirmRemove(null)
+                void runRowAction(target.id, () => removePoolKey(extensionId, slot, target.id))
+              }}
+            >
+              Remove key
+            </button>
+          </div>
+        </Modal>
       )}
 
       {dialog && (
@@ -282,10 +314,18 @@ function KeyPoolDialog({
   const formId = useId()
   const labelId = useId()
   const secretId = useId()
+  const secretRef = useRef<HTMLInputElement>(null)
   const [label, setLabel] = useState(mode.kind === 'add' ? '' : mode.row.label)
-  const [secret, setSecret] = useState('')
+  const [hasSecret, setHasSecret] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const clearSecretInput = () => {
+    if (secretRef.current) secretRef.current.value = ''
+    setHasSecret(false)
+  }
+
+  useEffect(() => clearSecretInput, [])
 
   const needsSecret = mode.kind !== 'rename'
   const title =
@@ -295,24 +335,36 @@ function KeyPoolDialog({
         ? `Replace ${mode.row.label}`
         : `Rename ${mode.row.label}`
 
-  const canSave = !saving && label.trim().length > 0 && (!needsSecret || secret.trim().length > 0)
+  const canSave = !saving && label.trim().length > 0 && (!needsSecret || hasSecret)
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!canSave) return
+    const secretValue = needsSecret ? (secretRef.current?.value.trim() ?? '') : ''
+    if (needsSecret && !secretValue) {
+      setHasSecret(false)
+      return
+    }
     setSaving(true)
     setError(null)
     try {
-      await onSubmit({ label: label.trim(), secret: secret.trim() })
+      await onSubmit({ label: label.trim(), secret: secretValue })
+      clearSecretInput()
       onClose()
     } catch (cause) {
+      clearSecretInput()
       setError(extensionErrorText(cause))
       setSaving(false)
     }
   }
 
+  const handleClose = () => {
+    clearSecretInput()
+    onClose()
+  }
+
   return (
-    <Modal open onClose={onClose} title={title} className="extension-key-modal">
+    <Modal open onClose={handleClose} title={title} className="extension-key-modal">
       <form id={formId} className="extension-account-form" onSubmit={(event) => void submit(event)}>
         <label htmlFor={labelId} className="extension-account-label">
           <span>Name</span>
@@ -334,14 +386,15 @@ function KeyPoolDialog({
               <span>API key</span>
             </label>
             <input
+              ref={secretRef}
               id={secretId}
               type="password"
               className="provider-login-input"
               placeholder={mode.kind === 'replace' ? 'New API key' : 'API key'}
               autoComplete="off"
-              value={secret}
+              defaultValue=""
               disabled={saving}
-              onChange={(event) => setSecret(event.target.value)}
+              onInput={(event) => setHasSecret(event.currentTarget.value.trim().length > 0)}
             />
           </>
         )}

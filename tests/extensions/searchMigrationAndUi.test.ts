@@ -61,7 +61,7 @@ function makeMemoryLegacyCreds(initial: Partial<Record<LegacyWebSearchService, s
 async function createProfileFixture(options: {
   trustTier?: ExtensionTrustTier
   legacyKeys?: Partial<Record<LegacyWebSearchService, string>>
-  onBeforeStage?: (stage: 'copy' | 'route' | 'retire' | 'cleanup') => void | Promise<void>
+  onBeforeStage?: (stage: 'copy' | 'journal_copied' | 'route' | 'retire' | 'cleanup') => void | Promise<void>
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'mousse-search-s4-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
@@ -144,7 +144,7 @@ describe('SearchKeyMigration (locked, verified-only, crash-recoverable)', () => 
     expect(f.keyPool.list(f.store.getInstalled(EXA_EXT_ID)!, 'apiKeys')).toEqual([])
   })
 
-  it.each(['route', 'retire', 'cleanup'] as const)(
+  it.each(['journal_copied', 'route', 'retire', 'cleanup'] as const)(
     'resumes cleanly after crash right before stage "%s" with exactly one key and one active source',
     async (crashStage) => {
       let crashed = false
@@ -218,6 +218,97 @@ describe('SearchKeyMigration (locked, verified-only, crash-recoverable)', () => 
     expect(profileB.legacy.has('exa')).toBe(true)
     expect(profileB.router.getSelection().mode).toBe('legacy')
     expect(profileB.keyPool.list(profileB.store.getInstalled(EXA_EXT_ID)!, 'apiKeys')).toEqual([])
+  })
+
+  it('prevents migrated keys from reaching a sideloaded reinstall after default uninstall (R1)', async () => {
+    const f = await createProfileFixture({ trustTier: 'official', legacyKeys: { exa: 'official-only-secret' } })
+    const { keyId } = await f.migration.migrate({ service: 'exa', extensionId: EXA_EXT_ID })
+    expect(f.keyPool.snapshotEligibleKeys(f.store.getInstalled(EXA_EXT_ID)!, 'apiKeys')).toHaveLength(1)
+
+    // Default uninstall preserves extension data (`removeData: false`), then user sideloads a local package with the same id.
+    const installed = f.store.getInstalled(EXA_EXT_ID)!
+    await f.installer.uninstall({ extensionId: EXA_EXT_ID, expectedGeneration: installed.generation, removeData: false })
+    const validated = validateExtensionManifest(installed.manifest)
+    if (!validated.ok) throw new Error(validated.errors.join('; '))
+    await f.installer.install({
+      source: 'local',
+      path: join(f.root, 'mousse.exa.mousse-ext'),
+      approvedAuthority: validated.authority,
+      developerOverride: true
+    })
+
+    const localRecord = f.store.getInstalled(EXA_EXT_ID)!
+    expect(localRecord.trustTier).toBe('local')
+    expect(f.keyPool.snapshotEligibleKeys(localRecord, 'apiKeys')).toEqual([])
+    expect(f.keyPool.getLiveKey(localRecord, 'apiKeys', keyId)).toBeUndefined()
+  })
+
+  it('never deletes the only copy if the copied key disappears before retire, and never deletes a replacement legacy key (R2)', async () => {
+    // Case A: copied row removed out-of-band right before retire -> legacy key stays intact.
+    let removedOutOfBand = false
+    const fA = await createProfileFixture({
+      trustTier: 'official',
+      legacyKeys: { exa: 'only-copy-secret' },
+      onBeforeStage: (stage) => {
+        if (stage === 'retire' && !removedOutOfBand) {
+          removedOutOfBand = true
+          const rec = fA.store.getInstalled(EXA_EXT_ID)!
+          for (const k of fA.keyPool.list(rec, 'apiKeys')) fA.keyPool.removeKey(rec, 'apiKeys', k.id)
+        }
+      }
+    })
+    await expect(fA.migration.migrate({ service: 'exa', extensionId: EXA_EXT_ID })).rejects.toMatchObject({
+      code: 'migration_verification_failed'
+    })
+    expect(fA.legacy.has('exa')).toBe(true)
+
+    // Case B: interrupted before retire, user replaces legacy credential with a new key -> resume keeps the new legacy key.
+    let crashed = false
+    const fB = await createProfileFixture({
+      trustTier: 'official',
+      legacyKeys: { exa: 'original-legacy-secret' },
+      onBeforeStage: (stage) => {
+        if (stage === 'retire' && !crashed) {
+          crashed = true
+          throw new Error('crash before retire')
+        }
+      }
+    })
+    await expect(fB.migration.migrate({ service: 'exa', extensionId: EXA_EXT_ID })).rejects.toThrow('crash before retire')
+    fB.legacy.values.exa = 'replacement-legacy-secret'
+
+    const resumed = new SearchKeyMigration({
+      root: fB.store.root,
+      store: fB.store,
+      keyPool: fB.keyPool,
+      router: fB.router,
+      legacy: fB.legacy
+    })
+    expect(await resumed.resumePending()).toBe(true)
+    expect(await fB.legacy.readKey('exa')).toBe('replacement-legacy-secret')
+    expect(fB.keyPool.list(fB.store.getInstalled(EXA_EXT_ID)!, 'apiKeys')).toHaveLength(1)
+  })
+
+  it('preserves explicit fallbackToFree:false and re-enables an existing disabled identical key during migration (R4 & R5)', async () => {
+    const f = await createProfileFixture({ trustTier: 'official', legacyKeys: { exa: 'disabled-identical-secret' } })
+    const rec = f.store.getInstalled(EXA_EXT_ID)!
+    const added = f.keyPool.addKey(rec, 'apiKeys', { label: 'Old Disabled', secret: 'disabled-identical-secret' })
+    f.keyPool.updateKey(rec, 'apiKeys', added.id, { disabled: true })
+    await f.router.setSelection({ mode: 'extension', extensionId: EXA_EXT_ID, providerId: 'exa', fallbackToFree: false })
+
+    await f.migration.migrate({ service: 'exa', extensionId: EXA_EXT_ID })
+
+    expect(f.router.getSelection()).toEqual({
+      mode: 'extension',
+      extensionId: EXA_EXT_ID,
+      providerId: 'exa',
+      fallbackToFree: false
+    })
+    expect(f.legacy.has('exa')).toBe(false)
+    const keys = f.keyPool.list(rec, 'apiKeys')
+    expect(keys).toHaveLength(1)
+    expect(keys[0]!.disabled).toBe(false)
+    expect(f.keyPool.snapshotEligibleKeys(rec, 'apiKeys')).toHaveLength(1)
   })
 })
 
@@ -335,6 +426,11 @@ describe('extensions.keyPool.* and extensions.search.* domain RPCs & secret reda
     expect(migrated.migrationOffers).toEqual([])
     expect(migrated.providers[0]?.enabledKeyCount).toBe(2)
 
+    await f.availability.recordRouteStatus(EXA_PROVIDER_KEY, {
+      activeRoute: EXA_PROVIDER_KEY,
+      usingFreeFallback: true,
+      reason: 'All keys spent'
+    })
     const fallbackOff = await call<SearchSettingsView>('extensions.search.select', {
       mode: 'extension',
       extensionId: EXA_EXT_ID,
@@ -342,5 +438,6 @@ describe('extensions.keyPool.* and extensions.search.* domain RPCs & secret reda
       fallbackToFree: false
     })
     expect(fallbackOff.selection.fallbackToFree).toBe(false)
+    expect(fallbackOff.routeStatus?.usingFreeFallback).toBe(false)
   })
 })

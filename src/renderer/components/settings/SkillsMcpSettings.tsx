@@ -308,9 +308,14 @@ function WebSearchSettings(props: SettingsProps) {
     void openRailPage('extensions')
   }
 
+  const fallbackChecked =
+    selection.mode === 'extension'
+      ? selection.fallbackToFree ?? !(selectedExtensionProvider?.local === true)
+      : true
+
   const providerDescription = (() => {
     if (selection.mode === 'extension') {
-      if (routeStatus?.usingFreeFallback) {
+      if (fallbackChecked && routeStatus?.usingFreeFallback) {
         return (
           <span className="settings-status-warn">
             Using free search{routeStatus.lastEngine ? ` (${routeStatus.lastEngine.replace(/^free:/, '')})` : ''}
@@ -326,13 +331,13 @@ function WebSearchSettings(props: SettingsProps) {
       }
       return 'Selected search extension is currently unavailable.'
     }
+    if (selection.mode === 'legacy' && legacyKeys.length > 0) {
+      const legacyNames = legacyKeys.map((service) => (service === 'exa' ? 'Exa' : 'Parallel')).join(' / ')
+      const legacyHosts = legacyKeys.map((service) => (service === 'exa' ? 'api.exa.ai' : 'api.parallel.ai')).join(', ')
+      return `Uses your saved ${legacyNames} key (${legacyHosts}), with built-in keyless fallback (${freeDestinations.join(', ')}).`
+    }
     return `Uses built-in keyless search (${freeDestinations.join(', ')}).`
   })()
-
-  const fallbackChecked =
-    selection.mode === 'extension'
-      ? selection.fallbackToFree ?? !(selectedExtensionProvider?.local === true)
-      : true
 
   // Legacy keys without a verified installed extension offer still get a quiet remove control so users are never stuck.
   const unmatchedLegacyKeys = legacyKeys.filter(

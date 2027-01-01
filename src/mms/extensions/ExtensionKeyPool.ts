@@ -34,12 +34,20 @@ export class ExtensionKeyPoolError extends Error {
   }
 }
 
+const VERIFIED_TRUST_TIERS = new Set<string>(['official', 'verified'])
+
+function isVerifiedTrustTier(trustTier: string | undefined): boolean {
+  return typeof trustTier === 'string' && VERIFIED_TRUST_TIERS.has(trustTier)
+}
+
 interface StoredKeyPoolEntry {
   id: string
   label: string
   secret: string
   revision: number
   disabled?: boolean
+  /** True for keys migrated from legacy `web-tool:*` credentials; only verified/official packages may use them. */
+  requireVerifiedTrust?: boolean
   addedAt: string
   updatedAt: string
 }
@@ -117,7 +125,7 @@ function parsePool(raw: string | undefined): StoredKeyPoolFile {
   const seen = new Set<string>()
   for (const item of parsed.keys) {
     if (!isRecord(item)) throw new ExtensionKeyPoolError('corrupt_key_pool', 'Stored key pool contains an invalid entry.')
-    const { id, label, secret, revision, disabled, addedAt, updatedAt } = item
+    const { id, label, secret, revision, disabled, requireVerifiedTrust, addedAt, updatedAt } = item
     if (
       typeof id !== 'string' ||
       !id ||
@@ -130,6 +138,7 @@ function parsePool(raw: string | undefined): StoredKeyPoolFile {
       !Number.isSafeInteger(revision) ||
       revision < 1 ||
       (disabled !== undefined && typeof disabled !== 'boolean') ||
+      (requireVerifiedTrust !== undefined && typeof requireVerifiedTrust !== 'boolean') ||
       typeof addedAt !== 'string' ||
       typeof updatedAt !== 'string'
     ) {
@@ -142,6 +151,7 @@ function parsePool(raw: string | undefined): StoredKeyPoolFile {
       secret,
       revision,
       ...(disabled ? { disabled: true } : {}),
+      ...(requireVerifiedTrust ? { requireVerifiedTrust: true } : {}),
       addedAt,
       updatedAt
     })
@@ -179,7 +189,7 @@ export class ExtensionKeyPool {
   addKey(
     record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
     slot: string,
-    input: { label: string; secret: string }
+    input: { label: string; secret: string; requireVerifiedTrust?: boolean }
   ): ExtensionKeyPoolEntryView {
     const label = validateLabel(input.label)
     const secret = validateSecret(input.secret)
@@ -193,6 +203,47 @@ export class ExtensionKeyPool {
       label,
       secret,
       revision: 1,
+      ...(input.requireVerifiedTrust ? { requireVerifiedTrust: true } : {}),
+      addedAt: iso,
+      updatedAt: iso
+    }
+    pool.keys.push(entry)
+    this.writePool(record, slot, pool)
+    return toView(entry)
+  }
+
+  /**
+   * Idempotently imports a legacy credential into the pool for a verified extension: if an identical secret already
+   * exists, it is re-enabled and marked `requireVerifiedTrust`; otherwise a new verified-only entry is added.
+   */
+  ensureMigratedKey(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest' | 'trustTier'>,
+    slot: string,
+    input: { label: string; secret: string; secretSha256: string }
+  ): ExtensionKeyPoolEntryView {
+    const label = validateLabel(input.label)
+    const secret = validateSecret(input.secret)
+    const pool = this.readPool(record, slot)
+    const existing = pool.keys.find((item) => createHash('sha256').update(item.secret).digest('hex') === input.secretSha256)
+    const iso = this.now().toISOString()
+    if (existing) {
+      if (existing.disabled || !existing.requireVerifiedTrust) {
+        delete existing.disabled
+        existing.requireVerifiedTrust = true
+        existing.updatedAt = iso
+        this.writePool(record, slot, pool)
+      }
+      return toView(existing)
+    }
+    if (pool.keys.length >= MAX_KEYS_PER_POOL) {
+      throw new ExtensionKeyPoolError('key_pool_full', `At most ${MAX_KEYS_PER_POOL} keys can be stored in '${slot}'.`)
+    }
+    const entry: StoredKeyPoolEntry = {
+      id: randomUUID(),
+      label,
+      secret,
+      revision: 1,
+      requireVerifiedTrust: true,
       addedAt: iso,
       updatedAt: iso
     }
@@ -215,6 +266,7 @@ export class ExtensionKeyPool {
     if (!entry) throw new ExtensionKeyPoolError('key_not_found', 'That key is no longer in the pool.')
     entry.secret = secret
     if (label !== undefined) entry.label = label
+    delete entry.requireVerifiedTrust
     entry.revision += 1
     entry.updatedAt = this.now().toISOString()
     this.writePool(record, slot, pool)
@@ -277,10 +329,13 @@ export class ExtensionKeyPool {
   }
 
   /**
-   * Takes one ordered snapshot of all enabled keys for a query (Rule 4). Returns an empty list if the pool is empty or
-   * unreadable (fail-closed without leaking secrets).
+   * Takes one ordered snapshot of all enabled, trust-authorized keys for a query (Rule 4). Returns an empty list if
+   * the pool is empty or unreadable (fail-closed without leaking secrets).
    */
-  snapshotEligibleKeys(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string): KeyPoolCandidate[] {
+  snapshotEligibleKeys(
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'> & { trustTier?: InstalledExtensionRecord['trustTier'] },
+    slot: string
+  ): KeyPoolCandidate[] {
     let pool: StoredKeyPoolFile
     try {
       pool = this.readPool(record, slot)
@@ -288,7 +343,7 @@ export class ExtensionKeyPool {
       return []
     }
     return pool.keys
-      .filter((entry) => entry.disabled !== true)
+      .filter((entry) => entry.disabled !== true && (!entry.requireVerifiedTrust || isVerifiedTrustTier(record.trustTier)))
       .map((entry) => ({
         id: entry.id,
         label: entry.label,
@@ -297,9 +352,9 @@ export class ExtensionKeyPool {
       }))
   }
 
-  /** Synchronous live lookup right before dispatch (rechecks key presence, enabled state, and current revision). */
+  /** Synchronous live lookup right before dispatch (rechecks key presence, enabled state, trust tier, and revision). */
   getLiveKey(
-    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'> & { trustTier?: InstalledExtensionRecord['trustTier'] },
     slot: string,
     keyId: string
   ): KeyPoolCandidate | undefined {
@@ -309,7 +364,9 @@ export class ExtensionKeyPool {
     } catch {
       return undefined
     }
-    const entry = pool.keys.find((item) => item.id === keyId && item.disabled !== true)
+    const entry = pool.keys.find(
+      (item) => item.id === keyId && item.disabled !== true && (!item.requireVerifiedTrust || isVerifiedTrustTier(record.trustTier))
+    )
     if (!entry) return undefined
     return {
       id: entry.id,
@@ -345,16 +402,22 @@ export class ExtensionKeyPool {
     return match ? toView(match) : undefined
   }
 
-  /** Verifies that `keyId` exists in the pool and its stored secret matches `secretSha256`. */
+  /**
+   * Verifies that `keyId` exists in the pool, is usable for `record` (enabled when `requireEnabled` is true and
+   * trust-authorized), and its stored secret matches `secretSha256`.
+   */
   verifyKeySecretHash(
-    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>,
+    record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'> & { trustTier?: InstalledExtensionRecord['trustTier'] },
     slot: string,
     keyId: string,
-    secretSha256: string
+    secretSha256: string,
+    options?: { requireEnabled?: boolean }
   ): boolean {
     const pool = this.readPool(record, slot)
     const entry = pool.keys.find((item) => item.id === keyId)
     if (!entry) return false
+    if ((options?.requireEnabled ?? true) && entry.disabled === true) return false
+    if (entry.requireVerifiedTrust && !isVerifiedTrustTier(record.trustTier)) return false
     return createHash('sha256').update(entry.secret).digest('hex') === secretSha256
   }
 }
