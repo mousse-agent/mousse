@@ -56,8 +56,18 @@ const CHANGES = 4
 
 type Step = { id: string; text: string; run(at: Run): Promise<void> }
 type Reading = { plan: GroupSetupPlan; sections: readonly GroupSetupSection[]; given: ReadonlySet<string>; offers: SetupOffers; asleep: Map<string, SetupLine[]>; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
-/** `watching`: the Group it has a live connection to. */
-type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean; retry: GroupRetry; watching?: string }
+/** Waits for the next event without any timer. One that came since `clear` counts. */
+const nextEvent = () => {
+  let came = false
+  let go: (() => void) | undefined
+  return {
+    clear: () => { came = false },
+    tell: () => { came = true; go?.() },
+    wait: async () => { if (!came) await new Promise<void>((resolve) => { go = resolve }); go = undefined }
+  }
+}
+/** `watching`: the Group it has a live connection to. `retry`: only for making that. `event`: word that it may work, the connection's end, or its own. */
+type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean; retry: GroupRetry; event: ReturnType<typeof nextEvent>; watching?: string }
 
 const NONE: SetupOffers = { reads: false, sums: false, work: false }
 /** For a setup from before this was kept with it. Its card spoke of giving work while no bot could, so that counts as no. */
@@ -89,14 +99,14 @@ const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'can
  * - Every write is kept before it is sent, with its operation ID. After a lost answer or a restart the same one is sent
  *   again, so nothing is made twice.
  * - Without a live connection to the Group nothing is asked or done: only making that connection is tried again, after growing
- *   waits (`groupRetry`), until it is there or nobody waits for it.
+ *   waits (`groupRetry`), until it is there or nobody waits for it. What can't be told on a live one is asked again only after an event.
  * - A step that nobody refused goes on by itself when there is word that the Groups may work again, or at once when the
  *   Group only changed meanwhile, `TRIES` times in all. After that, and after a refusal, it stops, says at what, and only
  *   its owner goes on. What was made stays.
  */
 export class GroupSetups {
   private readonly store: SetupStore
-  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; heard: boolean; retry: GroupRetry }>()
+  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; heard: boolean; tell(): void }>()
   private stopping = false
 
   constructor(private readonly deps: GroupSetupsDeps) {
@@ -321,7 +331,7 @@ export class GroupSetups {
       // It can be about to pause over what is just told to be over. Nobody tells it a second time.
       if (run) {
         run.heard = true
-        run.retry.wake()
+        run.tell()
       } else this.start(kept)
     }
   }
@@ -352,10 +362,15 @@ export class GroupSetups {
     const { setupId, account } = kept
     const still = () => !over.signal.aborted && !this.stopping && this.deps.owner() === account
     const retry = groupRetry()
-    over.signal.addEventListener('abort', () => retry.wake(), { once: true })
-    const run = { over, done: Promise.resolve(), heard: false, retry }
+    const event = nextEvent()
+    const tell = () => {
+      retry.wake()
+      event.tell()
+    }
+    over.signal.addEventListener('abort', tell, { once: true })
+    const run = { over, done: Promise.resolve(), heard: false, tell }
     this.runs.set(setupId, run)
-    const at: Run = { kept, signal: over.signal, still, retry }
+    const at: Run = { kept, signal: over.signal, still, retry, event }
     run.done = this.go(at).then(() => {
       // `TRIES` ends this too. Without a connection it waits for word of one.
       const { state, stopped } = at.kept
@@ -404,6 +419,7 @@ export class GroupSetups {
       try {
         await this.connected(run, next)
         if (!run.still()) return undefined
+        run.event.clear()
         try {
           now = needs(run.kept) ? await this.ask(this.groupOf(run.kept), true) : NONE
         } catch (error) {
@@ -418,10 +434,12 @@ export class GroupSetups {
         if (run.still()) this.failed(run, codeOf(error) === SETUP_CHANGED ? '' : next, error)
         return undefined
       }
-      // Its card has more than what always works, and that can't be told yet, as while the client starts.
+      // Its card has more than what always works, and that can't be told yet, as while the client starts. The watch stays open
+      // meanwhile: the client makes it again for such a failure and then says so, and its end leads back to making a connection.
       this.failed(run, next, unknown)
       if (run.kept.state !== 'running') return undefined
-      await run.retry.wait()
+      // It can have ended just before the question.
+      if (!this.groupOf(run.kept) || run.watching) await run.event.wait()
       if (!run.still()) return undefined
     }
   }
@@ -469,7 +487,9 @@ export class GroupSetups {
     if (!groupId || run.watching === groupId) return
     const info = await this.deps.groups.call('groups.info', { groupId })
     await this.deps.groups.watch({ groupId, channelIds: [info.channels.find((c) => c.isGeneral)?.channelId ?? info.channels[0]!.channelId] }, connectionOf(run.kept), (event) => {
-      if (event.reason === 'ended') run.watching = undefined
+      if (event.reason !== 'ended') return
+      run.watching = undefined
+      run.event.tell()
     }, run.signal)
     run.watching = groupId
     if (run.kept.made.memberId === info.myMemberId) return

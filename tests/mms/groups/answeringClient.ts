@@ -11,6 +11,8 @@ export class AnsweringClients {
   server = true
   /** The server can't be reached. */
   away = false
+  /** It can be reached, and doesn't say what it can do. */
+  silent = false
   /** How many starts fail from now on. */
   failing = 0
   starts = 0
@@ -38,6 +40,15 @@ export class AnsweringClients {
     return (this.child = child) as never
   }
 
+  /** The server ends its watch of that Group. */
+  endWatch(groupId: string) {
+    (this.child as unknown as { stdout: PassThrough }).stdout.emit('data', Buffer.from(jsonFrame({ ev: 'groups.changed', groupId, reason: 'ended', error: 'unavailable' })))
+  }
+
+  get questions() {
+    return this.asked.filter((op) => op === 'groups.features').length
+  }
+
   die() {
     this.child?.emit('close')
   }
@@ -48,6 +59,7 @@ export class AnsweringClients {
     if (this.away) return { error: 'unavailable' }
     if (op === 'groups.watch') return { result: { groupId: input.groupId, channels: input.channelIds!.map((channelId) => ({ channelId, head: '0' })) } }
     if (op === 'groups.unwatch') return { result: { groupId: input.groupId, unwatched: false } }
+    if (this.silent) return { error: 'unavailable' }
     return { result: { groupId: input.groupId, methods: ['groups.rights.read', ...(this.server ? [GUARDED] : [])] } }
   }
 }

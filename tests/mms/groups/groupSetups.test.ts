@@ -796,46 +796,117 @@ describe('what the Groups client can’t do yet', () => {
     }
   })
 
-  it.each([['nothing of the Group answers', true], ['only the watch fails', false]])('one whose server goes away right after the yes goes on once it is back, with nobody else watching: %s', async (_, all) => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const clients = new AnsweringClients()
-    const service = new GroupService('studio', 'profile-root', (reason) => { if (reason === 'list') setups.ready() }, clients.start)
-    const { call } = world.groups
-    // The plan and the yes read the Group once each. The server goes as the setup begins.
-    let infos = 0
-    world.groups = {
-      call: async (method: string, input: any) => {
-        if (method === 'groups.info' && ++infos === 3) clients.away = true
-        if (clients.away && all) throw no('unavailable')
-        return call(method, input)
-      },
-      watch: service.watch.bind(service), unwatch: service.unwatch.bind(service)
-    } as never
-    asks = async (groupId, waits) => ({ reads: await service.offersIn(groupId, 'groups.bots.reply.guarded', waits), sums: false, work: false })
-    try {
-      offers = can
-      world.exists = true
-      start()
-      const shown = await setups.propose('lead', plan({ group: { groupId: GROUP }, sections: reading }))
-      await setups.approve({ setupId: shown.setupId, digest: shown.digest })
-      for (let minute = 0; minute < 10; minute++) {
+  describe('over the real Groups service', () => {
+    let clients: AnsweringClients, service: GroupService
+    const state = () => setups.list('lead')[0]!.state
+    const minutes = async (count: number) => {
+      for (let n = 0; n < count; n++) {
         await vi.advanceTimersByTimeAsync(60_000)
         await idle()
       }
-      // However long it takes, that uses up none of its tries, and only the connection is tried.
-      expect(setups.list('lead')[0]!.state).toBe('running')
-      expect(world.writes).toEqual([])
-      expect(clients.asked.filter((op) => op === 'groups.features')).toHaveLength(2)
-      clients.away = false
-      await vi.advanceTimersByTimeAsync(60_000)
+    }
+    /** Agrees to a card with reads. `happens` right as the setup begins. `reachable`: the Group can be read even while the server is away. */
+    async function agreed(happens: () => void, reachable = false) {
+      const { call } = world.groups
+      // The plan and the yes read the Group once each.
+      let infos = 0
+      world.groups = {
+        call: async (method: string, input: any) => {
+          if (method === 'groups.info' && ++infos === 3) happens()
+          if (clients.away && !reachable) throw no('unavailable')
+          return call(method, input)
+        },
+        watch: service.watch.bind(service), unwatch: service.unwatch.bind(service)
+      } as never
+      asks = async (groupId, waits) => ({ reads: await service.offersIn(groupId, 'groups.bots.reply.guarded', waits), sums: false, work: false })
+      offers = can
+      world.exists = true
+      start()
+      const { setupId, digest } = await setups.propose('lead', plan({ group: { groupId: GROUP }, sections: reading }))
+      await setups.approve({ setupId, digest })
       await idle()
-      expect(setups.list('lead')[0]!.state).toBe('done')
-      expect(did).toEqual(['reads'])
-    } finally {
+      return setupId
+    }
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      clients = new AnsweringClients()
+      // As `MmsProfileServices` wires it.
+      service = new GroupService('studio', 'profile-root', (reason) => { if (reason === 'list') setups.ready() }, clients.start)
+    })
+    afterEach(async () => {
       await setups.stop(true)
       vi.useRealTimers()
       await service.close()
-    }
+    })
+
+    it.each([['nothing of the Group answers', false], ['only the watch fails', true]])('one whose server goes away right after the yes goes on once it is back, with nobody else watching: %s', async (_, reachable) => {
+      await agreed(() => { clients.away = true }, reachable)
+      await minutes(10)
+      // However long it takes, that uses up none of its tries, and only the connection is tried.
+      expect(state()).toBe('running')
+      expect(world.writes).toEqual([])
+      expect(clients.questions).toBe(2)
+      clients.away = false
+      await minutes(1)
+      expect(state()).toBe('done')
+      expect(did).toEqual(['reads'])
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a server that is there and doesn’t say what it can do is asked again only after word, and then once', async () => {
+      await agreed(() => { clients.silent = true })
+      const before = clients.questions
+      expect(before).toBeGreaterThan(2)
+      expect(vi.getTimerCount()).toBe(0)
+      await minutes(10)
+      expect(clients.questions).toBe(before)
+      expect(state()).toBe('running')
+      service.mayWorkNow(GROUP)
+      await idle()
+      expect(clients.questions).toBe(before + 1)
+      clients.silent = false
+      service.mayWorkNow(GROUP)
+      await idle()
+      expect(clients.questions).toBe(before + 2)
+      expect(state()).toBe('done')
+      expect(did).toEqual(['reads'])
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('a watch that ends during that wait leads back to making the connection, and on from there', async () => {
+      await agreed(() => { clients.silent = true })
+      const before = clients.questions
+      Object.assign(clients, { silent: false, away: true })
+      clients.endWatch(GROUP)
+      await idle()
+      await minutes(3)
+      expect(state()).toBe('running')
+      expect(clients.questions).toBe(before)
+      clients.away = false
+      await minutes(1)
+      expect(clients.questions).toBe(before + 1)
+      expect(state()).toBe('done')
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each<[string, 'away' | 'silent', (setupId: string) => Promise<unknown>]>([
+      ['its owner ends it without a connection', 'away', (setupId) => setups.end(setupId)],
+      ['Mousse stops without a connection', 'away', () => setups.stop(true)],
+      ['its owner ends it on a live one', 'silent', (setupId) => setups.end(setupId)],
+      ['Mousse stops on a live one', 'silent', () => setups.stop(true)]
+    ])('leaves no timer and does nothing more once %s', async (_, how, over) => {
+      const setupId = await agreed(() => { clients[how] = true })
+      expect(vi.getTimerCount()).toBe(how === 'away' ? 1 : 0)
+      await over(setupId)
+      await idle()
+      expect(vi.getTimerCount()).toBe(0)
+      const before = clients.questions
+      clients[how] = false
+      service.mayWorkNow(GROUP)
+      await minutes(3)
+      expect(clients.questions).toBe(before)
+      expect(world.writes).toEqual([])
+    })
   })
 
   it('reads are on no card of a Group that is still to be made, and in an existing one only where its server can', async () => {
