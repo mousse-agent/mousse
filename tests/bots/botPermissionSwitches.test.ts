@@ -5,12 +5,13 @@
  * the bot is told it is switched off; switching it on gives it back with no new ask. "Run commands" switched off also
  * stops a turn that started with it, and the work goes on in a new turn without it.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotBrowserHost } from '../../src/mms/bots/activation/dispatcher'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
+import { BOT_FULL_TRUST_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { botFixture, chatOf, createBot, finish, flush, payloadOf, start, type BotFixture } from './botFixture'
 
 const SWITCHED_OFF = /switched.*off/
@@ -218,6 +219,38 @@ describe('a bot\'s permission switches', () => {
     await finish(f, next.payload, 'completed', { text: 'Done without them.' })
     expect(f.store.activation(work.id)!.status).toBe('done')
     await finish(f, chatTurn.payload, 'completed', { text: 'Hi.' })
+  })
+
+  // A runtime may keep a command running after its turn (Codex does): cutting the turn is not enough, and neither is it
+  // for what an earlier turn left running.
+  it.each(['run commands', 'run full commands', 'the sandbox'] as const)('switching off %s ends what the cut turn and earlier ones still run, before the work goes on; other turns and other bots are left alone', async (which) => {
+    await allowAll()
+    const full = which === 'run full commands'
+    if (full) f.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, true)
+    if (which === 'the sandbox') await f.bots.setSandbox(botId, { sandbox: 'off' })
+    const other = (await createBot(f, { name: 'Pop', description: 'Look.', reply: 'Hello.', commands: true })).botId
+    const others = await f.bots.activate({ botId: other, input: 'Check it.', clientRequestId: 'other' })
+    await start(f, others.id)
+    const earlier = await run('earlier')
+    await finish(f, earlier.payload, 'completed', { text: 'Left a server running.' })
+    const work = await run('w1')
+    await chat('Hello', 'm1')
+    const ended: string[] = []
+    let release = (): void => undefined
+    const gate = new Promise<void>((done) => { release = done })
+    f.host.endCommands = (threadId) => { ended.push(threadId); return gate }
+    if (which === 'the sandbox') await f.bots.setSandbox(botId, { sandbox: 'on' })
+    else f.bots.service.setPermission(botId, permissionId(which), false)
+    expect(work.prepared.authority.time.signal.aborted).toBe(true)
+    const threadOf = (id: string) => f.store.activation(id)!.threadId!
+    expect(ended).toEqual(expect.arrayContaining([threadOf(work.id), threadOf(earlier.id)]))
+    expect(ended).not.toContain(threadOf(others.id))
+    expect(ended).not.toContain(f.store.registry(botId)!.homeThreadId)
+    // The work's next turn waits for them.
+    await finish(f, work.payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    expect(f.store.dispatch(work.id, 2)).toBeUndefined()
+    release()
+    await vi.waitFor(() => expect(f.store.dispatch(work.id, 2)).toBeDefined())
   })
 
   /** The bot's published definition gains a context thread, so its turns can consult it. */

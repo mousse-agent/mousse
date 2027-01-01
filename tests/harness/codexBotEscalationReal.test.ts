@@ -99,7 +99,7 @@ describe(`a bot's Codex command with the sandbox on never runs outside it, on th
   function bot(name: string) {
     const files = join(root, name, 'files')
     const scratch = join(root, name, 'scratch')
-    for (const dir of [files, scratch]) mkdirSync(dir, { recursive: true })
+    for (const dir of [files, join(scratch, 'tmp')]) mkdirSync(dir, { recursive: true })
     const policy: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'blocked' } }
     const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: `act-${name}`, role: 'activation',
