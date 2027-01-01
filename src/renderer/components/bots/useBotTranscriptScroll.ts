@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { motionOff } from '../../lib/motion'
 import { watchReading } from '../../lib/transcriptSelection'
+import { APPLET_OPENS_EVENT } from '../applets/appletHeights'
 import { cancelBotNavigation } from './botMessageNavigation'
 import { type Spring, stepSpring } from './spring'
 
@@ -46,7 +47,7 @@ export interface BotTranscriptScrollHandle {
   scrollTo(top: number, behavior: 'instant' | 'smooth'): void
   /** Scrolls `element` to `margin` below the transcript's top and anchors the chat on it. */
   place(element: HTMLElement, margin: number): void
-  /** The reader opens something: the chat holds what it shows now instead of following the end. */
+  /** The reader opens something (in an applet too): the chat holds what it shows now instead of following the end. */
   holdPlace(): void
   /** The reader opens or folds something at `element`: it stays where it is, or comes back into view when above it. */
   foldAt(element: HTMLElement): void
@@ -98,6 +99,8 @@ interface State {
   unseen: boolean
   /** The frames a fold the reader toggled takes to settle. */
   folding: number
+  /** How tall the chat was when a fold left it near its end: following waits there until something more is drawn. */
+  rested?: number
   seen: { botId?: string; lastSeq?: number; sent: number }
 }
 
@@ -302,7 +305,13 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       if (!element || s.moving === 'end') return
       // The composer below grew or gave back a line, seen here first when the chat is drawn before its size is told.
       if (tall && element.clientHeight !== tall) glide()
-      if (s.mode === 'follow' && !s.moving) { if (gliding) hold(element); else followTo(element) }
+      if (s.mode === 'follow' && !s.moving) {
+        if (gliding) hold(element)
+        else if (element.scrollHeight !== s.rested) {
+          s.rested = undefined
+          followTo(element)
+        }
+      }
       // A landing's smooth scroll is left to run: its own scroll events move the anchor with it.
       else if (s.mode !== 'follow' && !(s.moving === 'landing' && s.smooth)) restore(element)
       mark(element)
@@ -377,7 +386,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       readPlace(element)
       sync()
     }
-    /** A fold the reader toggled has drawn: one that left them at the end follows it again. */
+    /** A fold the reader toggled has drawn: one that left them at the end follows it again, from the next change on. */
     const foldSettles = () => {
       cancelAnimationFrame(s.folding)
       s.folding = requestAnimationFrame(() => {
@@ -386,6 +395,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
           const element = lane()
           if (!element || s.moving || s.mode !== 'anchored' || fromEnd(element) >= END_SLACK) return
           s.mode = 'follow'
+          s.rested = element.scrollHeight
           s.unseen = false
           sync()
         })
@@ -532,6 +542,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         s.mode = 'follow'
         s.unseen = false
         s.followed = null
+        s.rested = undefined
         if (element && fromEnd(element) >= 1) {
           if (!motionOff() && typeof element.scrollTo === 'function') {
             s.moving = 'end'
@@ -562,7 +573,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       controller.endLandingNow(false)
       controller.smoothOff()
       controller.reopen()
-      Object.assign(s, { mode: 'follow', anchor: undefined, moving: undefined, followed: null, unseen: false })
+      Object.assign(s, { mode: 'follow', anchor: undefined, moving: undefined, followed: null, rested: undefined, unseen: false })
       s.seen = { botId, lastSeq: undefined, sent }
     } else if (sent > s.seen.sent && (s.mode !== 'anchored' || (!s.moving && controller.wasNear()))) {
       controller.smoothOff()
@@ -617,6 +628,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     element.addEventListener('pointerdown', pointer)
     element.addEventListener('keydown', key)
     element.addEventListener('scrollend', ended)
+    element.addEventListener(APPLET_OPENS_EVENT, controller.handle.holdPlace)
     const stopWatching = watchReading(element, controller.reading)
     const sizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => controller.settle(true))
     let rows: MutationObserver | undefined
@@ -639,6 +651,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       element.removeEventListener('pointerdown', pointer)
       element.removeEventListener('keydown', key)
       element.removeEventListener('scrollend', ended)
+      element.removeEventListener(APPLET_OPENS_EVENT, controller.handle.holdPlace)
       stopWatching()
       cancelAnimationFrame(s.folding)
       controller.smoothOff()

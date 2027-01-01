@@ -24,6 +24,12 @@ const APPLET_FRAME_PREFIX = 'mousse-applet://frame/'
 const REST_CHECK_MS = 2000
 const REST_CPU_SHARE = 0.01
 const WHEEL_PREFIX = `${APPLET_EVENT_PREFIX}{"type":"wheel"`
+const RESIZE_PREFIX = `${APPLET_EVENT_PREFIX}{"type":"resize"`
+/**
+ * How many reports a page may send a second. Wheel turns come at the display's rate during a gesture, and heights come
+ * up to 60 times a second as what was pressed opens; each has its own budget, so neither is lost to the others.
+ */
+const REPORTS_PER_SECOND = { wheel: 120, resize: 90, other: 30 }
 
 /** A `<webview>` that asks for an applet page; such a webview never takes the browser's path. */
 export function isAppletWebviewSource(src: unknown): boolean {
@@ -61,6 +67,8 @@ export interface AppletRuntimeEvent {
   revisionId: string
   type: 'ready' | 'resize' | 'state' | 'error' | 'conversation-input' | 'wheel' | 'escape' | 'released'
   payload: unknown
+  /** With `resize` (`AppletUiEvent.stays`). */
+  stays?: true
 }
 interface Runtime {
   mount: AppletMount
@@ -68,8 +76,8 @@ interface Runtime {
   guest: WebContents | null
   /** The address was claimed by a `<webview>`; it is never valid for a second one. */
   claimed: boolean
-  messages: number
-  epoch: number
+  /** The reports taken this second, by the budget they count against. */
+  reports: Record<keyof typeof REPORTS_PER_SECOND, { since: number; count: number }>
   slot: number
   documentUrl: string
   /** The address of the applet's own document, inside the page; the same as `documentUrl` where it is drawn directly. */
@@ -85,8 +93,6 @@ interface Runtime {
   heartbeat: number
   /** A probe is waiting for the page's answer. */
   probing: boolean
-  wheels: number
-  wheelEpoch: number
   /** How many presses this process saw go to the page. */
   presses: number
   /** When the last of them did. */
@@ -172,8 +178,7 @@ export class AppletRuntimeManager {
       mount: input,
       guest: null,
       claimed: false,
-      messages: 0,
-      epoch: Date.now(),
+      reports: { wheel: { since: 0, count: 0 }, resize: { since: 0, count: 0 }, other: { since: 0, count: 0 } },
       slot,
       documentUrl,
       frameUrl,
@@ -182,8 +187,6 @@ export class AppletRuntimeManager {
       asleep: false,
       heartbeat: Date.now(),
       probing: false,
-      wheels: 0,
-      wheelEpoch: 0,
       presses: 0,
       added: { press: 0, at: 0 },
       visible: true,
@@ -511,10 +514,16 @@ export class AppletRuntimeManager {
     this.notify(runtime, 'conversation-input', text)
   }
 
-  private notify(runtime: Runtime, type: AppletRuntimeEvent['type'], payload: unknown): void {
+  private notify(runtime: Runtime, type: AppletRuntimeEvent['type'], payload: unknown, stays = false): void {
     if (this.runtimes.get(runtime.mount.runtimeId) !== runtime) return
     const { runtimeId, threadId, revisionId } = runtime.mount
-    this.emit({ runtimeId, threadId, revisionId, type, payload })
+    this.emit({ runtimeId, threadId, revisionId, type, payload, ...(stays ? { stays } : {}) })
+  }
+  /** Whether the page may send one more such report this second. */
+  private takes(runtime: Runtime, kind: keyof typeof REPORTS_PER_SECOND): boolean {
+    const taken = runtime.reports[kind]
+    if (Date.now() - taken.since >= 1000) Object.assign(taken, { since: Date.now(), count: 0 })
+    return ++taken.count <= REPORTS_PER_SECOND[kind]
   }
   private rememberScroll(runtime: Runtime, payload: unknown): void {
     const value = payload as { path: unknown; top: unknown; left: unknown } | null
@@ -542,12 +551,7 @@ export class AppletRuntimeManager {
   private receive(runtime: Runtime, message: string): void {
     if (!message.startsWith(APPLET_EVENT_PREFIX) || message.length > 65536) return
     if (message.startsWith(WHEEL_PREFIX)) {
-      // Wheel turns come at the display's rate during a gesture; they have their own budget.
-      if (Date.now() - runtime.wheelEpoch >= 1000) {
-        runtime.wheelEpoch = Date.now()
-        runtime.wheels = 0
-      }
-      if (message.length > 256 || ++runtime.wheels > 120) return
+      if (message.length > 256 || !this.takes(runtime, 'wheel')) return
       try {
         const deltaY = (JSON.parse(message.slice(APPLET_EVENT_PREFIX.length)) as { payload?: { deltaY?: unknown } }).payload?.deltaY
         if (typeof deltaY === 'number' && Number.isFinite(deltaY) && deltaY !== 0 && Math.abs(deltaY) <= 10000)
@@ -557,11 +561,7 @@ export class AppletRuntimeManager {
       }
       return
     }
-    if (Date.now() - runtime.epoch >= 1000) {
-      runtime.epoch = Date.now()
-      runtime.messages = 0
-    }
-    if (++runtime.messages > 30) return
+    if (!this.takes(runtime, message.startsWith(RESIZE_PREFIX) ? 'resize' : 'other')) return
     try {
       const event = JSON.parse(message.slice(APPLET_EVENT_PREFIX.length)) as {
         type: string
@@ -572,9 +572,13 @@ export class AppletRuntimeManager {
         for (const position of event.payload.slice(0, 64)) this.rememberScroll(runtime, position)
       } else if (event.type === 'scroll-position') {
         this.rememberScroll(runtime, event.payload)
-      } else if (event.type === 'resize' && appletFrameHeight(event.payload) !== null)
-        this.notify(runtime, 'resize', appletFrameHeight(event.payload))
-      else if (event.type === 'state') this.notify(runtime, 'state', event.payload)
+      } else if (event.type === 'resize') {
+        const size = event.payload as { height?: unknown; stays?: unknown } | null
+        const height = appletFrameHeight(typeof size === 'object' ? size?.height : size)
+        // The page says that what was pressed stays; that it was pressed at all is only known from its input.
+        const pressed = runtime.pressedAt !== undefined && Date.now() - runtime.pressedAt < PRESS_LASTS_MS
+        if (height !== null) this.notify(runtime, 'resize', height, pressed && typeof size === 'object' && size?.stays === true)
+      } else if (event.type === 'state') this.notify(runtime, 'state', event.payload)
       else if (event.type === 'error' && typeof event.payload === 'string')
         this.notify(runtime, 'error', event.payload.slice(0, 2000))
       else if (event.type === 'conversation-input' && typeof event.payload === 'string' && event.payload.trim())

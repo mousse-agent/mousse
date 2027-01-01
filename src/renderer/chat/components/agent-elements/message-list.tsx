@@ -30,6 +30,7 @@ import { FoldLayoutProvider } from "./message-fold";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
+import { APPLET_OPENS_EVENT } from "../../../components/applets/appletHeights";
 import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { watchReading } from "../../../lib/transcriptSelection";
@@ -2066,9 +2067,26 @@ export const MessageList = memo(function MessageList({
       el.addEventListener("pointerdown", onPointerDown);
       el.addEventListener("touchmove", onTouchMove, { passive: true });
       document.addEventListener("keydown", onKeyDown);
+      // Pressed in an applet: as with a fold, the view stays where it is instead of following the end. Still at the
+      // very end once the applet's new height is drawn (it closed again), it follows on; only near it, following
+      // would take the view there at once.
+      let opened = 0;
+      const onAppletOpens = () => {
+        if (followModeRef.current !== "free") dispatchFollowRef.current?.({ type: "navigate" });
+        cancelAnimationFrame(opened);
+        opened = requestAnimationFrame(() => {
+          opened = requestAnimationFrame(() => {
+            if (el.scrollHeight - el.scrollTop - el.clientHeight < 2)
+              dispatchFollowRef.current?.({ type: "scroll", atBottom: true, programmatic: false });
+          });
+        });
+      };
+      el.addEventListener(APPLET_OPENS_EVENT, onAppletOpens);
       const stopWatching = watchReading(el, onReading);
       containerCleanupRef.current = () => {
         stopWatching();
+        cancelAnimationFrame(opened);
+        el.removeEventListener(APPLET_OPENS_EVENT, onAppletOpens);
         el.removeEventListener("wheel", onWheel);
         el.removeEventListener("pointerdown", onPointerDown);
         el.removeEventListener("touchmove", onTouchMove);

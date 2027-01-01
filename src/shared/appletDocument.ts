@@ -33,6 +33,11 @@ const STAGE_HEAVY_DRAWINGS = `  const heavy=[...document.querySelectorAll('svg')
  * report: such content is sized to the frame (`vh`, `height:100%`), and following it would grow the frame forever. A
  * page with no width (its pane collapsed) reports nothing: its height at no width means nothing.
  *
+ * Pressed: for as long as Chromium counts a press (five seconds), a height that changes while what was pressed stays
+ * where it was in the page (or is gone) is reported as it changes, with `stays`, so the frame opens along with what was
+ * pressed and the conversation holds still around it. A page whose press moves what was pressed (a button under the
+ * rows it adds), and a key typed in a field, report as ever: at the end of a chat, following it keeps those in view.
+ *
  * Width: the root keeps its scrollbar (`APPLET_HOST_STYLES`), also where the source lets the page overflow (`visible`,
  * `auto`), so a page that fits its content to its width never flips it on and off. A page that hides its overflow stays so.
  *
@@ -127,11 +132,16 @@ ${options.framed ? STAGE_HEAVY_DRAWINGS : ''}
   const savedScroll=${json(scrollPositions??[])};for(const position of savedScroll){let node=document.documentElement;for(const index of position.path)node=node?.children[index];if(node){node.scrollTop=position.top;node.scrollLeft=position.left}};send('ready',null)},0);
   const overflowing=node=>/visible|auto/.test(getComputedStyle(node).overflowY),root=document.documentElement;
   if(overflowing(root)&&(getComputedStyle(root).overflowY==='auto'||overflowing(document.body)))root.style.setProperty('overflow-y','scroll','important');
-  let sizeTimer,sized,changed=true;
-  const reportSize=()=>{sizeTimer=undefined;if(!innerWidth)return;const height=Math.ceil(document.documentElement.getBoundingClientRect().height),width=innerWidth,viewport=innerHeight;if(sized&&height===sized.height)return;if(sized&&!changed&&width===sized.width&&viewport!==sized.viewport)return;changed=false;sized={height,width,viewport};send('resize',height)};
+  let sizeTimer,sized,changed=true,pressed;
+  const lies=node=>node.getBoundingClientRect().top+scrollY;
+  for(const type of ['pointerdown','keydown'])addEventListener(type,({target})=>{const typing=type==='keydown'&&(target.isContentEditable||target.matches?.('textarea,select,input:not([type=checkbox],[type=radio])')),node=target instanceof Element&&!typing&&(target.closest('button,summary,label,a,[role=button]')??target);pressed=node?{node,top:lies(node)}:undefined},true);
+  const stays=()=>Boolean(pressed&&navigator.userActivation.isActive&&(!pressed.node.getClientRects().length||Math.abs(lies(pressed.node)-pressed.top)<8));
+  // The next frame of an animation changes the height with no change in the page to tell it from the frame's own.
+  const animating=()=>document.getAnimations().some(animation=>animation.playState==='running'&&animation.effect?.getComputedTiming().endTime<Infinity);
+  const reportSize=()=>{sizeTimer=undefined;if(!innerWidth)return;const height=Math.ceil(document.documentElement.getBoundingClientRect().height),width=innerWidth,viewport=innerHeight;if(sized&&height===sized.height)return;if(sized&&!changed&&width===sized.width&&viewport!==sized.viewport)return;const held=stays();changed=held&&animating();sized={height,width,viewport};send('resize',held?{height,stays:true}:height)};
   const ownMark=record=>record.type==='attributes'&&(record.attributeName==='data-mousse-icon-rendered'||record.attributeName==='class'&&String(record.oldValue??'').split(/\\s+/).filter(name=>name&&name!=='mousse-scrolling').join(' ')===[...record.target.classList].filter(name=>name!=='mousse-scrolling').join(' '));
   new MutationObserver(records=>{if(records.some(record=>!ownMark(record)))changed=true}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeOldValue:true,characterData:true});
   for(const type of ['load','transitionend','animationend'])document.addEventListener(type,()=>{changed=true},true);
-  const sizes=new ResizeObserver(()=>{clearTimeout(sizeTimer);if(sized)sizeTimer=setTimeout(reportSize,100);else reportSize()});sizes.observe(document.documentElement);sizes.observe(document.body)});
+  const sizes=new ResizeObserver(()=>{if(!sized){reportSize();return}if(stays()){sizeTimer??=setTimeout(reportSize,16);return}clearTimeout(sizeTimer);sizeTimer=setTimeout(reportSize,100)});sizes.observe(document.documentElement);sizes.observe(document.body)});
 })();</script></head><body>${source.html}<style id="mousse-applet-final-style">${APPLET_HOST_STYLES}</style><script nonce="${nonce}">${script}</script></body></html>`
 }
