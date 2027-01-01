@@ -64,12 +64,16 @@ function provision(home: string, extraServerKey?: string) {
 
 describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   // Select the contract from the build stamp, never from the methods being tested.
-  const staged = () => contractOf(readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim())
+  const stamp = () => readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim()
+  const staged = () => contractOf(stamp())
   // Keeps a connection to each Group between requests (#285), says when messages were written (#287) and asks what does
   // not depend on another answer together (#289), and answers a watch before the work no event needs (#292). It offers
   // exactly what the one before it does.
   const withKeptConnection = '059d0229eee0339281a4be8173901189c94a92037b9b289af3094200b7f70d91'
-  const contractOf = (commit: string) => (commit === withKeptConnection ? withAbilitiesMarkers : commit)
+  // A bot's reply is taken only at the revision its readers were checked at (#309, #313); 132 ops. Else as the one before it.
+  const withGuardedReplies = '83f54e317fe2066f3e9187d23965e9c3d3189ba32ee71220757b6d93c7604637'
+  const guarded = () => stamp() === withGuardedReplies
+  const contractOf = (commit: string) => (commit === withKeptConnection || commit === withGuardedReplies ? withAbilitiesMarkers : commit)
   const rolesOnly = '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
   const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'
   const beforeDrafts = '8c65b19c73de713b6e7163f4175d1894c3ae39beaf4ab0e2646e183534fb0d68'
@@ -90,7 +94,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   // Adds `groups.abilities` and `groups.uncapped` markers (#275) and one-connection hello memory (#277); 131 ops.
   const withAbilitiesMarkers = '1f599b99703f48eded984ceeb17975651a580a140b92984ffe9df3b5311856bb'
   const countOf = (commit: string) =>
-    commit === withAbilitiesMarkers ? 131 : commit === withAsks || commit === withAccountDevicesFeatures || commit === withUncapped ? 129 : commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
+    commit === withAbilitiesMarkers ? (guarded() ? 132 : 131) : commit === withAsks || commit === withAccountDevicesFeatures || commit === withUncapped ? 129 : commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
   const workers = (commit: string) => [
     ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
@@ -195,6 +199,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...([withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.names'] : []),
           ...([withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.bots.asks'] : []),
           ...(commit === withAbilitiesMarkers ? ['groups.abilities', 'groups.uncapped'] : []),
+          ...(guarded() ? ['groups.bots.reply.guarded'] : []),
           'groups.roles',
           'groups.roles.list',
           'groups.roles.save',

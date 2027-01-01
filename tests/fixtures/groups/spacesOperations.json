@@ -1,5 +1,5 @@
 {
-  "commit": "059d0229eee0339281a4be8173901189c94a92037b9b289af3094200b7f70d91",
+  "commit": "83f54e317fe2066f3e9187d23965e9c3d3189ba32ee71220757b6d93c7604637",
   "operations": [
     "groups.list",
     "groups.info",
@@ -54,6 +54,7 @@
     "groups.roles",
     "groups.rights.answer",
     "groups.bots.reply.checked",
+    "groups.bots.reply.guarded",
     "groups.open",
     "groups.send",
     "groups.send.mentions",
