@@ -203,7 +203,7 @@ export class ScheduledJobService extends EventEmitter {
   private clock: () => Date = () => new Date()
   private channelRunner: ScheduledChannelRunner | null = null
   /** Channel jobs whose Group could not be reached, until when: only `channels.ready` or their next time tries again, never a tick by itself. */
-  private readonly waitingChannels = new Map<string, number>()
+  private readonly waitingChannels = new Map<string, { until: number; groupId: string }>()
   /** Grows with each change that can let a waiting one run. A run that began before it is not held back after it. */
   private readonly channelChanges = new Map<string, number>()
   /** Channel jobs that wait again though something was said while they ran. They are run once more, as nobody says it twice. */
@@ -274,8 +274,9 @@ export class ScheduledJobService extends EventEmitter {
     ready: (groupId?: string): void => {
       this.channelChanged(groupId ?? '')
       if (!this.waitingChannels.size) return
-      const waited = [...this.waitingChannels.keys()].filter((id) => groupId === undefined || this.store.getJob(id)?.channel?.groupId === groupId)
-      for (const id of waited) this.waitingChannels.delete(id)
+      // From what is known here: the disk can be busy, and nobody says it twice.
+      const waited = [...this.waitingChannels].filter(([, one]) => groupId === undefined || one.groupId === groupId)
+      for (const [id] of waited) this.waitingChannels.delete(id)
       if (waited.length) this.wake()
     }
   }
@@ -886,7 +887,7 @@ export class ScheduledJobService extends EventEmitter {
       this.sweepWebhookPayloadsIfDue()
       this.endRunsOfDeletedJobs()
       let saved = false
-      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set([...this.inFlight.keys(), ...[...this.waitingChannels].filter(([, until]) => tickAt.getTime() < until).map(([id]) => id)]), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
+      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set([...this.inFlight.keys(), ...[...this.waitingChannels].filter(([, { until }]) => tickAt.getTime() < until).map(([id]) => id)]), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
       // What the tick changed (a job that ended at its time, a timed pause that ended, a claim) is told like any other change.
       if (saved) this.emitUpdated()
       if (dueJobs.length >= MAX_STARTS_PER_TICK) this.scheduleCatchUp()
@@ -1108,7 +1109,7 @@ export class ScheduledJobService extends EventEmitter {
     if (result.kind === 'waiting') {
       if (this.store.releaseClaim(job.id, token)) this.ownedRunClaims.delete(job.id)
       const next = computeNextRun(job.schedule, at)
-      if (words === this.wordsFor(job)) this.waitingChannels.set(job.id, next ? Date.parse(next) : Infinity)
+      if (words === this.wordsFor(job)) this.waitingChannels.set(job.id, { until: next ? Date.parse(next) : Infinity, groupId: job.channel.groupId })
       else this.toldMeanwhile.add(job.id)
       return
     }

@@ -205,6 +205,18 @@ describe('a question that is due before its bot listens', () => {
     expect(await only()).not.toHaveProperty('lastUnsure')
   })
 
+  it('ends its wait also while another process holds the schedules’ files', async () => {
+    await due()
+    bot = 'later'
+    await scheduler.tickNow()
+    const busy = [vi.spyOn(store, 'getJob'), vi.spyOn(store, 'listJobs')]
+    for (const one of busy) one.mockImplementation(() => { throw new Error('the files are locked') })
+    expect(() => vi.advanceTimersByTime(HOLD_MS)).not.toThrow()
+    for (const one of busy) one.mockRestore()
+    await scheduler.tickNow()
+    expect(group.heard).toEqual(['later'])
+  })
+
   it('ends its wait by itself in the running app', async () => {
     scheduler.start()
     await due()
