@@ -26,9 +26,10 @@ export interface AppletMounted { runtimeId: string; src: string; readOnly?: true
 /**
  * What the window hears about one of its applets. `wheel`: a wheel turn the applet could not use (the browser chained
  * it on to the conversation); `deltaY` in CSS pixels. `escape`: the person pressed Escape in the applet, which gives the
- * keyboard back to the thread.
+ * keyboard back to the thread. `stays`: this height comes from a press in the applet, and what was pressed is still where
+ * it was in it, so the conversation holds still instead of following its end.
  */
-export interface AppletUiEvent { runtimeId: string; type: 'ready' | 'resize' | 'error' | 'conversation-input' | 'state-changed' | 'wheel' | 'escape' | 'released'; height?: number; message?: string; text?: string; deltaY?: number }
+export interface AppletUiEvent { runtimeId: string; type: 'ready' | 'resize' | 'error' | 'conversation-input' | 'state-changed' | 'wheel' | 'escape' | 'released'; height?: number; stays?: true; message?: string; text?: string; deltaY?: number }
 /**
  * Where a running applet's card is: `shown` on screen; `near` close to it, or on it in a window nobody sees (minimized,
  * hidden), so it rests but always keeps running; `away` farther off, where only the last few stay ready.

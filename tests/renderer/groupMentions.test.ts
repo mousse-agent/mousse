@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 /**
  * Naming people, bots and everyone in a Group's message. What goes wrong silently: somebody who thinks they told a person
- * and did not, a bot asked by a name nobody picked, the wrong one of two with one name, and a row of the list that moves
- * under the hand.
+ * or asked a bot and did not, the wrong one of two with one name, and a row of the list that moves under the hand.
  * Inputs: names picked, typed and pasted; in the channel, among replies and in an edit; people who can't read the channel;
  * names with more words, other letters and twice the same; messages that come meanwhile; my name and everyone in them.
  */
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { channelNames, draftNames, editDraft, wordsDraft } from '../../src/renderer/components/groups/groupMentions'
 import type { GroupView } from '../../src/renderer/stores/groupsStore'
 import type { SampleMessage } from '../fixtures/groups/chat'
@@ -86,15 +85,43 @@ it('goes on through the words of a name', async () => {
   expect(offered()).toEqual([])
 })
 
-it('names a person whose whole name was typed, and never a bot', async () => {
+it('leaves the caret to whoever types on right after a name, typed out or picked', async () => {
   await open({ bots: [OWL], messages: TALK })
-  await write(box(), '@sam, ask @Owl or @le ')
+  const typeAtCaret = (data: string) => act(async () => {
+    const field = box(), at = field.selectionStart
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, field.value.slice(0, at) + data + field.value.slice(at))
+    field.setSelectionRange(at + data.length, at + data.length)
+    field.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data, bubbles: true }))
+  })
+  // The next key comes before the screen is drawn again, and the rest after.
+  const frames: FrameRequestCallback[] = []
+  const quickly = async ([first, ...rest]: string) => {
+    await typeAtCaret(first!)
+    await act(async () => frames.splice(0).forEach((draw) => draw(0)))
+    for (const data of rest) await typeAtCaret(data)
+  }
+  vi.stubGlobal('requestAnimationFrame', (draw: FrameRequestCallback) => frames.push(draw))
+  try {
+    await write(box(), '@owl ')
+    await quickly('thanks')
+    await write(box(), ' @le')
+    await act(async () => void box().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+    await quickly('too')
+    expect([box().value, named()]).toEqual(['@Owl thanks @Lee too', ['Owl', 'Lee']])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('names a person or a bot whose whole name was typed', async () => {
+  await open({ bots: [OWL], messages: TALK })
+  await write(box(), '@sam, ask @owl or @le ')
   expect(box().value).toBe('@Sam, ask @Owl or @le ')
-  expect(named()).toEqual(['Sam'])
+  expect(named()).toEqual(['Sam', 'Owl'])
   await write(box(), '@channel ')
-  expect(named()).toEqual(['Sam', 'channel'])
+  expect(named()).toEqual(['Sam', 'Owl', 'channel'])
   await key(box(), 'Enter')
-  expect(await sent('@Sam, ask @Owl or @le @channel ')).toMatchObject({ mentions: undefined, people: ['sam'], everyone: 'channel' })
+  expect(await sent('@Sam, ask @Owl or @le @channel ')).toMatchObject({ mentions: ['owl'], people: ['sam'], everyone: 'channel' })
 })
 
 it('offers everyone only where all of the channel reads it: not among replies, and not in an edit', async () => {

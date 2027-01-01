@@ -19,8 +19,8 @@ const REFUSED: Record<string, string> = {
 const NOT_CHANGED = 'Your picture could not be changed. Try again.'
 
 /**
- * What this person can do with their picture in one Group, on their own card and nowhere else. Undefined where they
- * can't: the Group's server is from before pictures, or was not heard yet. `size` changes when it takes another height.
+ * What this person can do with their picture in one Group, in their own details and nowhere else. Undefined where they
+ * can't: the Group's server is from before pictures, or was not heard yet.
  */
 export function useOwnPicture({ group: { groupId } }: GroupView, chat: ProfileChat, me: GroupInfo['members'][number] | undefined) {
   const online = useGroupsStore((s) => s.online)
@@ -37,7 +37,7 @@ export function useOwnPicture({ group: { groupId } }: GroupView, chat: ProfileCh
     open.current = true
     void chat.pictures.readMain()
     return () => void (open.current = false)
-    // As the card opens.
+    // As the details open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat, !me])
   if (!me || !heard || !main) return undefined
@@ -59,41 +59,38 @@ export function useOwnPicture({ group: { groupId } }: GroupView, chat: ProfileCh
       else showToast({ key: 'groups.picture', tone: 'attention', message: said })
     }
   }
-  return {
-    size: `${back} ${problem}`,
-    actions: (
-      <div className="group-card-picture">
-        <input
-          ref={file}
-          type="file"
-          hidden
-          accept={PHOTO_TYPES}
-          onChange={({ currentTarget }) => {
-            const [chosen] = currentTarget.files ?? []
-            // The same file can be chosen again.
-            currentTarget.value = ''
-            if (chosen) void choose(chosen)
+  return (
+    <div className="group-person-picture">
+      <input
+        ref={file}
+        type="file"
+        hidden
+        accept={PHOTO_TYPES}
+        onChange={({ currentTarget }) => {
+          const [chosen] = currentTarget.files ?? []
+          // The same file can be chosen again.
+          currentTarget.value = ''
+          if (chosen) void choose(chosen)
+        }}
+      />
+      <button ref={first} type="button" className="settings-btn" disabled={!online} onClick={() => file.current!.click()}>
+        {has ? 'Another picture for this Group' : 'Add a picture for this Group'}
+      </button>
+      {back && (
+        <button
+          type="button"
+          className="settings-btn"
+          disabled={!online}
+          onClick={() => {
+            // This one goes.
+            first.current?.focus()
+            void choose(back)
           }}
-        />
-        <button ref={first} type="button" className="settings-btn" disabled={!online} onClick={() => file.current!.click()}>
-          {has ? 'Another picture for this Group' : 'Add a picture for this Group'}
+        >
+          {back === 'main' ? 'Back to my main picture' : 'Remove picture'}
         </button>
-        {back && (
-          <button
-            type="button"
-            className="settings-btn"
-            disabled={!online}
-            onClick={() => {
-              // This one goes.
-              first.current?.focus()
-              void choose(back)
-            }}
-          >
-            {back === 'main' ? 'Back to my main picture' : 'Remove picture'}
-          </button>
-        )}
-        {problem && <p role="alert">{problem}</p>}
-      </div>
-    )
-  }
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </div>
+  )
 }

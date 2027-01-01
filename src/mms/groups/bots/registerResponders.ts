@@ -36,7 +36,7 @@ export function registerResponders(
       refs: method === 'groups.responders.save'
         ? { params: { text: ['name', 'instructions'] } }
         : method === 'groups.responders.list'
-          ? { result: { text: ['bots[].name', 'bots[].instructions'] } }
+          ? { result: { text: ['bots[].name', 'bots[].instructions'], bots: ['personal[].mousseBotId'] } }
           : method === 'groups.responders.find'
             ? { result: { text: ['bot.name', 'bot.instructions'] } }
             : 'none',

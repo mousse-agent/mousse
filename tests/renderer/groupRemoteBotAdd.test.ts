@@ -225,6 +225,7 @@ it('B4: reconciles recovered added and refused outcomes without resubmitting', a
     let notifyChange: (() => void) | undefined
     const calls: Array<GroupComputerCalls['groups.computers.bots.add'][0]['request']> = []
     let recovered: RecentComputerAddOutcome[] = []
+    const told: string[] = []
     const api = atlas()
     const service = permissions(api, 'sam')
     await act(async () => {
@@ -255,7 +256,7 @@ it('B4: reconciles recovered added and refused outcomes without resubmitting', a
           }
         }
       )
-      openBotSheet({ groupId: 'atlas', add: true })
+      openBotSheet({ groupId: 'atlas', add: true, added: (botId) => told.push(botId) })
       const baseView = useGroupsStore.getState().view!
       root.render(createElement(GroupBotSheet, { view: { ...baseView, group: { ...baseView.group, spaceId: SPACE_ID } } }))
     })
@@ -285,6 +286,8 @@ it('B4: reconciles recovered added and refused outcomes without resubmitting', a
       expect(find('Try again')).toBeUndefined()
     }
     expect(calls).toHaveLength(1)
+    // Whoever asked for it is told its ID, so it is named where they wrote.
+    expect(told).toEqual(outcome === 'added' ? ['f'.repeat(32)] : [])
   }
 })
 

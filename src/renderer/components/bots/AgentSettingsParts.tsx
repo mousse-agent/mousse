@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ComponentType, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight } from '../../lib/icons'
+import { ArrowUpRight, ChevronLeft, ChevronRight } from '../../lib/icons'
 import '../../styles/settings.css'
 import '../../styles/bots.css'
 
@@ -11,12 +11,13 @@ import '../../styles/bots.css'
 export type Icon = ComponentType<{ size?: number; strokeWidth?: number; className?: string; 'aria-hidden'?: boolean }>
 
 /** One line of the panel's list, as Settings lists its pages: a tile in its own hue, its name, and what is in it now. */
-export function NavRow({ icon: Glyph, hue, title, summary, testId, page, onOpen }: { icon: Icon; hue: number; title: string; summary?: ReactNode; testId?: string; page?: string; onOpen: () => void }) {
-  return <button type="button" className="bot-about-nav-row" data-testid={testId} data-about-page={page} {...(page ? {} : { 'aria-haspopup': 'dialog' as const })} onClick={onOpen}>
+export function NavRow({ icon: Glyph, hue, title, summary, testId, page, leaves = false, onOpen }: { icon: Icon; hue: number; title: string; summary?: ReactNode; testId?: string; page?: string; /** It opens somewhere else in the app. */ leaves?: boolean; onOpen: () => void }) {
+  const Go = leaves ? ArrowUpRight : ChevronRight
+  return <button type="button" className="bot-about-nav-row" data-testid={testId} data-about-page={page} {...(page || leaves ? {} : { 'aria-haspopup': 'dialog' as const })} onClick={onOpen}>
     <span className="settings-nav-item-icon" data-hue={hue}><Glyph size={13} strokeWidth={1.8} aria-hidden /></span>
     <span className="bot-about-nav-title">{title}</span>
     {summary ? <span className="bot-about-nav-summary">{summary}</span> : null}
-    <ChevronRight size={14} aria-hidden className="bot-about-nav-chevron" />
+    <Go size={14} aria-hidden className="bot-about-nav-chevron" />
   </button>
 }
 

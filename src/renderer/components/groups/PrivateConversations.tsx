@@ -7,6 +7,7 @@ import { changePermissions, isRefusal, permissionCall, permissionsChanged, useAp
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
+import { openReplies } from '../../stores/groupReplies'
 import type { ProfileChat } from '../../stores/profileGroups'
 import { ComposerNotice } from '../ComposerNotice'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -19,6 +20,7 @@ import { GroupMessageText } from './GroupMessageText'
 import { GroupRequestLine } from './GroupRequestLine'
 import { canSendText, channelBots, draftNames, draftReply, draftText, draftTo, type GroupReply } from './groupMentions'
 import { CANT_CONFIRM, NOT_AVAILABLE, refusedWords } from './groupNotices'
+import { useDetails } from './groupDetails'
 import { onPanelEscape } from './groupPanel'
 import { PrivatePeople } from './PrivatePeople'
 import { useSeen } from './useSeen'
@@ -239,6 +241,8 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
     const draft = ask && chat && at?.under !== messageId && drafts?.get(chat.privateKey(view, 'under:' + messageId))
     return !!draft && !!draftText(draft).trim()
   }
+  // Under the details of somebody it is not what is open.
+  const open = useDetails(view) ? undefined : at?.conversationId
   const mine = useMemo(
     () => cards.filter((c) => c.groupId === groupId && c.channelId === channelId && c.conversationId === conversationId),
     [cards, groupId, channelId, conversationId]
@@ -297,9 +301,9 @@ export function useUnderMessages(view: GroupView, conversationId: string | undef
   const replies: UnderMessage = useCallback(
     ({ messageId }) => {
       const here = listed?.filter((c) => c.under === messageId && c.count > 0 && c.repliers?.length) ?? []
-      return here.length ? <PrivateReplies conversations={here} open={at?.conversationId} group={view.group} /> : null
+      return here.length ? <PrivateReplies conversations={here} open={open} group={view.group} /> : null
     },
-    [listed, at, view.group]
+    [listed, open, view.group]
   )
   return { under, replies, rest: rest.length ? <div className="group-under group-under-rest">{rest.map(card)}</div> : null }
 }
@@ -354,6 +358,8 @@ export function useMessagePerson(chat: ProfileChat, view: GroupView, memberId: s
     // Words that were begun privately go on, with this person too: the line above the box names every reader.
     const before = draft !== undefined && draftText(draft).trim() ? draftTo(draft) : undefined
     openPrivate(undefined)
+    // They may lie over the box that this is written in.
+    openReplies(undefined)
     chat.lock(view, { memberIds: [...new Set([...(before?.memberIds ?? []), memberId])], botIds: before?.botIds ?? [] })
     // The box may only just be back, from behind the settings.
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.group-workspace > .group-conversation .group-input-area textarea')?.focus())
@@ -361,7 +367,7 @@ export function useMessagePerson(chat: ProfileChat, view: GroupView, memberId: s
 }
 
 /** The private conversations of this channel that this person is in, beside it. */
-export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view: GroupView; message(id: string): GroupDisplayMessage | undefined }) {
+export function PrivatePanel({ chat, view, message, hidden }: { chat: ProfileChat; view: GroupView; message(id: string): GroupDisplayMessage | undefined; hidden: boolean }) {
   const at = usePrivate((s) => s.at)
   const { groupId } = view.group
   const { channelId } = view.channel
@@ -387,7 +393,7 @@ export function PrivatePanel({ chat, view, message }: { chat: ProfileChat; view:
   const close = () => openPrivate(undefined)
   const listing = here.conversationId === undefined && here.under === undefined
   return (
-    <aside ref={setPanel} className="group-details group-private" aria-label={listing ? 'Private conversations' : 'Private conversation'} onKeyDown={(event) => onPanelEscape(event, close)}>
+    <aside ref={setPanel} hidden={hidden} className="group-details group-private" aria-label={listing ? 'Private conversations' : 'Private conversation'} onKeyDown={(event) => onPanelEscape(event, close)}>
       <header>
         {!listing && (
           <button type="button" className="settings-icon-btn" title="All private conversations" aria-label="All private conversations" onClick={() => openPrivate({ groupId, channelId })}>
