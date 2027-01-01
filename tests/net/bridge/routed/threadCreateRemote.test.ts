@@ -14,7 +14,7 @@
  */
 import { exitOver } from '../../../access/openExit'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -351,6 +351,22 @@ describe('thread_create on another computer (issue #1160)', () => {
       const missing = await refusal({ projectId: 'no-such-project' }, { project: null })
       expect(missing).toMatchObject({ code: 'no_matching_project', candidates: expect.arrayContaining([expect.objectContaining({ projectId: ownerProject })]) })
       expect(await refusal({ projectId: qualifyId('another-node', ownerProject) }, { project: null })).toMatchObject({ code: 'no_matching_project' })
+    }, 120_000)
+
+    it('a name two projects there have lists those two; the exact name of one starts there, with no matching repository here', async () => {
+      const same = ['a', 'b'].map((parent) => {
+        const path = join(folder(), parent, 'Twin site')
+        mkdirSync(path, { recursive: true })
+        return t.owner.projects.openProject(path).id
+      })
+      const twice = await refusal({ projectId: 'twin site' }, { project: null })
+      expect(twice).toMatchObject({ code: 'several_matching_projects' })
+      expect((twice.candidates as Array<{ projectId: string }>).map((entry) => entry.projectId).sort()).toEqual([...same].sort())
+      standInForTurns()
+      const { thread, create } = await caller({ project: null })
+      const named = await create({ computer: t.node, projectId: t.owner.projects.getProject(ownerProject)!.name.toUpperCase(), message: 'Hi.' })
+      expect(named.isError, JSON.stringify(named.body)).toBeUndefined()
+      expect(launchedBy(thread.id)).toMatchObject([{ projectId: ownerProject }])
     }, 120_000)
 
     it('a projectId of that computer still meets the checks of who may start threads there', async () => {

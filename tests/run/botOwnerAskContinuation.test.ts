@@ -1080,7 +1080,10 @@ describe('continuing an owner ask (issue #2541)', () => {
     // Also once its item says it differently.
     expect((await tapped.call('item_save', { ask: saved!.ask, text: 'Fix the stop labels on the map' })).isError).toBeFalsy()
     expect((await tapped.call('asks_save', { asks: ['Fix the stop labels'] })).data!.asks).toMatchObject([{ ask: saved!.ask }])
-    const created = await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })
+    // A name no project has saves no attempt of the ask; the project's own name is its ID from there on.
+    expect(refused(await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'Mouse' }))).toMatch(/exact name "Mouse".*"Mousse" \(project\)/)
+    expect(w.f.store.all('SELECT request_key FROM bot_owner_ask_launches WHERE ask_id = ?', saved!.ask)).toEqual([])
+    const created = await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'mousse' })
     expect(created.isError).toBeFalsy()
     expect((await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Fix labels', message: 'Fix the stop labels', projectId: 'project' })).data).toMatchObject({ replayed: true })
     expect(w.f.store.jobsOfOwnerAsk(w.botId, saved!.ask)).toHaveLength(1)
