@@ -110,7 +110,7 @@ const and = (names: string[]) => names.length < 2 ? names.join('') : `${names.sl
 
 /** Who reads each channel of a setup, and which bots read other channels than their own. */
 export function createChannelAccessSection(deps: ChannelAccessSectionDeps): GroupSetupSection<SetupAccess> {
-  return {
+  const section: GroupSetupSection<SetupAccess> = {
     id: 'access',
     title: 'Who can read what',
     schema,
@@ -143,8 +143,30 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
           }, () => at.still() && !at.signal.aborted)
         }))
       ]
+    },
+    offering({ reads }, fresh) {
+      if (reads) return section
+      const { reads: _, ...properties } = schema.properties
+      const people = (part: SetupAccess): SetupAccess => ({ people: part.people, reads: [] })
+      return {
+        ...section,
+        schema: { ...schema, properties },
+        read(part, plan) {
+          const all = read(part, plan)
+          if (fresh && all.reads.length) fail('Bots can’t read other channels here yet. Leave out reads.')
+          return all
+        },
+        lines: (part, names) => [
+          ...section.lines(people(part), names),
+          ...part.reads.map(({ bot, channels }) => ({
+            text: `Left out: ${names.bot(bot)} can’t read ${and(channels.map((key) => `#${names.channel(key)}`))}. That doesn’t work with this version of Mousse yet.`
+          }))
+        ],
+        steps: (part, names) => section.steps(people(part), names)
+      }
     }
   }
+  return section
 }
 
 /** Adds people to a channel. The Group takes it only at the revision its members were read at, so nobody else changes. */

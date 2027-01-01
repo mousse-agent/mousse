@@ -1,5 +1,11 @@
 import type { GroupSetupPlan, SetupKey, SetupLine } from '../../../shared/groupSetup'
 
+/**
+ * What the Groups client here can hold to who was checked, which reading other channels needs. `reads`: bots' answers
+ * (`groups.bots.reply.guarded`). `sums`: summaries of other channels (`groups.send.guarded`).
+ */
+export type SetupOffers = { reads: boolean; sums: boolean }
+
 /** Names for the owner's card: what the plan's keys stand for. */
 export interface SetupNames {
   channel(key: SetupKey): string
@@ -54,4 +60,9 @@ export interface GroupSetupSection<T = unknown> {
   read(part: unknown, plan: Pick<GroupSetupPlan, 'group' | 'channels' | 'bots'>): T
   lines(part: T, names: SetupNames): SetupLine[]
   steps(part: T, names: SetupNames): SectionStep[]
+  /**
+   * The same part where not all of it can be done. `fresh`: a new plan, which may not ask for the rest. One that was proposed
+   * before says what is left out, and has no step for it. Absent: nothing of this part depends on that.
+   */
+  offering?(offers: SetupOffers, fresh: boolean): GroupSetupSection<T>
 }
