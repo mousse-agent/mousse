@@ -58,17 +58,9 @@ on:
         type: boolean
         default: false
       guarded_reads:
-        description: With bot_startup, also run a bot that reads another channel, while the server is upgraded and rolled back between the two commits below
+        description: With bot_startup, also run a bot that reads another channel after its owner's yes, and what the server takes of its answers
         type: boolean
         default: false
-      old_server:
-        description: With guarded_reads, the older mousse-spaces commit, which can't hold an answer to its readers (full ID)
-        type: string
-        default: '0cd84e3b4ac540acae03102974b30187f65525b9a76094b2f730c7fd4e6b2c94'
-      new_server:
-        description: With guarded_reads, the commit it is upgraded to, here the one in production (full ID)
-        type: string
-        default: 'd6b17779e0a358fb50ec484c8b1f530215a6062c5b8037c90f2e1b362c7095cd'
       account_devices:
         description: Run the opt-in self-hosted account-devices off/activation/removal check (uses a test-double Plus signer)
         type: boolean
@@ -263,35 +255,6 @@ jobs:
           cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
           sha256sum "$CARGO_TARGET_DIR"/x86_64-unknown-linux-gnu/release/{mousse-spaces,mousse-spaces-client}
           wait "$app" || { cat "$RUNNER_TEMP/app-build.log"; echo '::error::the app was not built'; exit 1; }
-      # The client stays the pinned one. Same build folder: what both have in common is built once.
-      - name: Build the two servers of the upgrade
-        if: inputs.guarded_reads
-        env:
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-          CARGO_TARGET_DIR: ${{ runner.temp }}/spaces-target
-          OLD_SERVER: ${{ inputs.old_server }}
-          NEW_SERVER: ${{ inputs.new_server }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/servers"
-          net=$(cat native/spaces-client/NET_COMMIT)
-          cd native/spaces-client/source/mousse-spaces
-          client=$(git rev-parse HEAD)
-          built="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/mousse-spaces"
-          cp "$built" "$RUNNER_TEMP/servers/pinned"
-          for which in "old $OLD_SERVER" "new $NEW_SERVER"; do
-            read -r name commit <<< "$which"
-            [[ "$commit" =~ ^[0-9a-f]{64}$ ]] || { echo '::error::a server must be a full commit ID'; exit 1; }
-            git fetch --quiet https://github.com/mousse-agent/mousse-spaces.git "$commit"
-            git checkout --quiet --detach "$commit"
-            grep -q "$net" README.md || { echo "::error::$commit is built with another mousse-net"; exit 1; }
-            cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
-            cp "$built" "$RUNNER_TEMP/servers/$name"
-          done
-          cp "$RUNNER_TEMP/servers/pinned" "$built"
-          git checkout --quiet --detach "$client"
-          sha256sum "$RUNNER_TEMP"/servers/*
       - name: Install what the app needs
         id: install
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -330,7 +293,7 @@ jobs:
           if [ "${{ inputs.guarded_reads }}" = "true" ]; then
             mkdir -p "$base/guarded-reads"
             echo "=== guarded-reads scenario ===" | tee "$base/guarded-reads/output.txt"
-            timeout --kill-after=30s 15m node scripts/groups-bench/bot-startup-check.mjs --server "$RUNNER_TEMP/servers/new" --old-server "$RUNNER_TEMP/servers/old" --out "$base/guarded-reads" --guarded-reads 2>&1 |
+            timeout --kill-after=30s 15m node scripts/groups-bench/bot-startup-check.mjs --server "$server" --out "$base/guarded-reads" --guarded-reads 2>&1 |
               tee -a "$base/guarded-reads/output.txt" || failed=1
           fi
           if [ "${{ inputs.schedules }}" = "true" ]; then

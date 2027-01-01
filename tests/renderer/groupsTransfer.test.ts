@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import { GROUP_CHAT_METHODS, GROUP_TRANSFER_METHODS, type GroupInfo, type GroupWatchEvent } from '../../src/shared/groups'
 import { atlas } from '../fixtures/groups/atlas'
+import { wireEvent, wireMessage, wirePage } from '../fixtures/groups/messages'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({
@@ -84,11 +85,9 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
       case 'groups.channels.info':
         return base['groups.channels.info'](input as { groupId: string; channelId: string })
       case 'groups.open':
-        return {
-          groupId: input.groupId,
-          channelId: input.channelId,
-          head: '1',
-          messages: [
+        return wirePage(
+          input as { groupId: string; channelId: string },
+          [
             { messageId: 'm1', memberId: 'jo', sequence: '1', text: 'Hello team' },
             {
               messageId: 'm2',
@@ -126,10 +125,10 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
                 'c'.repeat(32) +
                 '","revision":"1","expires":1,"acceptance":"sig"}'
             }
-          ]
-        }
+          ].map(wireMessage)
+        )
       case 'groups.watch':
-        return { groupId: input.groupId, channels: (input.channelIds as string[]).map((channelId) => ({ channelId, head: '1' })) }
+        return { groupId: input.groupId, channels: (input.channelIds as string[]).map((channelId) => ({ channelId, head: '6', place: 'p' })) }
       case 'groups.unwatch':
         return {}
       case 'groups.transfer.offer':
@@ -379,11 +378,13 @@ it('hands the Group over when the acceptance comes while another Group is on scr
   await click('Transfer ownership…')
   await click('Transfer to Sam')
   const opId = bridge.offer.mock.calls[0][0].opId
+  const watched = () => bridge.request.mock.calls.filter(([method, input]) => method === 'groups.watch' && input.groupId === 'second').length
+  const before = watched()
   await act(async () => useGroupsStore.getState().open('second'))
-  const onScreen = () => bridge.request.mock.calls.some(([method, input]) => method === 'groups.watch' && input.groupId === 'second' && input.shown)
-  await vi.waitFor(() => expect(onScreen()).toBe(true))
+  // For the screen, beside the watch for its unread counts.
+  await vi.waitFor(() => expect(watched()).toBeGreaterThan(before))
   expect(bridge.status).not.toHaveBeenCalled()
-  const word = () => bridge.push({ groupId: 'atlas', channelId: 'general', reason: 'message', head: '9' })
+  const word = () => bridge.push({ ...wireEvent({ groupId: 'atlas', channelId: 'general' }, wireMessage({ sequence: '9' })), known: '6' })
   await word()
   expect(bridge.status.mock.calls).toEqual([[{ groupId: 'atlas', opId }]])
   expect(useGroupsStore.getState().target?.groupId).toBe('second')

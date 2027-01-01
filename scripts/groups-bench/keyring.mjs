@@ -1,5 +1,6 @@
 // The system keyring of the desktop app in a run: the real KDE secret service with an empty wallet of its own, on a
 // session bus of its own. The app finds this one alone, never the person's session or keyring.
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Missing, own, plainEnv, run, until } from './lib.mjs'
@@ -22,7 +23,7 @@ door.bind(path)
 door.listen(1)
 read, write = os.pipe()
 if os.fork() == 0:
-    os.write(write, os.urandom(56))
+    os.write(write, bytes.fromhex(sys.argv[2]))
     os.close(write)
     side = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     side.connect(path)
@@ -45,17 +46,21 @@ export class Keyring {
     this.home = home
     this.log = log
     this.address = busAddress(join(home, 'bus'))
+    this.key = randomBytes(56).toString('hex')
   }
 
+  /** Again after `stop` it opens the same keyring, with what was kept in it. */
   async start() {
     const { home, address, log } = this
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    for (const socket of ['bus', 'login']) rmSync(join(home, socket), { force: true })
     // Nothing is started by name: what is not started here does not exist for the app.
     writeFileSync(join(home, 'bus.conf'), `<busconfig><type>session</type><listen>${address}</listen><auth>EXTERNAL</auth>
       <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>`)
     this.bus = own('/usr/bin/dbus-daemon', [`--config-file=${join(home, 'bus.conf')}`, '--nofork'], { env: plainEnv(), log })
     await until('the bus of the run starts', 10_000, () => existsSync(join(home, 'bus')) || undefined)
     const env = { ...plainEnv(), HOME: home, XDG_RUNTIME_DIR: home, DBUS_SESSION_BUS_ADDRESS: address, QT_QPA_PLATFORM: 'offscreen' }
-    this.service = own('/usr/bin/python3', ['-I', '-c', LOGIN, home], { env, log })
+    this.service = own('/usr/bin/python3', ['-I', '-c', LOGIN, home, this.key], { env, log })
     await until('the keyring of the run opens', 20_000, async () => {
       const said = await run('/usr/bin/dbus-send', ['--session', '--print-reply', '--dest=org.freedesktop.secrets', '/org/freedesktop/secrets', 'org.freedesktop.Secret.Service.ReadAlias', 'string:default'], { env, timeout: 5000 })
       return said.includes('/org/freedesktop/secrets/collection/') || undefined
@@ -70,7 +75,6 @@ export class Keyring {
 
 /** GNOME's keyring on the run's own bus: the KDE one above is not packaged for the hosted runner. */
 export class GnomeKeyring extends Keyring {
-  /** Again after `stop` it opens the same keyring, with what was kept in it. */
   async start() {
     const { home, address, log } = this
     mkdirSync(home, { recursive: true, mode: 0o700 })
@@ -88,3 +92,6 @@ export class GnomeKeyring extends Keyring {
     })
   }
 }
+
+/** For a script that runs with either: the one this computer has. */
+export const keyringHere = (options) => new (existsSync('/usr/bin/gnome-keyring-daemon') ? GnomeKeyring : Keyring)(options)

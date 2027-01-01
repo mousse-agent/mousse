@@ -560,6 +560,21 @@ it('gives each private conversation under a message a branch of its own, with a 
   expect(second!.querySelectorAll('.group-replies-faces > span')).toHaveLength(1)
 })
 
+it('names nobody again after private replies inside a private conversation, only in the channel', async () => {
+  await start('priya')
+  const p = service.held.get('p-prices')!
+  p.messages = [...p.messages, ...['x0', 'x1'].map((messageId, i) => ({ memberId: 'priya', messageId, sequence: String(4 + i), text: messageId }))]
+  service.held.set('p-two', { ...p, conversation: { ...p.conversation, conversationId: 'p-two', under: 'x0' } })
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+  await until(() => expect(branches()).toHaveLength(1))
+  // Both are Priya's, ten minutes apart: the first one has the private replies under it.
+  const named = (messageId: string) => !!host.querySelector(`[data-message-id="${messageId}"] .group-row-by`)
+  expect(named('m3')).toBe(true)
+  await openReplies()
+  await until(() => expect(host.querySelector('aside [data-message-id="x0"] .group-replies')).not.toBeNull())
+  expect([named('x0'), named('x1')]).toEqual([true, false])
+})
+
 it('takes a role off again without those who were chosen by name or have another ticked role', async () => {
   await start('kim')
   await until(() => expect(button('Private')).toBeTruthy())
@@ -595,10 +610,15 @@ it('takes everything private away at once when access changed, and brings back o
     return request(method, input)
   }
   await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
-  // Nothing on the old word: no row, no words, no lock to press.
+  // Nothing on the old word: no row, no words, and no answer from the buttons, which only keep their place.
   expect(branches()).toEqual([])
   expect(host.querySelector('aside')?.textContent ?? '').not.toContain('3.60 a unit.')
-  expect(button('Private')).toBeUndefined()
+  for (const name of ['Private', 'Private conversations']) {
+    expect(button(name)?.getAttribute('aria-disabled')).toBe('true')
+    await press(name)
+  }
+  expect(box('Ask privately')).toBeFalsy()
+  expect(host.querySelector('aside[aria-label="Private conversations"]')).toBeNull()
   // It ended for this person, and an ordinary channel goes on.
   service.offered = service.offered.filter((method) => !method.startsWith('groups.private.'))
   service.held.get('p-prices')!.members = []
@@ -607,6 +627,7 @@ it('takes everything private away at once when access changed, and brings back o
   await until(() => expect(sent('groups.features').length).toBeGreaterThan(1))
   expect(branches()).toEqual([])
   expect(text()).not.toContain('3.60 a unit.')
+  expect(['Private', 'Private conversations'].filter((name) => button(name))).toEqual([])
   expect(box('Message #design')).toBeTruthy()
   expect(open).toEqual([])
 })
@@ -628,7 +649,7 @@ it('keeps a locked draft locked in a Group without private conversations, and sa
   expect([open, sent('groups.private.start')]).toEqual([[], []])
 })
 
-it('shows picked bot mentions in an existing private conversation and lets Keep as text keep the reply and words', async () => {
+it('shows a picked bot in the box of a private conversation, and asks it with the reply', async () => {
   await start('priya')
   await until(() => expect(replies()).toBeTruthy())
   await openReplies()
@@ -641,12 +662,10 @@ it('shows picked bot mentions in an existing private conversation and lets Keep 
     const { chat: profileChat, view } = useGroupsStore.getState()
     profileChat!.edit(view!, '@Ledger check', { start: 0, end: 7, botId: 'ledger' }, 'p-prices')
   })
-  await until(() => expect(area.textContent).toContain('Mentioning @Ledger'))
-  await press('Keep as text')
-  await until(() => expect(area.textContent).not.toContain('Mentioning @Ledger'))
+  await until(() => expect(area.querySelector('.composer-name')?.textContent).toBe('@Ledger'))
   expect(area.querySelector('.composer-reply-text')!.textContent).toBe(quoted)
   expect(box('Reply privately')!.value).toBe('@Ledger check')
   await enter('Reply privately')
-  await until(() => expect(sent('groups.private.send')).toMatchObject([{ conversationId: 'p-prices', mentions: [] }]))
+  await until(() => expect(sent('groups.private.send')).toMatchObject([{ conversationId: 'p-prices', mentions: ['ledger'] }]))
   expect(open).toEqual([])
 })

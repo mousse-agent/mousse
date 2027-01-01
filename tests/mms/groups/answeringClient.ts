@@ -57,7 +57,7 @@ export class AnsweringClients {
     if (op === 'hello') return { result: { version: 2, capabilities: [...spaces.operations.filter((one) => one !== GUARDED), ...(this.client ? [GUARDED] : [])] } }
     this.asked.push(op)
     if (this.away) return { error: 'unavailable' }
-    if (op === 'groups.watch') return { result: { groupId: input.groupId, channels: input.channelIds!.map((channelId) => ({ channelId, head: '0' })) } }
+    if (op === 'groups.watch') return { result: { groupId: input.groupId, channels: input.channelIds!.map((channelId) => ({ channelId, place: 'p', head: '0' })) } }
     if (op === 'groups.unwatch') return { result: { groupId: input.groupId, unwatched: false } }
     if (this.silent) return { error: 'unavailable' }
     return { result: { groupId: input.groupId, methods: ['groups.rights.read', ...(this.server ? [GUARDED] : [])] } }

@@ -154,8 +154,11 @@ const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 const pageHidden = () => typeof document !== 'undefined' && document.hidden
 
-/** This app is too old for a Group: what a channel says of it. */
-export const BEHIND = { update_required: 'This Group needs a newer version of Mousse.' }
+/** One side is too old for the other: what a channel says of it. */
+export const BEHIND = {
+  update_required: 'This Group needs a newer version of Mousse.',
+  server_update_required: "This Group's server needs an update."
+}
 export type Behind = keyof typeof BEHIND
 export const isBehind = (code: unknown): code is Behind => typeof code === 'string' && Object.hasOwn(BEHIND, code)
 
@@ -195,8 +198,7 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: 'This Group changed while opening.', retryable: true, denied: false, malformed: false }
   if (code === 'storage_unavailable')
     return { message: 'Local Group storage is unavailable right now.', retryable: true, denied: false, malformed: false }
-  if (isBehind(code))
-    return { message: BEHIND[code], retryable: false, denied: false, malformed: false }
+  if (isBehind(code)) return { message: BEHIND[code], retryable: code === 'server_update_required', denied: false, malformed: false }
   return { message: 'Could not open this channel.', retryable: false, denied: false, malformed: false }
 }
 
@@ -206,6 +208,7 @@ const SHORT: Record<string, string> = {
   pass_expired: 'Check the clock',
   access_denied: 'No access',
   update_required: 'Update Mousse',
+  server_update_required: 'Needs an update',
   unavailable: 'No answer',
   timeout: 'No answer',
   no_capacity: 'Not ready',
@@ -521,8 +524,6 @@ export interface GroupsState {
   words: number
   /** Counts what of that can lift a refusal: the list of Groups changed, or the live connection is back. */
   openings: number
-  /** Channels without live updates until their Group's server is updated, by Group. */
-  notLive: ReadonlyMap<string, ReadonlySet<string>>
   /**
    * mousse-spaces#152 (docs/groups-wire-caps.md): what a message may go past, by Group, as its live watch says
    * (`groupMentionsFit`). Any other Group, or one whose watch ended, keeps the old limits.
@@ -530,7 +531,7 @@ export interface GroupsState {
   limits: ReadonlyMap<string, GroupLimits>
   /** Whether every enrolled device of this owner reads approval cards or personal-bot text past old caps, by Group. */
   uncapped: ReadonlyMap<string, GroupUncapped>
-  /** The Groups whose live updates wait for an update of this app, until those start again. */
+  /** The Groups whose live updates wait for an update, of their server or of this app, until those start again. */
   behind: ReadonlyMap<string, Behind>
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
@@ -617,7 +618,6 @@ const initial = {
   transferSignal: 0,
   words: 0,
   openings: 0,
-  notLive: new Map(),
   limits: new Map(),
   uncapped: new Map(),
   behind: new Map(),
@@ -1089,11 +1089,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       redirect(target, groups)
     }
     const chat = get().chat
+    // Its messages first: they wait for no answer about who else reads them, or what may be done there.
+    const show = group.discovered ? undefined : chat?.history.first(group, channel.channelId, () => reading, () => !!port.online() && current())
     let readingDetails = true
     // The Group answered and refused only this channel: that is about the channel, not a moment's refusal of the device.
     let channelRefused = false
+    const reading = port['groups.info']({ groupId })
     try {
-      const reading = port['groups.info']({ groupId })
       const [info, detail] = await Promise.all([
         reading,
         port['groups.channels.info']({ groupId, channelId: channel.channelId, shown: true }).catch(async (error) => {
@@ -1129,6 +1131,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         panel === 'invite'
           ? !canInvite(view.group) || (!!before && before.group.myMemberId !== view.group.myMemberId)
           : editor(panel) && !!before && before.group.revision !== view.group.revision
+      // The settings stand in its place: whoever comes back from them reads it as it is then.
+      if (panel !== 'group') show?.(view)
       set({
         target,
         view,

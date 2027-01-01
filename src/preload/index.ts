@@ -439,6 +439,12 @@ const api = {
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
+    /** An edit or a removal of a message goes on, or got its answer: they are read again (`groups.changes.list`). */
+    onGroupChanges: (cb: (what: { profileId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)
+      ipcRenderer.on('groups:changes', handler)
+      return () => ipcRenderer.removeListener('groups:changes', handler)
+    },
     /** Kept Group messages were deleted: this window drops them too. */
     onGroupsForgotten: (cb: (what: import('../shared/groups').GroupForgotten & { profileId: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)
@@ -2104,7 +2110,7 @@ const api = {
       return () => ipcRenderer.removeListener('notifications:openBot', handler)
     },
     /** A Group message's notification was clicked: open its channel, and the private conversation it is in. */
-    onOpenGroup: (cb: (at: { groupId: string; channelId: string; conversationId?: string }) => void): (() => void) => {
+    onOpenGroup: (cb: (at: { groupId: string; channelId: string; conversationId?: string; parentId?: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, at: Parameters<typeof cb>[0]) => cb(at)
       ipcRenderer.on('notifications:openGroup', handler)
       return () => ipcRenderer.removeListener('notifications:openGroup', handler)

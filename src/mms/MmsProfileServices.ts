@@ -210,6 +210,9 @@ import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
 import { StagedFiles } from './groups/files/stagedFiles'
+import { GroupPictures } from './groups/pictures/groupPictures'
+import { MousseIdPicture } from './groups/pictures/mainPicture'
+import { MessageChanges } from './groups/messageChanges'
 import { UnsentMessages } from './groups/unsentMessages'
 import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/computerPersonalClient'
 import { HostedGroups } from './groups/hosted/HostedGroups'
@@ -2093,12 +2096,14 @@ export class MmsProfileServices {
         this.scheduled.channels.ready()
         this.groupSetups?.ready()
       }
+      if (reason === 'list') this.groups?.pictures?.wake()
       this.accountDevices?.handleGroupChanged(reason)
       this.events.emit({
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
       })
     })
+    this.groups.onAnswers = (groupId) => this.groupResponders.reached(groupId)
     this.platform.onDispose(() => this.groups.close())
     if (this.personalBots && opts?.groupCalendarOwner && opts.groupCalendarJobs)
       this.platform.onDispose(bindCalendarWorker(this.groups, opts.groupCalendarJobs))
@@ -2136,12 +2141,26 @@ export class MmsProfileServices {
         return { skills, calendars: [], enabled: ['answer', 'private_answers'] }
       }
     })
-    const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
+    const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')), undefined, new MessageVault(join(this.homeDir, 'groups', 'pictures')))
     this.groups.setMessageCache(groupMessages)
+    const groupPictures = new GroupPictures(this.groups, groupMessages, new MousseIdPicture(this.netEngine.plus, (op, fields) => this.netEngine.helperRequest(op, fields)))
+    this.groups.pictures = groupPictures
+    groupMessages.onListed = (groupId) => groupPictures.listed(groupId)
+    this.platform.onDispose(this.netEngine.plus.onPicture(() => groupPictures.again()))
+    this.platform.onDispose(this.netEngine.plus.account.onChange(() => {
+      if (groupPictures.waitsForId) groupPictures.wake()
+    }))
     const unsentGroupMessages = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
     const stagedGroupFiles = new StagedFiles(join(this.homeDir, 'groups', 'unsent-files'), this.profileId, () => this.managedHosted?.groupsOwner(), () => unsentGroupMessages.files())
     unsentGroupMessages.onFilesDone = (fileIds) => stagedGroupFiles.remove(fileIds)
     this.groups.unsent = unsentGroupMessages
+    this.groups.changes = new MessageChanges(
+      join(this.homeDir, 'groups', 'changes'),
+      this.profileId,
+      () => this.managedHosted?.groupsOwner(),
+      (change, still) => this.groups.change(change, still),
+      () => this.events.emit({ channel: 'protocol:event', data: { type: 'ui.notify', data: { kind: 'groups.changes', profileId: this.profileId } } })
+    )
     this.groups.files = stagedGroupFiles
     // What an earlier version wrote must not stay readable.
     this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
@@ -2378,6 +2397,7 @@ export class MmsProfileServices {
       this.channelHandoffs.stop()
       void this.groupSetups?.stop()
       groupMessages.setAccount(linked ? account : null)
+      groupPictures.again()
       void managedHosted.onLinkChanged(gen, linked, account).then(() => {
         if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen) {
           this.groupResponders.start()

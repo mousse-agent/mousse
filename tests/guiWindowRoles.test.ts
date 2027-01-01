@@ -11,6 +11,7 @@ import { MmsProtocolError } from '../src/mms/protocol/client'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 import type { MousseAPI } from '../src/preload'
 import type { PasteResult, UndoResult } from '../src/shared/pillTextDelivery'
+import { wireEvent, wireMessage } from './fixtures/groups/messages'
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
 const electron = vi.hoisted(() => ({
@@ -673,19 +674,21 @@ describe('a voice chat speaks its replies instead of alerting', () => {
 describe('a message in a Group', () => {
   const at = { groupId: 'a'.repeat(32), channelId: 'b'.repeat(32) }
   let head: number
+  const latest = () => wireMessage({ sequence: String(head), memberId: 'ana', text: 'hello' })
   beforeEach(() => {
     head = 0
     completedChannels.sound = true
     request.mockImplementation(async (method: string, _params: unknown): Promise<any> => {
-      if (method === 'groups.capabilities') return { capabilities: ['groups.history', 'groups.messages.meta'] }
+      if (method === 'groups.capabilities') return { capabilities: ['groups.messages.get'] }
       if (method === 'groups.channels.info') return { name: 'general', muted: false, unread: 1 }
-      if (method === 'groups.history') return { messages: [{ sequence: String(head), memberId: 'ana', text: 'hello' }] }
+      if (method === 'groups.messages.get') return { messages: [latest()], gone: [] }
       if (method === 'groups.info') return { name: 'Design', myMemberId: 'me', members: [], bots: [], channels: [{ channelId: at.channelId, unread: 1 }] }
       return { connection: senderContext.getStore() }
     })
   })
   const hear = async (senderId = 1) => {
-    bus.emit('window-connection-event', { senderId, event: { type: 'groups.watch', profileId: 'profile', data: { ...at, reason: 'message', head: String(++head) } } })
+    const known = String(head++)
+    bus.emit('window-connection-event', { senderId, event: { type: 'groups.watch', profileId: 'profile', data: { ...wireEvent(at, latest()), known } } })
     await new Promise((resolve) => setTimeout(resolve))
   }
 
@@ -883,7 +886,7 @@ describe('a message in a Group', () => {
     const answer = request.getMockImplementation()!
     const text = Promise.withResolvers<void>()
     request.mockImplementation(async (method: string, params: unknown): Promise<any> => {
-      if (method === 'groups.history') await text.promise
+      if (method === 'groups.messages.get') await text.promise
       return answer(method, params)
     })
     await hear()

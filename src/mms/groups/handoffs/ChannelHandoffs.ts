@@ -116,8 +116,6 @@ const MOST_ORIGINS = 1000
 const ASK_MS = 24 * 60 * 60_000
 const DECIDE_MS = 60_000
 const WRITE_MS = 2 * 60_000
-/** A cursor past the head reads the newest messages, and marks nothing as read. */
-const NEWEST = String(0x7fffffffffffffffn)
 /** An answer that was never posted. */
 const HELD_MS = 24 * 60 * 60_000
 const RETRY_MS = 3_000
@@ -760,10 +758,10 @@ export class ChannelHandoffs {
   private async write(groupId: string, hand: Hand, { id, to }: Item, info: GroupInfo, still: () => boolean): Promise<void> {
     const question = this.questions.get(hand.id)?.text
     if (question === undefined) throw new Refused('Mousse was restarted before it was written')
-    const history = await earlierMessages({ groupId, channelId: to.channelId, before: NEWEST }, info, hand.from.botId,
+    const history = await earlierMessages({ groupId, channelId: to.channelId }, info, hand.from.botId,
       (input) => this.deps.groups.call('groups.history', input, undefined, false, { still }))
     if (!still()) throw refusal('withdrawn')
-    const said = await this.deps.write(groupId, hand.from.botId, writingOf(info, to.botId, question, history), AbortSignal.timeout(WRITE_MS))
+    const said = await this.deps.write(groupId, hand.from.botId, writingOf(info, to.botId, question, history?.text), AbortSignal.timeout(WRITE_MS))
     if (said === undefined) throw refusal('unavailable')
     if (isNothing(said) || !isGroupMessageText(said)) throw new Refused('there was no work for it in the question')
     this.edit(groupId, (kept) => {

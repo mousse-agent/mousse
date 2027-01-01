@@ -17,7 +17,8 @@ vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ Markdo
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 const { GroupConversation, lastOwnWords, quotedMessage } = await import('../../src/renderer/components/groups/GroupConversation')
 const { SelectionReplyButton } = await import('../../src/renderer/components/SelectionReplyButton')
-const { draftReply, draftText } = await import('../../src/renderer/components/groups/groupMentions')
+const { draftText } = await import('../../src/renderer/components/groups/groupMentions')
+const { openReplies, useReplies } = await import('../../src/renderer/stores/groupReplies')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
@@ -40,11 +41,11 @@ function Window({ id }: { id: string }) {
     view && chat ? createElement('section', { className: 'chat-conversation' }, createElement(GroupConversation, { chat, view })) : null,
     createElement(SelectionReplyButton))
 }
-async function open(...more: { messageId: string; sequence: string; memberId: string; text: string }[]) {
+async function open(...more: { messageId: string; memberId: string; text: string }[]) {
   const api = atlas()
-  const sample = atlasChat(api, { messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: SAID }, ...more] })
+  const sample = atlasChat(api, { messages: [{ messageId: 'm1', memberId: 'sam', text: SAID }, ...more] })
   const bots = fakeBots()
-  installPreload(bots, { platformRequest: { request: sample.request } })
+  installPreload(bots, { platformRequest: { request: sample.request }, chats: sample.chats })
   setBotsClient(bots.client)
   await act(async () => {
     const id = `gestures-${++profile}`
@@ -83,10 +84,7 @@ const replyToPart = async () => {
   await act(async () => document.querySelector<HTMLElement>('[aria-label="Reply to the selected text"]')!.click())
   await frames()
 }
-const replyingTo = () => {
-  const { chat, view } = useGroupsStore.getState()
-  return draftReply(chat!.store.getState().drafts.get(chat!.key(view!)))
-}
+const replyingTo = () => useReplies.getState().at?.messageId
 async function doubleClick(target: Element, { from = [450, 120], ...init }: MouseEventInit & { from?: [number, number] } = {}) {
   const at = { bubbles: true, cancelable: true, clientX: 450, clientY: 120, ...init }
   act(() => {
@@ -108,6 +106,7 @@ afterEach(() => {
   host.remove()
   window.getSelection()?.removeAllRanges()
   useGroupsStore.getState().activate(null)
+  openReplies(undefined)
   setBotsClient(null)
 })
 
@@ -186,25 +185,26 @@ it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
   await open()
   await select(words(), 'line.')
   await doubleClick(target(), init)
-  expect(replyingTo()).toEqual(replies ? { messageId: 'm1', sender: 'Sam', text: SAID } : undefined)
+  expect(replyingTo()).toBe(replies ? 'm1' : undefined)
   expect(draft()).toBe('')
   // One or the other: the reply, or the selected word with its bar.
   expect(window.getSelection()!.toString()).toBe(replies ? '' : 'line.')
   expect(barButtons().length > 0).toBe(!replies)
 })
 
-it('a message with marks shows without them, is replied to without them, and is copied as written', async () => {
+it('a message with marks shows without them, is named without them, and is copied as written', async () => {
   const written = 'Use **draft_v2_final**,\nnot `v1`'
   const copied = vi.fn(async () => undefined)
   vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText: copied } }))
   try {
-    await open({ messageId: 'm2', sequence: '2', memberId: 'sam', text: written })
+    await open({ messageId: 'm2', memberId: 'sam', text: written })
     const second = host.querySelector<HTMLElement>('[data-message-id="m2"]')!
     expect(second.querySelector('.group-message-text')!.textContent).toBe('Use draft_v2_final,\nnot v1')
+    expect(second.getAttribute('aria-label')).toMatch(/^Sam, .*, Use draft_v2_final, not v1$/)
     await act(async () => second.querySelector<HTMLElement>('[aria-label^="Copy"]')!.click())
     expect(copied.mock.calls).toEqual([[written]])
     await act(async () => second.querySelector<HTMLElement>('[aria-label^="Reply"]')!.click())
-    expect(replyingTo()).toEqual({ messageId: 'm2', sender: 'Sam', text: 'Use draft_v2_final, not v1' })
+    expect(replyingTo()).toBe('m2')
   } finally {
     vi.unstubAllGlobals()
   }

@@ -38,10 +38,13 @@ const GROUP_TURN_NODE_PREFIX = 'group-'
 export function isGroupTurnKey(key: string): boolean {
   return key.startsWith(BOT_MESSAGE_KEY_PREFIX + GROUP_TURN_NODE_PREFIX)
 }
-/** Who asked what where, of a Group turn's key (`BotEngine.answerInGroup`). Undefined for any other key. */
-export function groupTurnOf(key: string): { groupId: string; memberId: string; groupBotId: string; messageId: string } | undefined {
-  const found = /^botmsg:group-([0-9a-f]{32}):([0-9a-f]{32}):([0-9a-f]{32})-([0-9a-f]{32})-/.exec(key)
-  return found ? { groupId: found[1]!, memberId: found[2]!, groupBotId: found[3]!, messageId: found[4]! } : undefined
+/**
+ * Who asked what where, and in which of its words, of a Group turn's key (`BotEngine.answerInGroup`). Undefined for any
+ * other key. One from before a question could be edited names no version: it has its first words.
+ */
+export function groupTurnOf(key: string): { groupId: string; memberId: string; groupBotId: string; messageId: string; version: string } | undefined {
+  const found = /^botmsg:group-([0-9a-f]{32}):([0-9a-f]{32}):([0-9a-f]{32})-([0-9a-f]{32})-(?:([0-9a-f]+)-)?act_/.exec(key)
+  return found ? { groupId: found[1]!, memberId: found[2]!, groupBotId: found[3]!, messageId: found[4]!, version: found[5] ?? '0' } : undefined
 }
 /**
  * Whether a turn is the copy that Resume of an earlier build made of a Group's turn a usage limit had ended, as one of

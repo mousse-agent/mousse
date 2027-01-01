@@ -53,28 +53,39 @@ loopback address still cannot issue a link.
 
 ## Reading and sending
 
-- A channel opened for the first time shows the latest page of up to 12 messages.
-  Opened again, also after a restart, it shows the messages this computer kept at
-  once and reads only what came after them. The composer opens once the server
-  answered.
-- Scrolling up near the first message shown reads the page of up to 12 messages before it
+A message has one shape everywhere (`GroupMessage` in `src/shared/groupMessages.ts`): on a page, asked for by its ID, and
+live. It always comes whole, as it stands now, with who reacted, how many replies it has and what was chosen as its
+answer. Each change in a channel moves the channel's `clock`, and the message carries the clock of its last change. So
+there is one rule, and it is in one file (`src/shared/groupCopy.ts`): the state with the higher clock takes the place of
+the other one, and nothing is ever joined together from parts. MMS keeps its copy with it, and so does every window.
+
+- A channel shows its latest page of messages. Opened again, also after a restart, it shows the messages this computer
+  kept at once. The composer opens once the server answered.
+- Scrolling up near the first message shown reads the page before it
   (`groups.history`, `groupEarlier.ts`), and so on up to the first message, or to what
   retention removed. There is no limit to how many a window shows. Only the reader asks:
   one page at a time, and a page that failed waits for Retry. A channel that is not on
   screen keeps its newest 240 messages in the window.
-- A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
-  every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
-  connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
-  once: new messages, how far the Group was read elsewhere, its details if its revision changed, and its unread counts
-  if another of its channels has new messages. After access was refused twice within a minute, Mousse waits until the
-  list of Groups changes or the window comes back.
-- MMS keeps what it saw last of each watched Group. With a client that offers `groups.watch.resume` it goes on from
-  there when it renews a pass or adds a new channel, so nothing in between is missed. An older client watches the first
-  8 channels; the others are read when they are opened and when the window comes back.
-- A server without `watch-resume` takes 8 channels in a watch, and 8 watches from everyone together, so a Group with more
-  can't be live as a whole there. The channel on screen always is: opening another one moves the watch to it. The others
-  are marked in the list as not live until the server is updated (`notLive`). Its restart ends the watch, and the next
-  one covers them all.
+- A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring the new and changed
+  messages of every channel of the Group, however many there are, and how far this person read on any device. Nothing is
+  asked for a message that came live, and nothing is read on a timer. When they stop, only the connection is tried again,
+  with growing pauses of up to 30 seconds. A fault of the server (a full disk) or a pass that ran out stops them like a
+  lost connection: the Group and what is kept of it stay. Only `access_denied` takes them away.
+- Each live update says its `place`: how far the channel has come with it. MMS keeps the place beside the messages it
+  keeps, and a watch starts from there, also after a restart. So what came meanwhile is told, and nothing is missed. A
+  window hears from which place each channel goes on (`coverage`). One that shows it from another place reads its latest
+  page again, and starts over from it. When the server went back to an earlier state (a backup), it says so, and
+  everything kept of its channels goes.
+- A page and the live updates can cross. A page that is older than what came live is brought up to it when the changes
+  are still at hand, and is asked for again otherwise. A page has every message of its part, so one that is held there
+  and is not on the page is gone.
+- Once the live updates are back, the details of the Group are read if its revision changed, and its unread counts if
+  another of its channels has new messages. After access was refused twice within a minute, Mousse waits until the list
+  of Groups changes or the window comes back.
+- When the server of a Group is too old for this app, its live updates are refused with `server_update_required`. Its row
+  says "Needs an update" and the channel that its server needs one. What this computer kept of it stays shown. A message
+  waits as long as it takes and goes out by itself after the update. When this app is the older side (`update_required`),
+  the row says "Update Mousse". Both end by themselves when the live updates start.
 - A window also watches the listed Groups it does not show (`src/renderer/stores/otherGroups.ts`), one after another and
   after the one on screen. Each word about one has its unread counts read once.
 - An open ownership offer is looked at when a message arrives, and once when its time is over.
@@ -85,21 +96,30 @@ loopback address still cannot issue a link.
   Groups changed, the person comes back to the window, or presses **Retry**. The service says so once when its client
   runs again, a request slot is free, a live connection to that Group was made, or Plus answered. When a read fails
   although the live connection seems to work, that connection is made again once.
+- A Group whose server gives no answer comes back by itself, also when Mousse was started meanwhile and no channel is
+  open. The list shows it as "No answer". The service asks for it (`src/mms/groups/silentGroups.ts`) after pauses of an
+  eighth of the time it is silent, between 2 seconds and a minute: at most 15 seconds late after 2 minutes, a minute late
+  after a day. One timer asks for one Group at a time, however many fell silent together. A server that does not even refuse
+  is asked less often, as the client does one request after the other. The first answer, also to another request, has the
+  windows list their Groups again and that Group's bots try at once. A Group taken from the person, and one that needs an
+  update, are not asked for.
 - A broken connection is tried again with growing pauses too: the client process, and the live connection to a Group.
-- Reading a channel marks it as read. While nobody can see the window it reads none, and says so (`groups.away`), so that
+- Opening a channel marks it as read, and so does a message that comes while it is on screen (`groups.messages.read`). While nobody can see the window it reads none, and says so (`groups.away`), so that
   a read of it that still waits in the service is not sent either. It reads once when it shows again. A page says it as
   it starts too: one that was loaded again keeps the connection on which the page before said that it was hidden.
 - A new message shows a system notification with its Group, channel, writer and first words (`GroupAlerts` in
   `src/main/notifications/groupAlerts.ts`). It follows the live updates of the windows, so there is none while no window
-  is open, and none for what came before. Its text is read with `groups.history`, which marks nothing as read. There is
+  is open, and none for what came before. The message is asked for once more by its ID, so the words are those it has now. There is
   none for your own messages, a muted channel (also when muted here while the message is being read), one you already read on any device, or the channel on screen in a focused
   window. **Settings → General → Group messages** switches them all off. A window whose profile had Groups connects to
   them at start, without waiting for Chats to be opened.
-- More new messages than one page holds are read as up to four older pages. If that
-  does not close the gap, the channel starts over at the latest page.
+- A channel opens with its messages first (`first` in `src/renderer/stores/groupHistory.ts`). They are asked for before
+  anything else about it and show as soon as everybody who wrote them has a name. Who can read it, what works there,
+  counts, bots and reactions follow. Nothing can be sent or changed there before its details came.
 - The message being read stays in place when others arrive or are removed. New
   messages scroll into view only at the end of the channel, or after sending one
-  from this window.
+  from this window. After the connection was lost the channel is read again, and who had scrolled up stays there: it is
+  read from a little above that message on, page by page, however much came meanwhile.
 - A message shows as formatted text (Markdown): bold, italic, struck out, code, lists,
   quotes, links and tables. Marks nobody means as such stay as typed, such as
   `my_file_v2.pdf`, `5*3*2`, `24. December` and `>5`. Copy gives the words as they were
@@ -135,8 +155,10 @@ loopback address still cannot issue a link.
   messages** below the Groups, to copy or remove. They never move to another Group, nor to
   a new membership in the same one.
   A message given up in a channel that is not open shows a notice.
-- When this Mousse is too old for a Group (`update_required` from its live updates), the open channel and its row say so,
-  and its messages are not given up: they wait for the update as long as it takes.
+- A message refused because the Group's server needs an update is not given up, nor are those written after it in its
+  channel, however long that and the update take.
+- The same holds when this Mousse is too old for the Group (`update_required` from its live updates). The open channel and
+  the Group's row say which side needs the update.
 - The server's copy replaces a pending message by its message ID. If the receipt is lost,
   the Groups client checks the messages it reads against the IDs it saved before sending.
   A match confirms delivery even if the original send later times out. The same words
@@ -195,6 +217,105 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
   before if that one is back, also after a switch of profile, and to nobody otherwise: the app then
   says that a message may not have been sent. After a lost connection such a message needs **Retry**.
 
+### Naming people, bots and everyone
+
+Type `@` in a message box for one list of the people who can read the channel and the bots in it. Whose name fits best comes
+first, then who wrote there last. You are not in it yourself, and it shows the best 50. Typing goes on into a second
+name, as in "@anna b". Enter, Tab or a click picks. The name is then marked in the box, as it will be in the message: with
+the face, in its colour. Change a letter of it and it is only a word.
+
+- A person is also named when you type the whole name and go on, as long as nobody else there has that name. A bot is not:
+  it starts to work when it is named, so only a pick asks it. A pasted name names nobody.
+- `@channel` stands for everyone who can read the channel. It is offered only in the channel's own box: a reply is not
+  seen by all of them, and an edit tells nobody. `@here` is shown when another app sends it, and offered once Mousse
+  can show who is online.
+- A message that names you, or everyone, stands out in the channel, and your name in it reads "@You".
+- Who is named under a message follows its replies from then on, and they count as unread.
+- Every new message has a notification. When several come at once there is one for the newest, and one more for each that
+  names you. A muted channel stays silent, also when you are named there.
+- In a private conversation only bots are offered. Who reads it is said above its box.
+
+The names go beside the words as IDs (`mentions`, `people`, `everyone`), so a name can change later. The code is in
+`src/renderer/components/groups/useGroupMentions.tsx` and `groupMentions.ts`.
+
+### Pictures of people
+
+A person with a picture has it wherever Groups show them, and everybody in the Group sees the same one. Without one it is
+their letter in its colour.
+
+- **The picture of your Mousse ID** is in every Group by itself, also after you change it. Whoever never chose one there
+  has none here: the coloured swirl Mousse ID shows then says nothing.
+- **Another one for one Group:** press your own picture or name there, then **Another picture for this Group**. Mousse takes
+  the middle square of the file you choose, at most 256 pixels wide. It stays when the Mousse ID gets a new picture.
+  **Back to my main picture** follows the Mousse ID again. Without a Mousse ID picture it says **Remove picture**.
+- It shows at once, and the picture from before is back if the Group doesn't take it. The card says why.
+- A Group whose server is from before pictures shows letters, and your card there offers nothing.
+
+How it works (`src/mms/groups/pictures/`):
+
+- Each device sees to it that the Groups have the Mousse ID's picture. In a Group, your own row says whose Mousse ID the
+  picture there follows (`follows`), and nothing when you chose it for that Group. A device changes a picture only from
+  what the Group and Mousse ID say at that moment, never because the Group's picture changed. So two devices don't undo
+  each other's work, and one that was off for long brings no old picture back.
+- `groups.info` names each picture by the SHA-256 of its bytes. Mousse asks for one when a face comes into sight, once,
+  and after everything else the Groups client is asked: a message waits for one picture at most.
+- Pictures are kept in the profile's `groups/pictures` folder, encrypted like the messages. The 40 people who wrote last in
+  a channel come with its kept messages, so it opens with faces. One goes when nobody in your Groups has it any more, with
+  its Group, and with the account. Without an OS vault they are in memory only.
+
+### Reacting
+
+**Add reaction** on a message has six emoji and every other one behind **+**. You can put on as many as you like. Press one
+that is there to join it, or to take yours away. After the last one is a button for another.
+
+- Point at an emoji, or go to it with Tab, to see who it was: you first, then the others in the order they came. A long
+  list scrolls under the pointer. A screen reader reads up to 60 names and then how many more there are.
+- It shows at once and goes to the server right after. When that fails, what the server has shows again, and Mousse says
+  so. It is never sent again by itself (`src/renderer/stores/groupReactions.ts`).
+- Nobody is alerted and nothing becomes unread. Bots don't react and aren't told.
+
+### Editing and deleting
+
+**More** on a message has **Edit** and **Delete for everyone**. `E` on a message edits it, and so does Up in an empty
+box, for your last message. You edit what you wrote. You delete that, what your bots wrote, and as an owner or admin any
+message. The Group's server decides (`groups.messages.edit`, `groups.messages.remove`).
+
+- The words are changed where they stand, and say "(edited)" with the time after them. Nobody is alerted, nothing
+  becomes unread, and a bot named in an edit is not asked, which the box says. It says too that a person you add is not told.
+- A deleted message goes for everyone at once, with its files and reactions. Where others replied, "Message removed"
+  stays over the replies. Whoever deleted their own message sees "You removed a message" with **Write it again**, which
+  puts the words, whom they name and the files back into the box. Only the window it was deleted in has them, in
+  memory: files are read before the removal goes out, for up to 10 seconds. A copy
+  somebody made, and a device that never comes back online, keep what they have.
+- Both show at once and are with MMS from then on (`src/mms/groups/messageChanges.ts`), in the profile's
+  `groups/changes` folder, encrypted by the OS vault like an unsent message. Each keeps its ID and goes out again with it
+  after growing pauses of up to 5 minutes, also after a restart, until the server says what became of it. A small clock
+  says that it is on its way. An edit follows the one before it, and a deletion drops the edits that wait.
+- Nothing is overwritten unseen. An edit names the version its writer had in front of them (`seen`). When another device
+  was faster, its words stand, and yours are in the box under them. **Save** then puts yours in their place. A press
+  within 0.7 seconds after other words came is not taken for that.
+- An edit that is refused, or whose message was deleted meanwhile, comes back the same way, or over the channel's box
+  with **Write it again**. Its words stay with MMS until they are saved again or let go of.
+
+### The answer to a question
+
+When you asked something, each reply to it has **Use this answer** over its top right corner. So has a bot's answer that
+stands among the channel's messages. What you choose shows under your question with its own words and files, whose it is
+and who chose it, and the reply says "Chosen by you". Only the person who asked can choose. No bot, vote or emoji does.
+The Group's server decides (`groups.messages.answer`).
+
+- Press the answer to go to the reply. Replies before it that are not loaded yet are read first. A long answer shows its
+  first lines and **Show more**, and up to six of its files. Over the replies, where it stands itself, one line names it.
+- Choose another reply to put it in its place. **More**, then **Take the answer back** leaves the question without one.
+- When the reply is edited, the question says "Answer changed" and shows none of its words until you choose again. When
+  it is deleted, the question says "The answer was removed".
+- A choice names the version of the reply you had in front of you. When its writer was faster, nothing is chosen: the
+  reply shows its new words, "Changed before you chose it" and the button.
+- It shows at once and is kept until the server answers, like an edit (`messageChanges.ts`). A choice made while another
+  one waits takes its place.
+- The person who wrote the chosen reply gets a notification (`src/main/notifications/groupAlerts.ts`), unless they are
+  looking at the channel or muted it. Nothing becomes unread, and nobody else is told.
+
 ## Group settings
 
 In Chats, use **…** next to a Group for invitations, channels, people, bots and settings. Select the Group name
@@ -230,10 +351,11 @@ actions you can use. For settings specific to one channel, open **Channel info**
 
 Everyone in the channel can read the answer, which can be several messages. The selected model runs on the bot owner’s
 account. It receives the bot’s instructions, the message that addressed it with its files, and the channel's latest
-messages before that one (`earlierMessages.ts`: up to 40, or 32 KiB), without tools, personal memory, other files or
-private conversations. These go to that model's provider too. They are read as the bot's owner, who must be in the
-channel, never from another channel, and mark nothing as read. The bot is told when older ones were left out or when they
-could not be read. Only a personal bot that its own owner asks has tools
+messages before that one (`earlierMessages.ts`: up to 40, or 32 KiB), each as it stands now, without tools, personal
+memory, other files or private conversations. Asked in the replies to a message, it gets that message and its replies
+first, then the channel's, and answers there. These go to that model's provider too. They are read as the bot's owner,
+who must be in the channel, never from another channel, and mark nothing as read. The bot is told when older ones were
+left out or when they could not be read. Only a personal bot that its own owner asks has tools
 ([below](#tools-of-a-personal-bot)). The picker lists channel bots. Who can ask it is part of the Group, and the
 Group's server checks it before an answer is posted. A bot can appear in #general even when set up for a
 different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
@@ -304,13 +426,34 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
 The bot can catch up on mentions made while Mousse was closed. A personal bot can't: each start of Mousse is a new
-login of its owner, so it goes on from the latest message and drops an answer that was not finished. Saving new settings or resuming starts
+login of its owner, so it goes on from the latest message and drops an answer that was not finished. When the Group's
+server is off as Mousse starts, that is the latest message at the time the server is back. Bots that wait for a server
+try again after pauses of up to 5 minutes, and at once when it answers anybody here. Saving new settings or resuming starts
 from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
 quitting or the bot may run again at startup.
 
 While a Group changes, it can be impossible to tell for a moment whether somebody may ask a personal bot. Such a question
 is asked about again for up to 30 seconds. It is answered only with a clear yes now, and only when the bot's permissions are
 still the version that an earlier answer rested on, so an edit made after the question never lets it in. A no ends it at once.
+
+### When a question changes
+
+A bot answers a question once, and only as it stands (`GroupResponders.ts`). Each answer names the version of the words the
+bot read, and the Group's server takes it for no others.
+
+- **Edited while the bot works:** what it wrote is thrown away and it reads the question again, if the new words still
+  name it. The same when an earlier message it was given is edited or removed.
+- **Removed:** nothing more is posted, also of an answer in several messages. After an edit the rest of those still comes.
+- **Edited after the answer:** no bot starts. The answer says "Answered before the question was edited".
+- **Asked by another bot:** all this goes for the message it began with too.
+- **What a bot does outside the Group** (a tool of an MCP server or an extension that doesn't only read): right before each
+  call the Group is asked whether the question still stands. If not, nothing is sent, and after an edit the bot starts
+  again. Once something was done for the words it read, the bot does nothing more after an edit, and the answer is
+  posted, so everyone reads what was done. If the Group can't be asked, nothing is sent.
+- **An answer that was on its way when Mousse was updated** is asked for first. If the Group has it, that was the answer, and
+  only its missing messages follow. If not, the question is answered anew.
+- **A server restored from a backup** numbers questions again from lower on. A bot keeps the `place` the server gave it, not
+  a number, so it hears every question asked since.
 
 ### Tools of a personal bot
 
@@ -328,9 +471,9 @@ as below.
   It can't ask for more there either: no permission card appears for it.
 - **A tool that asks first** works only while the owner is alone in the Group. Its card, with the exact call and where it
   was asked, is in the owner's chat with the bot, and the Group is told only that it waits there. **Send** checks the
-  Group again, and once more right before the call leaves: if someone joined, or the bot or the owner's right to ask it
-  is gone, nothing is sent and the card says so. If the Group can't be checked, the card stays. What the tool answers is
-  told in the owner's chat, never in the Group. An answer that is cut off takes its card back.
+  Group again, and once more right before the call leaves: if someone joined, the question was edited or removed, or the bot
+  or the owner's right to ask it is gone, nothing is sent and the card says so. If the Group can't be checked, the card stays. What the tool
+  answers is told in the owner's chat, never in the Group. An answer that is cut off takes its card back.
 - **Earlier messages:** while the owner is alone in the Group, the turn gets only the owner's and its own, as it may hold
   private tools that nobody else's words may steer.
 - **Files of the question:** the turn gets them as any Group bot does: pictures its model takes, text files as quoted
@@ -551,9 +694,9 @@ rest of Mousse's data (see "sandbox" in `docs/bots.md`).
 
 ## Messages kept on this computer
 
-`GroupMessageCache` (`src/mms/groups/messageCache.ts`) keeps what `groups.open` and
-`groups.history` answered in the profile's `groups/message-cache` folder, and
-`groups.cached` reads it for a local window without asking the Group's client.
+`GroupMessageCache` (`src/mms/groups/messageCache.ts`) keeps the channels a person opened in the profile's
+`groups/message-cache` folder, and live updates keep that copy as the server has it. `groups.cached` reads it for a
+local window without asking the Group's client.
 
 - It answers only for a Group and channel the server listed for this member since
   Mousse started. So a channel shows nothing until the list was read once. A list that
@@ -563,11 +706,10 @@ rest of Mousse's data (see "sandbox" in `docs/bots.md`).
   account destroys the key and every file. Every window of the profile then drops the
   messages too, and an open channel asks the server again. So it is when the server says
   that its retention removed some. An answer to an earlier call brings nothing back.
-- It keeps 40 channels, and of each the newest messages: 240, or as many as fit in
-  256 KiB. The names and the encryption come on top, and the newest message is always kept.
-- The first read of a channel asks for the last kept message once more. When it is not
-  the same one, the server was restored from a backup and the kept messages are
-  replaced.
+- It keeps 40 channels, and of each the newest messages: 240 of its main list and of the replies to the 8 messages read
+  last, or as many as fit in 256 KiB. The names and the encryption come on top, and the newest message is always kept.
+- What somebody removed goes from the disk at once. Other live changes are written together, about a second later.
+  One that was not written when Mousse stopped comes again from the place that was.
 - On disk everything is encrypted (`MessageVault`): AES-256-GCM with a random key, each
   file bound to its account and name. The OS vault seals that key (DPAPI on Windows,
   Keychain on macOS, the keyring on Linux, through Electron's `safeStorage`). File names
@@ -578,27 +720,19 @@ rest of Mousse's data (see "sandbox" in `docs/bots.md`).
   in memory only until Mousse's service stops. It is asked before every write, so this
   also holds when the vault goes while Mousse runs, from the next write on. That is so on Linux without a keyring, in
   an unsigned Mac build, and when the service runs outside Electron.
-- Files of an earlier build that were not encrypted are deleted when the service starts,
-  never read. A damaged, changed or swapped file does not open and is deleted.
+- Files of an earlier build that were not encrypted, or kept messages in another shape, are deleted when the service
+  starts, never read. A damaged, changed or swapped file does not open and is deleted.
 - A device that is offline when it loses access deletes its messages once it is told.
 
 The longest a message stays, on disk and on screen:
 
 | When | Limit |
 |---|---|
-| Mousse runs, the Group has a retention | On disk: that retention, counted from when this computer first read the message, and up to 10 minutes more. On screen: also up to an hour more, see below |
+| Mousse runs, the Group has a retention | That retention, counted from when the server took the message, and up to 10 minutes more |
 | Mousse runs, the Group keeps messages forever | 30 days after the channel was last read, and up to 10 minutes more. A channel read more often keeps its newest messages |
-| The message was already old when first read | Longer than the server keeps it, by at most its age at that time and 10 minutes. A later read removes it sooner when the server says it is gone |
 | Mousse is closed | An expired message stays on disk until 10 minutes after Mousse next starts. It is not shown |
 | Another program holds the file open | Emptied at once, or else made unreadable at once by replacing the key. Only when the key file cannot be replaced either does it stay readable to this OS account, until the next try: every 10 minutes, or the next start |
 | There is no OS vault, or a file cannot be written | Never on disk. In memory and on screen under the limits above, and gone when the service stops |
-
-The server sends no message times, so only the next read says exactly what its
-retention removed. Messages read within an hour of each other share one time. In a
-channel read in more than 256 separate hours, neighbouring times are joined, so one can
-stand for longer: about a 128th of the retention (6 hours of 30 days). The copy on this
-computer goes with the first message of such a time, a window shows them until the last
-one is over. A read that says what retention removed takes them off the screen sooner.
 
 A message whose time is over, or that the server removed, does not show again in a window
 that knew it, and is not kept again. That holds also when the server still has it, or has

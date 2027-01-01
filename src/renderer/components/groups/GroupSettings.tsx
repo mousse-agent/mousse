@@ -18,7 +18,8 @@ import { Modal } from '../ui/Modal'
 import { GroupBotNotes } from './GroupBotNotes'
 import { GroupDevices } from './GroupDevices'
 import { SearchField } from './GroupEditors'
-import { PersonFace, whoRow } from './GroupFace'
+import { ChatAvatar } from '../chats/ChatAvatar'
+import { whoRow } from './GroupFace'
 import { GroupHandoffs } from './GroupHandoffs'
 import { GroupCreatorPart } from './GroupCreatorPart'
 import { GroupPendingBots } from './GroupPendingBots'
@@ -93,7 +94,7 @@ function JoinRequests({ view }: { view: GroupView }) {
           return (
             <SettingsRow
               key={r.requestId}
-              leading={<PersonFace person={{ name: r.displayName }} />}
+              leading={<ChatAvatar name={r.displayName} />}
               title={r.displayName}
               description={
                 <span className="group-request-code">

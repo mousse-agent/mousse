@@ -73,7 +73,7 @@ function Holders({ view, roles, to, onChange, personal, includeSelf, disabled, n
       .filter((m) => m.memberId !== view.group.myMemberId || !personal || includeSelf)
       .map((m) => ({ id: 'person:' + m.memberId,
         name: includeSelf && m.memberId === view.group.myMemberId ? m.name + ' (you)' : m.name,
-        mark: marks.get(m.memberId), leading: <PersonFace person={m} /> }))
+        mark: marks.get(m.memberId), leading: <PersonFace person={m} group={view.group} /> }))
   ]
   const ids = chosen.map(holderId)
   // Somebody who left has no name to show, and nothing that was given to them.

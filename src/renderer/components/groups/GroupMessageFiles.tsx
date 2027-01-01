@@ -208,7 +208,7 @@ function Picture({ info, of, preview, source, onSize }: Shown & { source: GroupF
   }, [load, key, source])
   if (url)
     return (
-      <button type="button" className="group-picture" title={info.name} aria-label={`Open ${info.name}`}
+      <button type="button" className="group-picture" aria-label={`Open ${info.name}`}
         onClick={() => {
           // It may have been let go of since it was drawn.
           if (!of || preview) return gallery?.open({ id: key ?? url, url, filename: info.name })

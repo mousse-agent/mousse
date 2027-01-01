@@ -12,6 +12,7 @@ import { ManagedHosted } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { encodeCbor } from '../../../src/mms/groups/hosted/cbor'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { GROUP_CHAT_METHODS } from '../../../src/shared/groups'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const A = hex(0xa), CH = hex(0xc), ME = hex(0xe)
@@ -20,9 +21,9 @@ it('kept messages of the last account are never read again after a busy switch, 
   const home = mkdtempSync(join(tmpdir(), 'switch-cache-'))
   mkdirSync(join(home, 'groups'))
   writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify({ version: 1, profileId: hex(9), plusIssuers: ['x'] }))
-  const channel = { channelId: CH, name: 'general', isGeneral: true, unread: 0 }
+  const channel = { channelId: CH, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }
   const summary = { groupId: A, name: 'A plans', revision: '1', myMemberId: ME, role: 'owner', membersCanAddChannels: true, membersCanInvite: true, channels: [channel] }
-  const page = { groupId: A, channelId: CH, head: '1', messages: [{ messageId: hex(1), sequence: '1', memberId: ME, text: 'secret of A' }] }
+  const page = wirePage({ groupId: A, channelId: CH }, [wireMessage({ sequence: '1', memberId: ME, text: 'secret of A' })])
   let disk = [summary], clearFails = false, held: (() => void) | undefined, hold = false
   const spawn = () => {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stdin: undefined as never as Writable, kill: vi.fn(() => queueMicrotask(() => child.emit('close'))) })

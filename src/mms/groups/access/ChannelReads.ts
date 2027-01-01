@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { AccessPerson, GroupAccessCalls } from '../../../shared/groupAccess'
-import type { ChannelInfo, GroupInfo, GroupPage } from '../../../shared/groups'
+import type { GroupMessage } from '../../../shared/groupMessages'
+import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { lineOf } from '../bots/earlierMessages'
@@ -49,8 +50,6 @@ const READS = 3
 /** Of all channels together, and of each. */
 const MAX_BYTES = 48 * 1024
 const MAX_MESSAGES = 24
-/** A cursor past the head reads the newest messages, and marks nothing as read. */
-const NEWEST = String(0x7fffffffffffffffn)
 /** The Group says that this person has no such place, which is an answer. Any other error is none. */
 const NO = new Set<unknown>(['access_denied', 'not_found'])
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
@@ -306,20 +305,20 @@ export class ChannelReads {
 
   /** The newest messages of a channel, oldest first, as many as fit. `older`: some did not. */
   private async newest(groupId: string, channelId: string, info: GroupInfo, self: string, most: number, guard: GroupSendGuard) {
-    const messages: { message: GroupPage['messages'][number]; line: string }[] = []
+    const messages: { message: GroupMessage; line: string }[] = []
     let bytes = 0
-    for (let before = NEWEST; ; ) {
-      const page = await this.deps.groups.call('groups.history', { groupId, channelId, before, includeMeta: true }, undefined, false, guard)
-      if (!page.messages.length) return { messages, older: false }
+    for (let before: string | undefined; ; ) {
+      // Unlike `groups.open` this marks nothing as read.
+      const page = await this.deps.groups.call('groups.history', { groupId, channelId, ...(before === undefined ? {} : { before }) }, undefined, false, guard)
       for (const message of [...page.messages].reverse()) {
-        if (CONTROL.test(message.text)) continue
+        if (message.removed || CONTROL.test(message.text)) continue
         const line = lineOf(message, info, self)
         bytes += Buffer.byteLength(line)
         if (messages.length === MAX_MESSAGES || bytes > most) return { messages, older: true }
         messages.unshift({ message, line })
       }
-      before = page.messages[0]!.sequence
-      if (BigInt(before) <= BigInt(page.floor ?? '0') + 1n) return { messages, older: false }
+      if (!page.older) return { messages, older: false }
+      before = page.from
     }
   }
 }

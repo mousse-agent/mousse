@@ -77,7 +77,7 @@ async function setup(mode: Mode) {
             receive(event)
             setImmediate(() => {
               if (mode === 'refusedWatch') receive({ re: id, error: 'access_denied' })
-              else reply({ groupId, channels: [{ channelId, head: '4' }], watchId: '1', revision: '5' })
+              else reply({ groupId, channels: [{ channelId, place: 'p', head: '4' }], watchId: '1', revision: '5' })
             })
             return
           case 'groups.features': return reply({ private: true, methods: [

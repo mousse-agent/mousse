@@ -15,6 +15,7 @@ import { registerAccess } from '../../../src/mms/groups/access/registerAccess'
 import type { SetupStepRun } from '../../../src/mms/groups/setup/section'
 import { DomainHandlerRegistry, DomainRpcError, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 import { osVault } from './sealedFolder'
 
 const id = (c: string) => c.repeat(32)
@@ -71,12 +72,10 @@ function world() {
     }
     if (method !== 'groups.history') throw new Error('Not used here: ' + method)
     const rows = state.rows.get(input.channelId) ?? []
-    const end = Math.min(rows.length, Number(BigInt(input.before) - 1n))
+    const end = input.before === undefined ? rows.length : Math.min(rows.length, Number(BigInt(input.before) - 1n))
     const start = Math.max(0, end - 12)
-    return {
-      groupId: GROUP, channelId: input.channelId, head: String(rows.length),
-      messages: rows.slice(start, end).map((row, i) => ({ ...row, messageId: id('9'), sequence: String(start + i + 1) }))
-    }
+    const messages = rows.slice(start, end).map((row, i) => wireMessage({ ...row, messageId: id('9'), sequence: String(start + i + 1) }))
+    return wirePage({ groupId: GROUP, channelId: input.channelId }, messages, { head: String(rows.length), ...(start ? { older: true } : {}) }, input)
   }
   return Object.assign(state, { groups: { call } as never })
 }

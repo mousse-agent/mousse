@@ -739,7 +739,7 @@
 .group-workspace .group-header-actions {
   flex: none;
 }
-.group-subtitle .group-audience > span {
+:is(.group-subtitle, .group-replies-panel > header) .group-audience > span {
   white-space: normal;
 }
 .group-own-bot {

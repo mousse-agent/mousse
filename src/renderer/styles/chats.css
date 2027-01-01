@@ -19,7 +19,14 @@ html[data-theme] .chats-sidebar-search .chats-sidebar-search-input { background:
 .chat-section-chevron { flex: none; color: var(--text-secondary); transition: transform .15s; }
 .chat-section-toggle[aria-expanded='true'] .chat-section-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .chat-section-chevron { transition: none; } }
-.chat-avatar { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; font-size: 12px; font-weight: 600; color: var(--ui-on-accent); background: var(--chat-hue); }
+.chat-avatar { position: relative; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; font-size: 12px; font-weight: 600; color: var(--ui-on-accent); background: var(--chat-hue); }
+/* With a picture the letter is under it only while the picture fades in. */
+.chat-avatar:has(> img) { color: transparent; background: none; }
+.chat-avatar > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.chat-avatar:has(> .is-late) { animation: chat-avatar-letter var(--ui-dur) step-end; }
+.chat-avatar > .is-late { animation: chat-avatar-picture var(--ui-dur) ease-out; }
+@keyframes chat-avatar-letter { from { color: var(--ui-on-accent); background: var(--chat-hue); } }
+@keyframes chat-avatar-picture { from { opacity: 0; } }
 .chat-list-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-list-name { font-size: 13px; font-weight: 500; }
 .chat-empty-hint { font-size: 11px; line-height: 1.6; color: var(--text-secondary); margin: 0 8px 14px; }

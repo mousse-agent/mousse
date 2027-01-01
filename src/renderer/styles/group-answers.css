@@ -1,0 +1,204 @@
+/* Under a question: the answer that was chosen. A tick, its words and files, and whose they are. */
+.group-answer {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 0 9px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 6px 0 4px;
+  color: var(--text-secondary);
+}
+.group-answer:has(.group-answer-by[type='button']) {
+  cursor: pointer;
+}
+.group-answer > div {
+  min-width: 0;
+  font-size: var(--bot-text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.group-answer-mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: calc((var(--bot-text) * 1.5 - 20px) / 2);
+  border-radius: 50%;
+  color: var(--ui-on-accent);
+  background: var(--accent);
+}
+.group-answer-words {
+  color: var(--text-primary);
+}
+/* Many bold lines would be hard to read. */
+.group-answer-words[data-bold] {
+  font-weight: 600;
+}
+.group-answer-words[data-short] {
+  max-height: 9em;
+  overflow: hidden;
+  mask-image: linear-gradient(#000 calc(100% - 3em), transparent);
+}
+.group-answer > div > strong {
+  display: block;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.group-answer-by,
+.group-answer-more {
+  max-width: 100%;
+  font-size: 12.5px;
+  line-height: 18px;
+  text-align: left;
+  color: var(--text-secondary);
+}
+.group-answer-by {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.group-answer-more {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--accent);
+}
+.group-answer:hover .group-answer-by[type='button'],
+.group-answer-more:hover {
+  text-decoration: underline;
+}
+.group-answer .bot-bubble-sending {
+  display: inline-block;
+  margin-left: 5px;
+  vertical-align: -1px;
+}
+/* Its pictures are small here. The reply has them in full. */
+.group-answer .group-files {
+  margin: 4px 0;
+}
+.group-answer .group-files-portion {
+  flex-flow: row wrap;
+}
+.group-answer .group-file {
+  flex: 1 0 100%;
+}
+.group-answer .group-picture > img {
+  width: auto;
+  max-width: 130px;
+  height: 72px;
+  object-fit: cover;
+}
+.group-answer .group-picture.is-waiting {
+  width: 96px;
+  height: 72px;
+}
+
+/* Among the replies it is there itself, so its first words in one line are enough. */
+.group-answer[data-brief] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+}
+.group-answer[data-brief] > .group-answer-mark {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.group-answer[data-brief] > :is(span[dir], small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-answer[data-brief] > span[dir] {
+  color: var(--text-primary);
+}
+.group-answer[data-brief] > small {
+  flex: none;
+  max-width: 60%;
+  font-size: 12px;
+}
+.group-answer[data-brief]:hover > small {
+  text-decoration: underline;
+}
+
+/* The reply was changed since, or removed. */
+.group-answer[data-state='changed'] > .group-answer-mark {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 20%, transparent);
+}
+.group-answer[data-state='removed'] {
+  align-items: center;
+  font-size: 13.5px;
+}
+.group-answer[data-state='removed'] > svg {
+  justify-self: center;
+}
+.group-answer[data-state='removed'] > p {
+  margin: 0;
+}
+
+/* At the reply: that it is the answer, or why it is not. */
+.group-is-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  margin: 2px 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--accent);
+}
+.group-is-answer > svg {
+  flex: none;
+}
+.group-is-answer > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.group-is-answer:not([data-state='chosen']) {
+  color: var(--text-secondary);
+}
+.group-is-answer:not([data-state='chosen']) > svg {
+  color: var(--warning);
+}
+.group-row-tools > button.group-use-answer:not([role]) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.group-use-answer > svg {
+  color: var(--accent);
+}
+
+/* It comes when it is chosen: the tick first, then what it says. */
+.group-answer[data-comes] > .group-answer-mark,
+.group-is-answer[data-comes] > svg {
+  animation: group-answer-tick calc(240ms * var(--ui-motion-scale)) cubic-bezier(0.34, 1.5, 0.64, 1);
+}
+.group-answer[data-comes] > :not(.group-answer-mark),
+.group-is-answer[data-comes] > :not(svg) {
+  animation: group-strip-in calc(180ms * var(--ui-motion-scale)) ease-out;
+}
+@keyframes group-answer-tick {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .group-answer[data-comes] > *,
+  .group-is-answer[data-comes] > * {
+    animation: none;
+  }
+}

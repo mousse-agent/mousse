@@ -10,6 +10,7 @@ import { WRITING } from '../../../src/mms/groups/handoffs/words'
 import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
+import { wireEvent, wireMessage, wirePage } from '../../fixtures/groups/messages'
 import { osVault } from './sealedFolder'
 
 /**
@@ -49,7 +50,7 @@ class FakeGroup {
     const n = this.rows.length + 1
     const row = { channelId, messageId: hex(1000 + n), sequence: String(n), memberId: ME, text, mentions, ...(botId ? { botId } : {}) }
     this.rows.push(row)
-    for (const deliver of [...this.windows.values()]) deliver({ groupId: GROUP, channelId, reason: 'message', head: String(n), mentions, messageId: row.messageId })
+    for (const deliver of [...this.windows.values()]) deliver({ ...wireEvent({ groupId: GROUP, channelId }, wireMessage({ messageId: row.messageId, sequence: row.sequence, memberId: ME, text, mentions, ...(botId ? { botId } : {}) })), known: '0' } as GroupWatchEvent)
     return row
   }
   change(channelId: string, readers: string[]) {
@@ -64,6 +65,8 @@ class FakeGroup {
     if (still && !still()) throw no('withdrawn')
     return structuredClone(this.answer(op, input))
   }
+  private listed = (channelId: string) => this.rows.filter((row) => row.channelId === channelId)
+    .map(({ channelId: _, mentions: _mentions, ...row }) => wireMessage(row))
   private once(id: string, input: any, make: () => Row): Row {
     const old = this.sent.get(id)
     if (old) return old
@@ -85,16 +88,20 @@ class FakeGroup {
         canManage: true, adminsOnly: false, memberIds: this.readers.get(input.channelId), botIds: ALL.filter((one) => one.channelId === input.channelId).map((one) => one.botId)
       }
       case 'groups.history': {
-        const messages = this.rows.filter((row) => row.channelId === input.channelId && BigInt(row.sequence) < BigInt(input.before)).slice(-12)
-          .map(({ channelId: _, mentions: _mentions, ...row }) => row)
-        return { groupId: GROUP, channelId: input.channelId, head: String(this.rows.length), messages }
+        const all = this.listed(input.channelId).filter((row) => input.before === undefined || BigInt(row.sequence) < BigInt(input.before))
+        return wirePage({ groupId: GROUP, channelId: input.channelId }, all.slice(-12), { head: String(this.rows.length), ...(all.length > 12 ? { older: true } : {}) }, input)
       }
+      case 'groups.messages.get': {
+        const messages = this.listed(input.channelId).filter(({ messageId }) => input.messageIds.includes(messageId))
+        return { groupId: GROUP, channelId: input.channelId, clock: '9', messages, gone: input.messageIds.filter((one: string) => !messages.some(({ messageId }) => messageId === one)) }
+      }
+      case 'groups.bots.check': return { current: true }
       case 'groups.bots.list': return { groupId: GROUP, bots: ALL.map(({ botId }) => ({ botId, name: names.get(botId) })) }
       case 'groups.bots.mentions': {
-        const page = { groupId: GROUP, botId: input.botId, start: '0', head: String(this.rows.length), mentions: [] as unknown[] }
+        const page = { groupId: GROUP, botId: input.botId, start: '0', head: String(this.rows.length), place: String(this.rows.length), mentions: [] as unknown[] }
         if (!this.primed.has(input.botId)) return this.primed.add(input.botId), page
         page.mentions = this.rows.filter((row) => !row.botId && row.mentions.includes(input.botId) && BigInt(row.sequence) > BigInt(input.after ?? '0')).slice(0, 12)
-          .map(({ channelId, messageId, sequence, memberId, text }) => ({ cursor: sequence, channelId, messageId, sequence, memberId, text, allowed: true }))
+          .map(({ channelId, messageId, sequence, memberId, text }) => ({ cursor: sequence, place: sequence, channelId, messageId, sequence, memberId, text, version: '0', created: 1, committed: 1, allowed: true }))
         return page
       }
       case 'groups.bots.reply.status': {
@@ -119,7 +126,7 @@ class FakeGroup {
     capabilities: async () => ['groups.send.recoverable', 'groups.send.guarded'],
     watch: async (input: { channelIds: string[] }, connection: string, deliver: (event: GroupWatchEvent) => void) => {
       this.windows.set(connection, deliver)
-      return { groupId: GROUP, channels: input.channelIds.map((channelId) => ({ channelId, head: '0' })) }
+      return { groupId: GROUP, channels: input.channelIds.map((channelId) => ({ channelId, place: 'p', head: '0' })) }
     },
     unwatch: (_groupId: string, connection: string) => void this.windows.delete(connection)
   }

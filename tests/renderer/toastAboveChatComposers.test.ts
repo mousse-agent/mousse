@@ -68,13 +68,17 @@ it('sits above the message box of a Group', async () => {
     group: { groupId: 'a'.repeat(32), name: 'Atlas', revision: '1', myMemberId: me, role: 'member', members: [{ memberId: me, name: 'Mina', role: 'member' }], bots: [], channels: [] },
     channel: { channelId: 'c'.repeat(32), name: 'general', adminsOnly: false }
   }
-  const store = createStore(() => ({ drafts: new Map(), notKept: new Map(), history: new Map(), liveMentions: new Map(), revision: 0, live: 'off' as const }))
+  const store = createStore(() => ({ drafts: new Map(), notKept: new Map(), revision: 0, live: 'off' as const }))
   const chat = {
-    store, key: () => 'k', invalidate: vi.fn(), open: vi.fn(async () => {}), place: () => undefined, sent: () => undefined,
+    store, key: () => 'k', invalidate: vi.fn(), place: () => undefined, sent: () => undefined,
     keepPlace: vi.fn(), forgetDrafts: vi.fn(), edit: vi.fn(), send: vi.fn(),
-    earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false },
+    history: {
+      store: createStore(() => ({ channels: new Map() })), open: vi.fn(async () => {}), restore: vi.fn(async () => {}), live: () => false, show: () => () => {},
+      earlier: { store: createStore(() => ({ lists: new Map() })), state: () => undefined, more: () => false }
+    },
     files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
-    reactions: { store: createStore(() => ({ channels: new Map() })), show: vi.fn(), hide: vi.fn(), refresh: vi.fn() },
+    reactions: { store: createStore(() => ({ picks: new Map() })), react: vi.fn() },
+    changes: { store: createStore(() => ({ waiting: new Map(), editing: new Map(), removed: new Map(), missed: new Map() })), fill: vi.fn(), left: vi.fn() },
     outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }
   expect(await toastBottom(createElement(GroupConversation, { chat: chat as never, view: view as never }))).toBeGreaterThan(COMPOSER_HEIGHT)

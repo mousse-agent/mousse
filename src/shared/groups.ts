@@ -1,11 +1,16 @@
-import type { GroupDraftFile, GroupMessageFile } from './groupFiles'
-import type { GroupMessageMark, GroupPermissionEvent, GroupPermissionMethod } from './groupPermissions'
+import type { PackedGroupCopy } from './groupCopy'
+import type { GroupDraftFile } from './groupFiles'
+import type { GroupEveryone, GroupMessageCalls, GroupMessagesEvent } from './groupMessages'
+import type { GroupPermissionEvent, GroupPermissionMethod } from './groupPermissions'
 
 export type ChannelSummary = {
   channelId: string
   name: string
   isGeneral: boolean
+  /** Of the main list, without replies that stand only under their message. */
   unread: number
+  /** All replies there that count for this person. */
+  unreadReplies: number
   /** Highest sequence read by this member on any device (when server negotiated read-sync). */
   maxRead?: string
 }
@@ -33,7 +38,15 @@ export type GroupSummary = {
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
-  members: { memberId: string; name: string; role: GroupSummary['role'] }[]
+  members: {
+    memberId: string
+    name: string
+    role: GroupSummary['role']
+    /** The fingerprint of their picture in this Group (`groupPictures`). Without one they show as their letter. */
+    picture?: string
+    /** In this person's own row: the Mousse ID whose picture that is. Without it they chose it for this Group. */
+    follows?: string
+  }[]
   bots: { botId: string; name: string; ownerMemberId: string; online: boolean; look?: string; inactive?: true }[]
 }
 export type ChannelInfo = ChannelSummary & {
@@ -48,45 +61,15 @@ export type ChannelInfo = ChannelSummary & {
 
 type Group = { groupId: string }
 type Channel = Group & { channelId: string }
-// Profile-local read and send surface. This subset does not enable the editor.
-export type GroupPage = Channel & {
-  head: string
-  /** Retention removed messages up to this sequence. Absent when none were removed (or from an older client). */
-  floor?: string
-  /** Highest synced sequence read by this member (when server negotiated read-sync). */
-  maxRead?: string
-  messages: {
-    messageId: string
-    sequence: string
-    memberId: string
-    text: string
-    /** Unix ms, by the writer's clock and when the server took it. Absent from private conversations and older clients. */
-    created?: number
-    committed?: number
-    botId?: string
-    mentions?: string[]
-    /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
-    clientMessageId?: string
-    files?: GroupMessageFile[]
-    /** The text only stands in for the files, for an app that knows none: it is not shown. */
-    fallback?: true
-    mark?: GroupMessageMark
-  }[]
-}
-/**
- * Sends of this window that may have arrived, at most `GROUP_SENT_IDS`. The Groups client alone compares them with the
- * messages it reads, on this computer. A message without a name says nothing about them.
- */
-type AskSent = { clientMessageIds?: string[] }
-export const GROUP_SENT_IDS = 64
 /** Reads the messages of a channel this computer kept from earlier reads (MMS only; the Group's client is not asked). */
 export const GROUP_CACHED = 'groups.cached'
-export type GroupCachedInput = Channel & { includeMeta?: true }
-/** The kept messages, and the people and bots that wrote them. */
-export type GroupCachedPage = Pick<GroupPage, 'groupId' | 'channelId' | 'head' | 'floor' | 'messages'> & {
+export type GroupCachedInput = Channel
+/** The kept messages, the people and bots that wrote them, and the pictures of those people that are kept too, by fingerprint. */
+export type GroupCachedPage = Channel & PackedGroupCopy & {
   myMemberId: string
   members: GroupInfo['members']
   bots: GroupInfo['bots']
+  pictures?: Record<string, string>
 }
 /** `null` when nothing is kept, or this run of Mousse has not yet read that the Group and channel are still open to it. */
 export type GroupCachedReply = { page: GroupCachedPage | null }
@@ -163,7 +146,13 @@ export type GroupSend = Channel & {
   clientMessageId: string
   /** Blank only with `files`. */
   text: string
+  /** The bots it names. */
   mentions: string[]
+  people?: string[]
+  everyone?: GroupEveryone
+  /** The message it replies to, and whether it stands in the main list too. */
+  parentId?: string
+  alsoInChannel?: true
   createdAt?: number
   /** Kept on this computer (`groups.files.stage`), so only a message that is kept too (`groups.unsent.save`) has any. */
   files?: GroupDraftFile[]
@@ -191,6 +180,7 @@ export type GroupReceipt = Channel & {
   created?: number
   committed?: number
 }
+export type GroupSendReceipt = GroupReceipt & { parentId?: string }
 /** A message kept until it is confirmed. The names say where it was written once its Group is not listed any more. */
 type UnsentMessage = {
   input: KeptGroupSend
@@ -235,11 +225,13 @@ export const GROUP_SEND_PASSING: ReadonlySet<unknown> = new Set([
   'pass_required',
   'pass_expired',
   'pass_invalid',
+  // Its owner can update it at any time.
+  'server_update_required',
   // This Mousse is too old for the Group, which passes with its update. Or the server for this message: then it is given up in time.
   'update_required'
 ])
 /** Refused before the message was handed on: it cannot have arrived. */
-export const GROUP_SEND_NOT_TAKEN: ReadonlySet<unknown> = new Set(['busy', 'rate_limited', 'update_required'])
+export const GROUP_SEND_NOT_TAKEN: ReadonlySet<unknown> = new Set(['busy', 'rate_limited', 'server_update_required', 'update_required'])
 export const GROUP_UNSENT_METHODS = [
   'groups.unsent.save',
   'groups.unsent.list',
@@ -254,10 +246,9 @@ export type GroupCalls = {
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   /** `shown`: the window opens this channel, so what is asked for it goes first (`GroupService`). The client is not told. */
   'groups.channels.info': [Channel & { shown?: true }, ChannelInfo]
-  'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, GroupPage]
-  'groups.send': [GroupSendRequest, GroupReceipt]
-} & GroupEditCalls &
-  GroupReactionCalls &
+  'groups.send': [GroupSendRequest, GroupSendReceipt]
+} & GroupMessageCalls &
+  GroupEditCalls &
   GroupBotCalls &
   GroupServerCalls &
   GroupTrustCalls &
@@ -324,7 +315,6 @@ export type GroupEditCalls = {
   ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
-  'groups.history': [Channel & AskSent & { before: string; includeMeta?: true }, GroupPage]
   'groups.permissions': [PermissionsInput, Revision]
   // Group management (mousse-spaces #62, #63). A leave or delete revokes this device once it commits.
   'groups.retention': [Edit & { retentionDays: number }, Revision]
@@ -344,7 +334,6 @@ export const GROUP_EDIT_METHODS = [
   'groups.commands.status',
   'groups.channels.create',
   'groups.channels.update',
-  'groups.history',
   'groups.permissions',
   'groups.join.preview',
   'groups.join',
@@ -356,25 +345,6 @@ export const GROUP_EDIT_METHODS = [
   'groups.leave',
   'groups.delete'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
-/** Who reacted to a message, by emoji: each person is under one emoji at most, and an emoji without anyone is left out. */
-export type GroupReactions = {
-  messageId: string
-  /** Grows with every change of this message's reactions, so an answer that comes late is known as the older one. */
-  version: string
-  reactions: { emoji: string; memberIds: string[] }[]
-}
-/**
- * Reactions to a channel's messages. They need a client and a server that keep them (mousse-spaces #166): without both methods advertised, or where a Group's server refuses the read, no reaction is offered.
- */
-export type GroupReactionCalls = {
-  /** Those of messages on screen. A message that is not named in the answer cannot be read any more. */
-  'groups.reactions': [Channel & { messageIds: string[] }, Channel & { messages: GroupReactions[] }]
-  /** Sets this person's one reaction, or takes it away (`null`). The same again changes nothing, from any device. */
-  'groups.react': [Channel & { messageId: string; emoji: string | null }, Channel & GroupReactions]
-}
-export const GROUP_REACTION_METHODS = ['groups.reactions', 'groups.react'] as const satisfies readonly (keyof GroupReactionCalls)[]
-/** The messages one `groups.reactions` may ask about. */
-export const GROUP_REACTION_IDS = 64
 /**
  * What is left of members' own bots in a Group: taking one or a waiting one out (mousse-spaces
  * #59 and #60, private server only). None can be added, and none answers.
@@ -468,19 +438,15 @@ export type GroupCapability =
   | GroupMethod
   | GroupPermissionMethod
   | typeof GROUP_WATCH
-  | 'groups.messages.meta'
-  | 'groups.messages.sent'
   | 'groups.send.recoverable'
   | 'groups.send.guarded'
-/** `shown`: the first channel is on screen. A server that can't watch them all then watches that one before others. */
-export type GroupWatchInput = Group & { channelIds: string[]; shown?: true }
-/** Channels without live updates, as the Group's server takes only 8 in a watch until it is updated. */
-export type GroupNotLive = { channelIds: string[]; reason: 'server_update' }
+export type GroupWatchInput = Group & { channelIds: string[] }
 /**
- * The channels the watch covers, each with the head it was watched from: every later message is pushed. A window reads
- * up to these heads after the reply, and the Group's details when `revision` is not the one it shows. An older client
- * gives no revision and covers at most 8 channels.
+ * The channels the watch covers, each with how far its updates have come (`place`): everything later is pushed. A window
+ * that shows a channel from another place missed something and reads it again. So it does with the Group's details when
+ * `revision` is not the one it shows.
  */
+export type GroupWatched = { channelId: string; place: string; head: string; floor?: string; maxRead?: string }
 export type GroupWatchReply = Group & {
   revision?: string
   /**
@@ -491,21 +457,17 @@ export type GroupWatchReply = Group & {
   limits?: GroupLimits
   /** Whether every enrolled device of this owner reads approval cards or personal-bot text past the old caps on this watch. */
   uncapped?: GroupUncapped
-  /** Absent when every channel asked for is covered. */
-  notLive?: GroupNotLive
-  channels: { channelId: string; head: string; maxRead?: string }[]
+  channels: GroupWatched[]
 }
-/** A change the window reads again: a new message (`groups.open` with `after`), read position update, or the Group's details. */
+/** What changed: messages, how far this person has read, or the Group's details, which the window reads again. */
 export type GroupWatchEvent =
-  // `begins`: where the watch of a channel starts. Its messages up to there are not new.
-  | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string; begins?: true })
-  | (Channel & { reason: 'read'; maxRead: string })
-  // Someone's reaction changed: read again for that message, or for all on screen when changes may have been missed.
-  | (Channel & { reason: 'reaction'; messageId?: string; version?: string })
+  | Exclude<GroupMessagesEvent, { reason: 'messages' }>
+  // `known`: the channel's newest number before these. A message above it is new, any other one changed.
+  | (Extract<GroupMessagesEvent, { reason: 'messages' }> & { known: string })
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
-  // Another window's channel took a place: which channels are covered now, and which are not.
-  | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
+  // The watch goes on with other channels: which are covered now.
+  | (Group & { reason: 'coverage'; channels: GroupWatched[] })
   // mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits changed. Absent: the old limits.
   | (Group & { reason: 'limits'; limits?: GroupLimits })
   // Owner device abilities changed on this Group's live watch. Absent: the old caps hold.

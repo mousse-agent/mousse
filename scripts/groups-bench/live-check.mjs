@@ -118,7 +118,7 @@ async function as(who, act) {
       throw new Failed(`${who}: ${error.message}`)
     })
     const { groupId } = group
-    await device.request('groups.watch', { groupId, channelIds: group.channels.map((c) => c.channelId), resume: true })
+    await device.request('groups.watch', { groupId, channelIds: group.channels.map((c) => c.channelId) })
     const { methods, private: hasPrivate } = await device.request('groups.features', { groupId })
     return await act({
       group, methods, hasPrivate,

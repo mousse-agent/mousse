@@ -4,29 +4,28 @@ import { ROLLUP_SOURCES, type RollupCalls, type RollupRequest } from '../../shar
 import type { ChannelScheduleCalls, ScheduleTime } from '../../shared/groupSchedules'
 import { MAX_GROUP_TOOLS, type GroupToolsCalls } from '../../shared/groupTools'
 import { isTimeZone } from '../scheduled/computeNextRun'
-import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
+import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod, PrivatePage } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
-import { GROUP_FILE_CHUNK, isGroupFileName, isGroupFileSize, isGroupFileType, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
-import { GROUP_CACHED_MESSAGES } from '../../shared/groupHistory'
+import type { GroupChange, GroupChangeCalls, GroupChangeMethod } from '../../shared/groupChanges'
+import { GROUP_FILE_CHUNK, isGroupFileSize, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
+import type { GroupMessageMethod, GroupMessagesEvent } from '../../shared/groupMessages'
+import { GROUP_PICTURE_BYTES, type GroupPictureCalls, type GroupPictureMethod } from '../../shared/groupPictures'
 import {
   isGroupMessageBody,
   isGroupMessageText as text,
   isReadGroupMessageText as readText,
   GROUP_CHAT_METHODS,
-  GROUP_REACTION_IDS,
-  GROUP_SENT_IDS,
   type GroupBotCalls,
   type GroupLimits,
   type GroupUncapped,
   type GroupCalls,
   type GroupEditCalls,
   type GroupMethod,
-  type GroupReactionCalls,
   type GroupServerCalls,
   type GroupSummary,
   type GroupTransferCalls,
   type GroupWatchEvent,
-  type GroupNotLive,
+  type GroupWatched,
   type GroupWatchInput,
   type GroupCachedInput,
   type GroupUnsent,
@@ -34,36 +33,11 @@ import {
   type GroupUnsentMethod,
   type HostedGroupMethod
 } from '../../shared/groups'
-import type { CachedChannel } from './messageCache'
+import type { KeptChannel } from './messageCache'
+export { validMessageFiles } from './messageRules'
+import { answersMessages, fileInfo, index, isWholeCopy, message, messageEvents, messageInputs, messageOutputs, packedCopy, sendDetails, sha256, validMessageFiles, validPlace, validPlacement, written, yes } from './messageRules'
+import { ANY, count, exact, flag, id, inputList, list, millis, sequence, size, token, type Fields, type Rule } from './rules'
 
-type Rule = (value: unknown) => boolean
-type Fields = Record<string, Rule>
-
-function exact(required: Fields, optional: Fields = {}): Rule {
-  return (value) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-    const proto = Object.getPrototypeOf(value)
-    if (proto !== Object.prototype && proto !== null) return false
-    for (const key of Reflect.ownKeys(value)) {
-      if (typeof key !== 'string') return false
-      const rule = Object.hasOwn(required, key)
-        ? required[key]
-        : Object.hasOwn(optional, key)
-          ? optional[key]
-          : undefined
-      const field = Object.getOwnPropertyDescriptor(value, key)!
-      if (!rule || !field.enumerable || !('value' in field) || !rule(field.value)) return false
-    }
-    return Object.keys(required).every((key) => Object.hasOwn(value, key))
-  }
-}
-
-const id: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
-const count: Rule = (v) =>
-  typeof v === 'string' && /^(0|[1-9]\d{0,18})$/.test(v) && BigInt(v) <= 0x7fffffffffffffffn
-const sequence: Rule = (v) => count(v) && v !== '0'
-const flag: Rule = (v) => typeof v === 'boolean'
-const size: Rule = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff
 const cursor: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(v)
 const name: Rule = (v) =>
   typeof v === 'string' &&
@@ -75,17 +49,8 @@ const name: Rule = (v) =>
 const role: Rule = (v) => v === 'owner' || v === 'admin' || v === 'member'
 const group = { groupId: id }
 const channel = { ...group, channelId: id }
-const channelSummary = { channelId: id, name, isGeneral: flag, unread: size }
+const channelSummary = { channelId: id, name, isGeneral: flag, unread: size, unreadReplies: size }
 const channelSummaryOpt = { maxRead: count }
-const list =
-  (rule: Rule, key?: string, max = 256): Rule =>
-  (v) =>
-    Array.isArray(v) &&
-    v.length <= max &&
-    v.every((item) => rule(item)) &&
-    new Set(key ? v.map((item) => item[key]) : v).size === v.length
-// A Group has no limit on people or bots.
-const ANY = Number.MAX_SAFE_INTEGER
 const summary = {
   ...group,
   name,
@@ -112,7 +77,8 @@ const unreachableSummary = exact({
   unreachable: (v) => typeof v === 'string' && /^[a-z0-9_]{1,40}$/.test(v),
   channels: (v) => Array.isArray(v) && v.length === 0
 })
-const member = exact({ memberId: id, name, role })
+const fingerprint: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+const member = exact({ memberId: id, name, role }, { picture: fingerprint, follows: fingerprint })
 export const validAudienceInput = exact(channel)
 const channelAudience = exact({
   ...channel, revision: count, open: flag,
@@ -156,40 +122,13 @@ const bot = exact(
   { botId: id, name, ownerMemberId: id, online: flag },
   { look, inactive: (v) => v === true }
 )
-// What is read back is taken at any size: a newer writer may send more than this one does (`sendFields` keeps its limits).
-const messageFields = { messageId: id, sequence, memberId: id, text: readText }
-const sha256: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
-const index: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 0
-const fileInfo = { name: isGroupFileName, type: isGroupFileType, size: isGroupFileSize }
-/** The files of a message, in their order. */
-export const validMessageFiles: Rule = (v) =>
-  Array.isArray(v) && v.length > 0 && v.every((file, at) => exact({ ...fileInfo, index, sha256 })(file) && file.index === at)
 const draftFiles: Rule = (v) => Array.isArray(v) && v.length > 0 && list(exact({ ...fileInfo, fileId: id }), 'fileId', ANY)(v)
-const millis: Rule = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
-const messageTimes = { created: millis, committed: millis }
-const messageDetails = { ...messageTimes, botId: id, mentions: list(id, undefined, ANY), files: validMessageFiles, fallback: (v: unknown) => v === true }
-const message = exact(messageFields, messageDetails)
-const askSent = { clientMessageIds: list(id, undefined, GROUP_SENT_IDS) }
-// Client operation tokens: 1-128 ASCII letters, digits or `-_:.` (the child's journal key).
-const token: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(v)
 // An opaque Join locator the user pasted. Printable ASCII only; the child parses it.
 const locator: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,4096}$/.test(v)
 const hex: Rule = (v) => typeof v === 'string' && /^(?:[a-f0-9]{2}){1,64}$/.test(v)
 const host: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,261}$/.test(v)
 const op = { opId: token }
 const edit = { ...group, ...op, expectedRevision: count }
-// A hole, getter or extra field must not become a different selection on the way to the client.
-function inputList(rule: Rule, key?: string, max = 256): Rule {
-  const check = list(rule, key, max)
-  return (v) => {
-    if (!Array.isArray(v) || v.length > max || Reflect.ownKeys(v).length !== v.length + 1) return false
-    for (let i = 0; i < v.length; i++) {
-      const field = Object.getOwnPropertyDescriptor(v, i)
-      if (!field?.enumerable || !('value' in field)) return false
-    }
-    return check(v)
-  }
-}
 const version: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 0
 const privatePlace = { ...group, conversationId: id }
 const people = { memberIds: inputList(id, undefined, ANY), botIds: inputList(id, undefined, ANY) }
@@ -335,20 +274,17 @@ const joinResult: Rule = (v) =>
   exact({ ...joinOp, state: (s) => s === 'joined', ...group, memberId: id }, { channelId: id })(v) ||
   exact({ ...joinOp, state: (s) => s === 'failed', errorCode: (c) => c === 'closed' })(v) ||
   exact({ ...joinOp, state: (s) => s === 'cancelled' })(v)
-// `floor`: retention removed messages up to that sequence (newer clients send it only when there are any).
+// A private conversation has its own numbers, one after the other. What is read back is taken at any size: a newer
+// writer may send more than this one does (`sendFields` keeps its limits).
+const privateMessage = { messageId: id, sequence, memberId: id, text: readText }
+const privateDetails = { botId: id, mentions: list(id, undefined, ANY), files: validMessageFiles, fallback: (v: unknown) => v === true }
 const pageWith = (max: number) => exact(
-  { ...channel, head: count, messages: list(exact(messageFields, { ...messageDetails, clientMessageId: id }), 'messageId', max) },
+  { ...channel, head: count, messages: list(exact(privateMessage, privateDetails), 'messageId', max) },
   { floor: count, maxRead: count }
 )
 const page = pageWith(12)
 // `groups.private.open` with an explicit `after` cursor returns up to `CONTINUATION` (64) messages.
 const continuationPage = pageWith(64)
-/** A page names only sends it was asked about, each once, and none of them is a bot's message. */
-function namesAsked(input: unknown, value: unknown) {
-  const { clientMessageIds: asked = [] } = input as GroupCalls['groups.open'][0]
-  const named = (value as GroupCalls['groups.open'][1]).messages.filter((m) => m.clientMessageId !== undefined)
-  return named.every((m) => !m.botId && asked.includes(m.clientMessageId!)) && new Set(named.map((m) => m.clientMessageId)).size === named.length
-}
 // A floor never passes the head, and every message returned is after it.
 function aboveFloor(value: unknown) {
   const p = value as { head: string; floor?: string; messages: { sequence: string }[] }
@@ -356,32 +292,22 @@ function aboveFloor(value: unknown) {
   const floor = BigInt(p.floor)
   return floor <= BigInt(p.head) && p.messages.every((m) => BigInt(m.sequence) > floor)
 }
-const cachedPage = exact(
+const keptChannel = exact(
   {
     ...channel,
-    // 1 had no times: nothing would ever read them for messages that are kept already.
-    v: (v) => v === 2,
+    ...packedCopy.required,
+    v: (v) => v === 3,
     myMemberId: id,
-    meta: flag,
     days: size,
     keptUntil: millis,
-    seen: (v) => Array.isArray(v) && v.length > 0 && list(exact({ from: count, at: millis, last: millis }), 'from', 1024)(v),
-    head: count,
     members: list(member, 'memberId', ANY),
-    bots: list(bot, 'botId', ANY),
-    messages: list(message, 'messageId', GROUP_CACHED_MESSAGES)
+    bots: list(bot, 'botId', ANY)
   },
-  { floor: count }
+  packedCopy.optional
 )
-/** A file of the message cache: the exact shape, with every message between its floor and head and none missing. */
-export function validCached(value: unknown): value is CachedChannel {
-  if (!cachedPage(value) || !aboveFloor(value)) return false
-  const { head, messages } = value as CachedChannel
-  const start = BigInt(head) - BigInt(messages.length)
-  return messages.every((m, i) => BigInt(m.sequence) === start + BigInt(i + 1))
-}
-const cachedInput = exact(channel, { includeMeta: (v) => v === true })
-export const validCachedInput = (value: unknown): value is GroupCachedInput => cachedInput(value)
+/** A file of the message cache: the exact shape, with every message between its floor and head. */
+export const validKept = (value: unknown): value is KeptChannel => keptChannel(value) && isWholeCopy(value as KeptChannel)
+export const validCachedInput = exact(channel) as (value: unknown) => value is GroupCachedInput
 // A mute is personal: it answers with the channel and its new state, never a revision.
 const muteState = exact({ ...channel, muted: flag })
 const editInputs = {
@@ -394,7 +320,6 @@ const editInputs = {
   // A new channel has no bots: none can be added to one.
   'groups.channels.create': exact({ ...edit, ...roster, botIds: list(id, undefined, 0) }),
   'groups.channels.update': exact({ ...edit, ...roster, channelId: id }),
-  'groups.history': exact({ ...channel, before: sequence }, { includeMeta: (v) => v === true, ...askSent }),
   'groups.permissions': exact({ ...edit, membersCanAddChannels: flag, membersCanInvite: flag }),
   'groups.retention': exact({ ...edit, retentionDays: (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 36500 }),
   'groups.channels.posting': exact({ ...edit, channelId: id, adminsOnly: flag }),
@@ -420,7 +345,6 @@ const editOutputs = {
   }),
   'groups.channels.create': saved,
   'groups.channels.update': saved,
-  'groups.history': page,
   'groups.permissions': revision,
   'groups.retention': revision,
   'groups.channels.posting': revision,
@@ -439,38 +363,6 @@ const editOutputs = {
   'groups.join.status': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' || s === 'replay' })(v),
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
-
-/** What Spaces takes as a reaction: at most 32 bytes, without ASCII letters or digits, spaces or control characters. */
-const emoji: Rule = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) <= 32 && !/[A-Za-z0-9\s\p{Cc}\p{Cs}]/u.test(v)
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-// Only for what is sent: a server that knows newer emoji than this app must not make a whole answer unreadable.
-const oneEmoji: Rule = (v) => emoji(v) && [...graphemes.segment(v as string)].length === 1
-const somebody: Rule = (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0
-// Everyone is under one emoji at most.
-const reactions = {
-  messageId: id,
-  version: count,
-  reactions: (v: unknown) => {
-    if (!list(exact({ emoji, memberIds: somebody }), 'emoji', ANY)(v)) return false
-    const people = (v as { memberIds: string[] }[]).flatMap((r) => r.memberIds)
-    return new Set(people).size === people.length
-  }
-}
-const reactionInputs = {
-  'groups.reactions': exact({ ...channel, messageIds: (v) => list(id, undefined, GROUP_REACTION_IDS)(v) && (v as unknown[]).length > 0 }),
-  'groups.react': exact({ ...channel, messageId: id, emoji: (v) => v === null || oneEmoji(v) })
-} satisfies Record<keyof GroupReactionCalls, Rule>
-const reactionOutputs = {
-  'groups.reactions': exact({ ...channel, messages: list(exact(reactions), 'messageId', GROUP_REACTION_IDS) }),
-  'groups.react': exact({ ...channel, ...reactions })
-} satisfies Record<keyof GroupReactionCalls, Rule>
-/** Only the messages asked about, of that channel. */
-function validReactions(input: unknown, value: unknown): boolean {
-  const i = input as { groupId: string; channelId: string; messageId?: string; messageIds?: string[] }
-  const r = value as { groupId: string; channelId: string; messageId?: string; messages?: { messageId: string }[] }
-  if (r.groupId !== i.groupId || r.channelId !== i.channelId || r.messageId !== i.messageId) return false
-  return !r.messages || r.messages.every((m) => i.messageIds!.includes(m.messageId))
-}
 
 // Members' own bots: read, and taken out.
 const botInputs = {
@@ -494,7 +386,6 @@ const creationState: Rule = (v) =>
   exact({ state: (s) => s === 'failed', errorCode })(v)
 const deviceOp = { operationId: token }
 // SHA-256 of the private server key, as the pinned client prints it.
-const fingerprint: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 const serverInputs = {
   'groups.protect': exact({ value: privateInput }),
   'groups.connect': exact({ intent: (v) => v === 'create', locator: (v) => v === 'server_link', codeHandle: handle }),
@@ -608,10 +499,8 @@ const sendFields = {
 }
 /** A message to be sent, whose text can be blank when it has files. */
 const sendWith = (required: Fields, files: Rule, optional: Fields = {}): Rule => (v) =>
-  exact({ ...sendFields, ...required }, { ...optional, files })(v) &&
+  exact({ ...sendFields, ...required }, { ...optional, ...sendDetails, files })(v) && validPlacement(v) &&
   isGroupMessageBody((v as { text: string }).text, (v as { files?: unknown[] }).files)
-/** When a message was written (Unix ms). */
-const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
 const shownName: Rule = (v) => typeof v === 'string' && v.length <= 1000
 const unsentFields = { input: sendWith({ createdAt: written }, draftFiles), myMemberId: id, groupName: shownName, channelName: shownName }
 const unsentState: Rule = (v) => v === 'queued' || v === 'failed'
@@ -626,11 +515,26 @@ const unsentInputs: Record<GroupUnsentMethod, Rule> = {
   'groups.unsent.mark': exact({ clientMessageId: id, state: unsentState, maybe: flag }),
   'groups.unsent.remove': exact({ clientMessageId: id })
 }
+
+const changeRequest = (more: Fields = {}, optional: Fields = {}): Rule => (v) =>
+  (['edit', 'remove', 'answer'] as const).some((kind) => exact({ kind: (k) => k === kind, input: messageInputs[`groups.messages.${kind}`], ...more }, optional)(v))
+const keptChange = changeRequest({ order: written, state: (s) => s === 'waiting' || s === 'refused' }, { why: (w) => typeof w === 'string', message })
+/** A change as it is kept (`MessageChanges`). */
+export const validChange = (value: unknown): value is GroupChange => keptChange(value)
+const changeInputs: Record<GroupChangeMethod, Rule> = {
+  'groups.changes.make': changeRequest({ owner: ownerName }, { hold: yes }),
+  'groups.changes.list': exact({ owner: ownerName }),
+  'groups.changes.drop': exact({ owner: ownerName, opId: id })
+}
+export const validChangeInput = <M extends GroupChangeMethod>(method: M, value: unknown): value is GroupChangeCalls[M][0] =>
+  Object.hasOwn(changeInputs, method) && changeInputs[method](value)
+
 export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: unknown): value is GroupUnsentCalls[M][0] =>
   Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
 
 const uploadId: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{16,128}$/.test(v)
-const base64: Rule = (v) => typeof v === 'string' && v.length <= Math.ceil(GROUP_FILE_CHUNK / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v)
+const base64Up = (bytes: number): Rule => (v) => typeof v === 'string' && v.length <= Math.ceil(bytes / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v)
+const base64 = base64Up(GROUP_FILE_CHUNK)
 const fileInputs: Record<GroupFileMethod, Rule> = {
   'groups.files.offered': exact(group),
   'groups.files.stage': exact({ ...channel, ...fileInfo, owner: ownerName }),
@@ -641,6 +545,18 @@ const fileInputs: Record<GroupFileMethod, Rule> = {
 }
 export const validFileInput = <M extends GroupFileMethod>(method: M, value: unknown): value is GroupFileCalls[M][0] =>
   Object.hasOwn(fileInputs, method) && fileInputs[method](value)
+
+const pictureBytes = base64Up(GROUP_PICTURE_BYTES)
+const pictureInputs: Record<GroupPictureMethod, Rule> = {
+  'groups.pictures.read': exact({ ...group, memberId: id, picture: fingerprint }),
+  'groups.pictures.main': exact({}),
+  'groups.pictures.choose': exact({ ...group, picture: (v) => v === 'main' || v === 'none' || exact({ data: (data) => !!data && pictureBytes(data) })(v) })
+}
+export const validPictureInput = <M extends GroupPictureMethod>(method: M, value: unknown): value is GroupPictureCalls[M][0] =>
+  Object.hasOwn(pictureInputs, method) && pictureInputs[method](value)
+/** The Group's client: somebody's picture, and what became of this person's own. */
+export const validPictureRead = exact({ ...group, memberId: id, picture: fingerprint, data: pictureBytes }) as (v: unknown) => v is { groupId: string; memberId: string; picture: string; data: string }
+export const validPictureSet = exact({ revision: count, picture: (v) => v === null || fingerprint(v) }) as (v: unknown) => v is { revision: string; picture: string | null }
 
 const uploadStart = exact({ uploadId, offset: isGroupFileSize }, { complete: flag })
 const uploadPart = exact({ uploadId, offset: isGroupFileSize, complete: flag })
@@ -665,14 +581,13 @@ const inputs: Record<GroupMethod, Rule> = {
   'groups.server.review': exact({ locator }),
   'groups.server.trust': exact({ operationId: token, candidateId: hex, fingerprint }),
   ...editInputs,
-  ...reactionInputs,
+  ...messageInputs,
   ...botInputs,
   ...serverInputs,
   ...transferInputs,
   'groups.list': exact({}, { cursor }),
   'groups.info': exact(group, { includeLook: (v) => v === true }),
   'groups.channels.info': exact(channel, { shown: (v) => v === true }),
-  'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true, ...askSent }),
   'groups.send': sendWith({}, (v) => Array.isArray(v) && v.length > 0 && v.every(uploadId), { createdAt: written, expectedRevision: count })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
@@ -699,10 +614,9 @@ const outputs: Record<GroupMethod, Rule> = {
     },
     channelSummaryOpt
   ),
-  'groups.open': page,
-  'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }, messageTimes),
+  'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }, { created: millis, committed: millis, parentId: id }),
   ...editOutputs,
-  ...reactionOutputs,
+  ...messageOutputs,
   ...botOutputs,
   ...serverOutputs,
   ...transferOutputs
@@ -726,8 +640,13 @@ function validSummary(value: GroupSummary) {
   )
 }
 
-// A page may start at the retained tail, but an explicit cursor must never
-// advance across a gap. Counters travel as strings even above 2^53.
+/** An answer about a channel is of the one asked. A result of a change names only its message. */
+function samePlace(input: unknown, value: unknown, anyGroup: boolean) {
+  const i = input as { groupId: string; channelId: string }
+  const r = value as { groupId?: string; channelId?: string }
+  return (r.groupId === undefined || anyGroup || r.groupId === i.groupId) && (r.channelId === undefined || r.channelId === i.channelId)
+}
+
 export function validReply<M extends GroupMethod>(
   method: M,
   anyInput: GroupCalls[GroupMethod][0],
@@ -737,9 +656,8 @@ export function validReply<M extends GroupMethod>(
   const input = anyInput as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][0]
   if (!outputs[method](value)) return false
   if (method === 'groups.server.review' || method === 'groups.server.trust') return true
-  if ((method === 'groups.open' || method === 'groups.history') && !(aboveFloor(value) && namesAsked(anyInput, value))) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
-  if (Object.hasOwn(reactionOutputs, method)) return validReactions(anyInput, value)
+  if (Object.hasOwn(messageOutputs, method)) return samePlace(anyInput, value, allowEnrolledHandle) && answersMessages(method as GroupMessageMethod, anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return !('groupId' in (value as object)) || (value as { groupId: string }).groupId === (anyInput as { groupId: string }).groupId
   if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)
   if (Object.hasOwn(transferOutputs, method)) return validTransfer(method as keyof GroupTransferCalls, anyInput, value)
@@ -763,12 +681,13 @@ export function validReply<M extends GroupMethod>(
     return result.isGeneral
       ? result.name === 'general' && !result.canManage
       : result.name.toLowerCase() !== 'general'
-  if ('clientMessageId' in result)
-    return 'clientMessageId' in input && result.clientMessageId === input.clientMessageId
-  return validOpenSequence('after' in input ? input.after : undefined, result)
+  return 'clientMessageId' in input && 'clientMessageId' in result && result.clientMessageId === input.clientMessageId && result.parentId === input.parentId
 }
 
-function validOpenSequence(after: string | undefined, result: GroupCalls['groups.open'][1]) {
+export const validPrivateReceipt = exact({ ...channel, clientMessageId: id, messageId: id, sequence })
+
+/** Private messages follow each other without a gap. Counters travel as strings even above 2^53. */
+function follows(after: string | undefined, result: PrivatePage) {
   const cursor = after !== undefined ? BigInt(after) : undefined
   const head = BigInt(result.head)
   // Without a cursor an empty page is a channel with nothing left: no messages, or all removed by retention.
@@ -784,16 +703,28 @@ function validOpenSequence(after: string | undefined, result: GroupCalls['groups
 
 /** Private `open` returns up to 12 messages without a cursor, and up to 64 on an explicit `after` continuation. */
 export function validPrivateOpenReply(
-  input: { groupId: string; channelId: string; after?: string; clientMessageIds?: string[] },
+  input: { groupId: string; channelId: string; after?: string },
   value: unknown
-): value is GroupCalls['groups.open'][1] {
+): value is PrivatePage {
   const rule = input.after !== undefined ? continuationPage : page
-  if (!rule(value) || !aboveFloor(value) || !namesAsked(input, value)) return false
-  const result = value as GroupCalls['groups.open'][1]
-  return result.groupId === input.groupId && result.channelId === input.channelId && validOpenSequence(input.after, result)
+  if (!rule(value) || !aboveFloor(value)) return false
+  const result = value as PrivatePage
+  return result.groupId === input.groupId && result.channelId === input.channelId && follows(input.after, result)
 }
 
-// Replies echo what they answer: the same Group, channel, operation or a contiguous older page.
+/** An older page ends right before the message it was asked for, or at the newest one. */
+export function validPrivateHistoryReply(input: { groupId: string; channelId: string; before: string }, value: unknown): value is PrivatePage {
+  if (!page(value) || !aboveFloor(value)) return false
+  const { groupId, channelId, head: newest, messages } = value as PrivatePage
+  if (groupId !== input.groupId || channelId !== input.channelId) return false
+  const head = BigInt(newest)
+  const requested = BigInt(input.before) - 1n
+  const end = head < requested ? head : requested
+  const start = end - BigInt(messages.length) + 1n
+  return (!messages.length || start >= 1n) && messages.every((m, n) => BigInt(m.sequence) === start + BigInt(n))
+}
+
+// Replies echo what they answer: the same Group, channel or operation.
 function validEdit(method: keyof GroupEditCalls, input: unknown, value: unknown): boolean {
   const i = input as Record<string, unknown>
   const r = value as Record<string, unknown>
@@ -807,19 +738,6 @@ function validEdit(method: keyof GroupEditCalls, input: unknown, value: unknown)
   if (method === 'groups.channels.mute') return r.channelId === i.channelId && r.muted === i.muted
   if (method === 'groups.invite')
     return i.action === 'invite.issue' ? 'inviteId' in r && r.expires === i.expires : !('inviteId' in r)
-  if (method === 'groups.history') {
-    const page = value as GroupCalls['groups.history'][1]
-    if (page.channelId !== i.channelId) return false
-    // The page ends at min(head, before - 1): a cursor past the head reads the newest messages.
-    const head = BigInt(page.head)
-    const requested = BigInt(i.before as string) - 1n
-    const end = head < requested ? head : requested
-    const start = end - BigInt(page.messages.length) + 1n
-    return (
-      (!page.messages.length || start >= 1n) &&
-      page.messages.every((m, n) => BigInt(m.sequence) === start + BigInt(n))
-    )
-  }
   if (method === 'groups.pending.list')
     return !('next' in r) || !('cursor' in i) || r.next !== i.cursor
   return true
@@ -840,7 +758,7 @@ function validTransfer(method: keyof GroupTransferCalls, input: unknown, value: 
 }
 
 /** A watch covers every channel of its Group that the member may read. */
-export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0 }, { shown: (v) => v === true }) as (
+export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0 }) as (
   value: unknown
 ) => value is GroupWatchInput
 // Newer clients (mousse-spaces #58) tag each watch: a decimal string unique within the process.
@@ -856,18 +774,19 @@ const groupLimits = exact({ unbounded: flag, longBody: flag })
  */
 const groupUncapped = exact({ approvals: flag, botText: flag })
 const watchAck = exact(
-  { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId', ANY) },
+  { ...group, channels: list(exact({ channelId: id, place: validPlace, head: count }, { maxRead: count, floor: count, reset: (v) => v === true }), 'channelId', ANY) },
   // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
-  { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, uncapped: groupUncapped, notLive: exact({ channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, uncapped: groupUncapped }
 )
-/** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
-export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive; limits?: GroupLimits; uncapped?: GroupUncapped } {
+/** `reset`: the server is not where this computer left it, so what is kept of the channel says nothing any more. */
+export type AckedChannel = GroupWatched & { floor?: string; reset?: true }
+/** The client's `groups.watch` reply: the same Group, and every channel asked for. */
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: AckedChannel[]; watchId?: string; revision?: string; limits?: GroupLimits; uncapped?: GroupUncapped } {
   if (!watchAck(value)) return false
-  const ack = value as { groupId: string; channels: { channelId: string }[]; notLive?: GroupNotLive }
-  const named = [...ack.channels.map((c) => c.channelId), ...(ack.notLive?.channelIds ?? [])]
+  const ack = value as { groupId: string; channels: { channelId: string }[] }
+  const named = ack.channels.map((c) => c.channelId)
   return (
     ack.groupId === input.groupId &&
-    ack.channels.length > 0 &&
     named.length === input.channelIds.length &&
     new Set(named).size === named.length &&
     named.every((id) => input.channelIds.includes(id))
@@ -896,35 +815,29 @@ const unwatchReply = exact({ ...group, unwatched: flag })
 export const validUnwatchReply = (groupId: string, value: unknown): value is { groupId: string; unwatched: boolean } =>
   unwatchReply(value) && (value as { groupId: string }).groupId === groupId
 const changes: Rule[] = [
-  exact(
-    { ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'message', head: count },
-    { ...watchTag, mentions: list(id, undefined, ANY), messageId: id }
-  ),
-  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'read', maxRead: count }, watchTag),
-  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reaction', messageId: id, version: count }, watchTag),
+  ...messageEvents(watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, { ...watchTag, channelsAdded: list(id, undefined, ANY), channelsRemoved: list(id, undefined, ANY) }),
-  // Retention removed messages up to `floor` before they were pushed.
-  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag),
   // mousse-spaces#152 (docs/groups-wire-caps.md): what the Group's server takes changed on this watch's connection.
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'capabilities', limits: groupLimits }, watchTag),
   // mousse-spaces#251: whether every enrolled device of this owner reads past the old caps changed.
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'uncapped', uncapped: groupUncapped }, watchTag)
 ]
+
+type ClientEvent = Exclude<GroupWatchEvent, { reason: 'messages' }> | GroupMessagesEvent | GroupCapabilitiesEvent | GroupUncappedEvent
 /** mousse-spaces#152 (docs/groups-wire-caps.md): the client's word that what a Group's server takes changed. Not for a window as it is. */
 export type GroupCapabilitiesEvent = { groupId: string; reason: 'capabilities'; limits: GroupLimits }
 /** mousse-spaces#251: the client's word that owner-device uncapped gates changed. */
 export type GroupUncappedEvent = { groupId: string; reason: 'uncapped'; uncapped: GroupUncapped }
-export type GroupFloorEvent = { groupId: string; channelId: string; reason: 'reset'; cause: 'floor'; floor: string }
 /**
  * A frame the client pushed between replies. `groups.changed` must match one exact shape (`null` otherwise: a protocol
  * fault); other events (a hosted pass step) are not for any window and are ignored.
  */
-export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent | GroupFloorEvent | GroupCapabilitiesEvent | GroupUncappedEvent; watchId?: string } | 'ignore' | null {
+export function watchEvent(value: Record<string, unknown>): { event: ClientEvent; watchId?: string } | 'ignore' | null {
   if (value.ev !== 'groups.changed') return typeof value.ev === 'string' && !('re' in value) ? 'ignore' : null
   if (!changes.some((rule) => rule(value))) return null
   const { ev: _ev, watchId, ...event } = value
-  return { event: event as GroupWatchEvent | GroupFloorEvent | GroupCapabilitiesEvent | GroupUncappedEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
+  return { event: event as ClientEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
 }
 
 // Each reply answers its request: the same action, Group and operation.

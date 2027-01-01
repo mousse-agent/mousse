@@ -85,6 +85,8 @@ button.new-thread-chip:hover:not(:disabled),
 .composer-workspace-menu-item svg { flex-shrink: 0; }
 .composer-workspace-menu-item:hover,
 .composer-workspace-menu-item:focus { background: rgba(var(--accent-rgb), 0.12); }
+.composer-workspace-menu-item[data-danger] { color: var(--danger); }
+.composer-workspace-menu-item[data-danger]:is(:hover, :focus) { background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .composer-workspace-menu-item:disabled { opacity: 0.5; cursor: default; background: transparent; }
 .composer-workspace-menu-item[aria-checked='true']:not([aria-disabled='true']) { color: var(--accent); }
 .composer-workspace-menu-check { margin-left: auto; }

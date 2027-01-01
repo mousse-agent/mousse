@@ -73,12 +73,21 @@ it('keeps the order of its own requests, and what was passed over still gets its
   const { ask, order } = await opened()
   await ask('groups.approvals.list', {})
   await ask('groups.list', {})
-  for (let after = 1; after <= 20; after++) await ask('groups.open', { groupId: GROUP, channelId: CHANNEL, after: String(after) })
+  for (let n = 1; n <= 20; n++) await ask('groups.open', { groupId: GROUP, channelId: CHANNEL, parentId: n.toString(16).padStart(32, '0') })
   const got = await order()
   expect(got).toHaveLength(22)
   // A channel that never stops asking holds up neither of them for good.
   expect(got.indexOf('approvals.list')).toBe(8)
   expect(got.indexOf('list')).toBe(17)
+})
+
+it('takes a channel as open once its messages are asked for, before its details are', async () => {
+  const { ask, order } = await opened()
+  await ask('groups.approvals.list', {})
+  await ask('groups.open', { groupId: GROUP, channelId: SIDE })
+  await ask('groups.info')
+  await ask('groups.channels.info', { groupId: GROUP, channelId: SIDE, shown: true })
+  expect(await order()).toEqual(['open of another channel', 'info', 'channels.info of another channel', 'approvals.list'])
 })
 
 it('follows the window to another channel, and nothing goes ahead for a window that closed', async () => {

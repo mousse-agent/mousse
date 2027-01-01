@@ -721,7 +721,7 @@ it.each(['ready-late', 'replaced', 'aborted', 'deadline'] as const)(
       const ready = new Promise<void>(resolve => { finishReady = resolve })
       const realWatch = {
         watchId: '1', revision: '7', windows: new Set(['win']),
-        renewing: true, replacing: undefined as unknown, leaving: undefined as unknown, notLive: undefined as unknown,
+        renewing: true, replacing: undefined as unknown, leaving: undefined as unknown,
         session: sessionObj, ready
       }
       const internals = f.service as unknown as {

@@ -418,9 +418,9 @@ export interface BotEngineHost {
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
   /**
-   * Whether the owner who asked in a chat Group may still ask that bot there and still is its only reader. Undefined when
-   * not; rejects when it can't be checked now. `lent`: a bot's words began that turn, so the call also needs that bot and
-   * the owner's grant of the tool to be there still.
+   * Whether the owner who asked in a chat Group may still ask that bot there, still is its only reader and still says the
+   * same. Undefined when not; rejects when it can't be checked now. `lent`: a bot's words began that turn, so the call also
+   * needs that bot and the owner's grant of the tool to be there still.
    */
   groupStillAlone?(asked: NonNullable<ReturnType<typeof groupTurnOf>>, lent?: { byBot: string; serverId: string; tool: string }): Promise<GroupStill | undefined>
   profileHome: string
@@ -851,6 +851,8 @@ export interface GroupQuestion extends GroupTurnHolds {
   /** The owner, who asks or whose words the asking bot began with. */
   memberId: string
   messageId: string
+  /** Which of its words these are. */
+  version: string
   text: string
   /** The words with what is attached to them, as the model gets them. Given to the run only: the queued turn keeps `text`. */
   given?: { text: string; images: ChatImageAttachment[] }
@@ -859,6 +861,11 @@ export interface GroupQuestion extends GroupTurnHolds {
   instructions: string
   /** As in `GroupTurnHolds`, now. Whoever asks for the answer stops it (`signal`) when that changes. */
   alone: boolean
+  /**
+   * Awaited right before each call that may change something outside: whether the question still stands as it was read.
+   * What it says instead is told to the bot, and the call is not sent.
+   */
+  act: () => Promise<string | undefined>
   /** The Group and channel by name, for a card that asks the owner in their own chat. */
   place?: string
   /** A stop of Mousse cut an earlier try off, which may have acted already. */
@@ -3222,7 +3229,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async answerInGroup(question: GroupQuestion, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted()
-    const { botId, groupId, groupBotId, memberId, messageId } = question
+    const { botId, groupId, groupBotId, memberId, messageId, version } = question
     const id = newActivationId()
     const from = `group-${groupId}:${memberId}`
     this.groupQuestions.set(id, question)
@@ -3246,7 +3253,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.events.on('changed', settle)
       this.events.on('groupMessage', settle)
       const refused = this.store.db.transaction(() =>
-        this.queueChatInTx(botId, botMessageKey(from, `${groupBotId}-${messageId}-${id}`), question.text, id, undefined, { starter: 'local', fromBot: { botId: from, name: question.byBot ? `Your bot ${question.byBot.name}, in a Group` : 'Your owner, in a Group', chain: 0, ...(groupTurnOfBots(question) || !question.begun ? { groupBot: question.byBot?.botId ?? groupBotId } : {}) } }))
+        this.queueChatInTx(botId, botMessageKey(from, `${groupBotId}-${messageId}-${version}-${id}`), question.text, id, undefined, { starter: 'local', fromBot: { botId: from, name: question.byBot ? `Your bot ${question.byBot.name}, in a Group` : 'Your owner, in a Group', chain: 0, ...(groupTurnOfBots(question) || !question.begun ? { groupBot: question.byBot?.botId ?? groupBotId } : {}) } }))
       if (refused) throw refused
       await this.startQueuedChat(botId, id)
       settle()
@@ -6950,7 +6957,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const readOnly = input.threadsReadOnly ? 'not_owner' as const : this.threadsActFor(row) ? undefined : 'not_owner' as const
     const authority: BotAuthority = {
       ...base,
-      ...(group ? { heldOnly: true as const, allows: (call: NormalisedCall) => !notGranted(call) && base.allows!(call) } : {}),
+      ...(group ? {
+        heldOnly: true as const,
+        allows: (call: NormalisedCall) => !notGranted(call) && base.allows!(call),
+        beforeMcp: async (tool: BotMcpTool) => (this.quickCallsOf(row).mcpReadOnly(tool) ? undefined : this.groupQuestions.get(row.id)?.act() ?? 'Nothing was sent: this answer is over.')
+      } : {}),
       ...(group && !this.groupQuestions.get(row.id)?.alone ? { sharedGroup: true as const } : {}),
       ...(input.role === 'activation' && this.personalOwnerChat(row) ? { workerChoice: true as const } : {}),
       // A bound service's read: work, a scheduled run, and the chat's own turns (a quick call, within the chat's budgets).

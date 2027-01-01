@@ -9,6 +9,7 @@ import { registerHandoffs } from '../../../src/mms/groups/handoffs/registerHando
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 import { osVault } from './sealedFolder'
 
 /**
@@ -54,7 +55,7 @@ class FakeGroup {
       if (!place) throw no('access_denied')
       return { groupId: GROUP, channelId: input.channelId, revision: this.revision, isGeneral: false, ...place }
     }
-    if (method === 'groups.history') return { groupId: GROUP, channelId: input.channelId, head: '9', messages: (this.history.get(input.channelId) ?? []).map((text, n) => ({ messageId: hex(700 + n), sequence: String(n + 1), memberId: ME, text })) }
+    if (method === 'groups.history') return wirePage({ groupId: GROUP, channelId: input.channelId }, (this.history.get(input.channelId) ?? []).map((text, n) => wireMessage({ messageId: hex(700 + n), sequence: String(n + 1), memberId: ME, text })), { head: '9' })
     if (input.expectedRevision !== this.revision) throw no('stale_revision')
     this.ids.push(input.clientMessageId)
     const old = this.sent.get(input.clientMessageId)

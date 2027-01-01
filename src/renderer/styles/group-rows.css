@@ -6,7 +6,8 @@
   flex-direction: column;
   box-sizing: border-box;
   width: 100%;
-  padding: 16px 8px;
+  /* Over the first row: what can be done with it. */
+  padding: 20px 8px 16px;
   overflow-x: hidden;
 }
 .group-transcript > .group-row {
@@ -23,6 +24,10 @@
 }
 .group-transcript > .group-row:first-child {
   margin-top: 0;
+}
+.group-transcript > .chat-start-hint {
+  margin: 0;
+  padding: 16px;
 }
 .group-row:hover,
 .group-row:has(> .group-row-tools:focus-within) {
@@ -110,12 +115,6 @@
   --an-tool-color-muted: var(--text-secondary);
   white-space: normal;
 }
-.group-names-after {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
-}
 .group-message-text .sent-quote-pill:not(:last-child) {
   margin-block-end: 4px;
 }
@@ -193,12 +192,9 @@
   pointer-events: none;
   transition: opacity var(--ui-dur-fast) ease-out, translate var(--ui-dur) ease-out;
 }
-.group-transcript > .group-row:first-child > .group-row-tools {
-  top: 2px;
-}
 .group-row:hover > .group-row-tools,
 .group-row-tools:focus-within,
-.group-row-tools:has(.is-open, [data-read-aloud='loading'], [data-read-aloud='playing'], [data-read-aloud='paused']) {
+.group-row-tools:has(.is-open, .open, [data-read-aloud='loading'], [data-read-aloud='playing'], [data-read-aloud='paused']) {
   opacity: 1;
   translate: none;
   pointer-events: auto;
@@ -223,48 +219,56 @@
   background: var(--ui-hover);
 }
 
-/* Reactions: each emoji with its count, under the words. */
-.group-reactions {
+/* Words that were changed, and the box they are changed in, where they stood. */
+.group-edited {
+  margin-left: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* Right after the words, also where these are one paragraph with marks in it. After more than that it has a line of its own. */
+.group-message-text > .an-markdown:has(+ .group-edited):has(> .space-y-4 > .an-md-p:only-child),
+.group-message-text > .an-markdown:has(+ .group-edited) > .space-y-4:has(> .an-md-p:only-child),
+.group-message-text > .an-markdown:has(+ .group-edited) > .space-y-4 > .an-md-p:only-child {
+  display: inline;
+}
+.group-message-text > .an-markdown:not(:has(> .space-y-4 > .an-md-p:only-child)) + .group-edited {
+  display: block;
+  margin-left: 0;
+}
+.group-row:has(> .group-row-body .group-row-editor) {
+  scroll-margin-block: 12px;
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+.group-conversation .group-row-editor > .chat-input-area.group-input-area {
+  padding: 4px 0 6px;
+}
+.group-row-editor .composer-footer-right {
+  justify-content: flex-end;
+}
+
+/* A message that was removed. */
+.group-removed-row > .group-row-side {
+  color: var(--text-secondary);
+}
+.group-removed-row > .group-row-side > svg {
+  height: 24px;
+}
+.group-removed {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin: 4px 0 2px;
-}
-.group-reaction {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 12px;
-  font-size: 12px;
+  gap: 0 10px;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 24px;
   color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  background: var(--ui-hover);
 }
-/* At full strength: the grey of the count would show through an emoji. */
-.group-reaction > :first-child {
-  font-size: 14px;
-  color: var(--text-primary);
+.group-removed > button {
+  color: var(--accent);
 }
-.group-reaction:hover,
-.group-reaction:focus-visible {
-  color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
-}
-.group-reaction[aria-pressed='true'] {
-  color: var(--text-primary);
-  background: rgba(var(--accent-rgb), 0.24);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
-}
-.group-reaction[data-picked] {
-  animation: group-reaction-in calc(280ms * var(--ui-motion-scale)) cubic-bezier(0.34, 1.5, 0.64, 1);
-}
-@keyframes group-reaction-in {
-  from {
-    opacity: 0;
-    scale: 0.5;
-  }
+.group-removed > button:hover {
+  text-decoration: underline;
 }
 
 /* What the message being written replies to: a line of its own over the text box, its corners following the box's. */

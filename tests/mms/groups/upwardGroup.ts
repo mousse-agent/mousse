@@ -1,4 +1,5 @@
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 export const hex = (n: number) => n.toString(16).padStart(32, '0')
 export const [GROUP, LEAD, DESIGN, SITE, ME, ANN, BO, BOT, OP] = [1, 2, 3, 4, 10, 11, 12, 20, 30].map(hex) as [string, string, string, string, string, string, string, string, string]
@@ -54,9 +55,10 @@ export class FakeGroup {
     const { log, ...shown } = channel
     if (method === 'groups.channels.info') return { groupId: GROUP, channelId: input.channelId, revision, isGeneral: false, adminsOnly: false, ...structuredClone(shown) }
     if (method === 'groups.history') {
-      const end = Math.min(log.length, Number(BigInt(input.before) - 1n))
+      const end = input.before === undefined ? log.length : Math.min(log.length, Number(BigInt(input.before) - 1n))
       const start = Math.max(0, end - 12)
-      return { groupId: GROUP, channelId: input.channelId, head: String(log.length), messages: log.slice(start, end).map((one, i) => ({ ...one, sequence: String(start + i + 1) })) }
+      const messages = log.slice(start, end).map((one, i) => wireMessage({ ...one, sequence: String(start + i + 1) }))
+      return wirePage({ groupId: GROUP, channelId: input.channelId as string }, messages, { head: String(log.length), ...(start ? { older: true } : {}) }, input)
     }
     if (method !== 'groups.send') throw no('unsupported')
     const { clientMessageId: messageId, text, expectedRevision } = input

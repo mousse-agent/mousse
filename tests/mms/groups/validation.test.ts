@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { readChannelAudience, validHostedInput, validInput, validPermissionInput, validPrivateOpenReply, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
+import { wireEvent, wireMessage, wirePage } from '../../fixtures/groups/messages'
 import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'b'.repeat(32)
 const channelId = 'c'.repeat(32)
 const channel = { groupId, channelId }
-const message = { messageId: 'd'.repeat(32), memberId, text: 'Hello', sequence: '9007199254740993' }
+const message = wireMessage({ messageId: 'd'.repeat(32), memberId, text: 'Hello', sequence: '9007199254740993' })
 const send: GroupSend = {
   ...channel,
   text: message.text,
@@ -14,7 +15,7 @@ const send: GroupSend = {
   mentions: []
 }
 const botA = '1'.repeat(32)
-const general = { channelId, name: 'general', isGeneral: true, unread: 0 }
+const general = { channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }
 const summary = {
   groupId,
   name: 'Studio',
@@ -27,7 +28,7 @@ const summary = {
 }
 
 it('takes the answer to a watch of a Group with private conversations, as the client gives it', () => {
-  const answer = { groupId, channels: [{ channelId, head: '2' }], watchId: '1', revision: '5' }
+  const answer = { groupId, channels: [{ channelId, place: 'p', head: '2' }], watchId: '1', revision: '5' }
   const valid = (more: object) => validWatchAck({ groupId, channelIds: [channelId] }, { ...answer, ...more })
   expect(valid({ private: true })).toBe(true)
   for (const other of [{ private: false }, { private: 'yes' }, { private: true, conversations: [] }]) expect(valid(other)).toBe(false)
@@ -53,17 +54,12 @@ describe('Group permissions', () => {
       ...channel,
       head: String(n),
       floor: '0',
-      messages: Array.from({ length: n }, (_, i) => ({
-        ...message,
-        messageId: i.toString(16).padStart(32, '0'),
-        sequence: String(i + 1)
-      }))
+      messages: Array.from({ length: n }, (_, i) => ({ messageId: i.toString(16).padStart(32, '0'), sequence: String(i + 1), memberId, text: 'Hello' }))
     })
     expect(validPrivateOpenReply({ ...channel, after: '0' }, pages(13))).toBe(true)
     expect(validPrivateOpenReply({ ...channel, after: '0' }, pages(64))).toBe(true)
     expect(validPrivateOpenReply({ ...channel, after: '0' }, pages(65))).toBe(false)
     expect(validPrivateOpenReply(channel, pages(13))).toBe(false)
-    expect(validReply('groups.open', { ...channel, after: '0' }, pages(13))).toBe(false)
   })
 
   it('counts a channel member who runs two bots once and adds no other reader', () => {
@@ -104,7 +100,7 @@ describe('Groups v1 validation', () => {
       expect(validInput('groups.send', { ...send, ...patch })).toBe(false)
     }
     for (const after of ['01', '-1', 1, '9223372036854775808', '1.0', ''])
-      expect(validInput('groups.open', { ...channel, after })).toBe(false)
+      expect(validInput('groups.history', { ...channel, after })).toBe(false)
     expect(validInput('groups.info', Object.create({ groupId }))).toBe(false)
     expect(validInput('groups.channels.info', { groupId })).toBe(false)
   })
@@ -113,13 +109,7 @@ describe('Groups v1 validation', () => {
     const text = '\uFEFF'
     expect(validReply('groups.list', {}, { groups: [{ ...summary, name }] })).toBe(true)
     expect(validInput('groups.send', { ...send, text })).toBe(true)
-    expect(
-      validReply('groups.open', channel, {
-        ...channel,
-        head: message.sequence,
-        messages: [{ ...message, text }]
-      })
-    ).toBe(true)
+    expect(validReply('groups.open', channel, wirePage(channel, [{ ...message, text }]))).toBe(true)
     for (const whitespace of ['\u0085', '\u00A0', '\u2003', '\u3000']) {
       expect(validInput('groups.send', { ...send, text: whitespace })).toBe(false)
       for (const name of [whitespace + 'Studio', 'Studio' + whitespace])
@@ -135,6 +125,9 @@ describe('Groups v1 validation', () => {
       bots: []
     }
     expect(validReply('groups.info', { groupId }, info)).toBe(true)
+    // One phone sets a picture, and the Group must still open here.
+    const pictured = { memberId, name: 'Lee', role: 'member', picture: 'a'.repeat(64), follows: 'b'.repeat(64) }
+    expect(validReply('groups.info', { groupId }, { ...info, members: [pictured] })).toBe(true)
     for (const patch of [
       { role: 'admin' },
       { members: [] },
@@ -159,31 +152,21 @@ describe('Groups v1 validation', () => {
       false
     )
   })
-  it('binds receipts and refuses skipped, out-of-order or unscoped history', () => {
+  it('binds the receipt to the send it answers', () => {
     const receipt = {
       ...channel,
       clientMessageId: send.clientMessageId,
       messageId: message.messageId,
-      sequence: message.sequence
+      sequence: message.sequence,
+      created: message.created,
+      committed: message.committed
     }
     expect(validReply('groups.send', send, receipt)).toBe(true)
     expect(validReply('groups.send', send, { ...receipt, clientMessageId: memberId })).toBe(false)
     // A receipt that an older client saved says only when it was written.
-    for (const times of [{ created: 1, committed: 2 }, { created: 1 }]) expect(validReply('groups.send', send, { ...receipt, ...times })).toBe(true)
+    const { committed: _, ...saved } = receipt
+    expect(validReply('groups.send', send, saved)).toBe(true)
     for (const times of [{ committed: '2' }, { committed: -1 }, { created: 1.5 }]) expect(validReply('groups.send', send, { ...receipt, ...times })).toBe(false)
-    const page = { ...channel, head: message.sequence, messages: [message] }
-    expect(validReply('groups.open', { ...channel, after: '9007199254740992' }, page)).toBe(true)
-    expect(validReply('groups.open', { ...channel, after: '1' }, page)).toBe(false)
-    const dated = (times: object) => ({ ...page, messages: [{ ...message, ...times }] })
-    expect(validReply('groups.open', channel, dated({ created: 1, committed: 2 }))).toBe(true)
-    expect(validReply('groups.open', channel, dated({ committed: null }))).toBe(false)
-    expect(
-      validReply('groups.open', channel, {
-        ...page,
-        messages: [message, { ...message, messageId: memberId }]
-      })
-    ).toBe(false)
-    expect(validReply('groups.open', channel, { ...page, groupId: memberId })).toBe(false)
   })
 })
 
@@ -201,7 +184,7 @@ describe('Sends found on a page', () => {
 
   it.each(reads)('%s names only what was asked, once, and never a message of a bot', (method, more) => {
     const page = (...named: object[]) => ({
-      ...channel, head: '2', messages: named.map((extra, i) => ({ ...message, messageId: id(100 + i), sequence: String(i + 1), ...extra }))
+      ...wirePage(channel, []), head: '2', clock: '2', to: '2', messages: named.map((extra, i) => ({ ...wireMessage({ sequence: String(i + 1) }), ...extra }))
     })
     const asking = { ...channel, ...more, clientMessageIds: ids(2) }
     const one = { clientMessageId: id(1) }
@@ -222,43 +205,13 @@ describe('Sends found on a page', () => {
 it('reads messages with any file the server takes, and none whose list is not whole or in order', () => {
   const file = { index: 0, name: 'plan (1).pdf', type: 'application/pdf', size: '12', sha256: 'a'.repeat(64) }
   const read = (files: unknown, more = {}) =>
-    validReply('groups.open', channel, { ...channel, head: '1', messages: [{ ...message, sequence: '1', files, ...more }] })
+    validReply('groups.open', channel, wirePage(channel, [{ ...wireMessage({ sequence: '1' }), files, ...more } as never]))
   expect(read([file, { ...file, index: 1, name: 'é…🏗️', type: 'x-odd/("quoted")' }])).toBe(true)
   expect(read([file], { fallback: true })).toBe(true)
   for (const wrong of [{ index: 1 }, { name: '../a' }, { name: 'a\\b' }, { name: '' }, { type: 'pdf' }, { type: 'a/b/c' }, { type: 'text/plain;charset=x' }, { size: '-1' }, { size: 12 }, { sha256: 'a' }, { path: 'C:/plans' }])
     expect(read([{ ...file, ...wrong }]), JSON.stringify(wrong)).toBe(false)
   expect(read([])).toBe(false)
   expect(read([file], { fallback: false })).toBe(false)
-})
-
-it('takes only reactions of the messages asked about, one per person, and only emoji', () => {
-  const { messageId } = message
-  const mine = { messageId, version: '3', reactions: [{ emoji: '👍🏽', memberIds: [memberId] }] }
-  const read = (messages: unknown[]) => validReply('groups.reactions', { ...channel, messageIds: [messageId] }, { ...channel, messages })
-  expect(read([mine])).toBe(true)
-  expect(read([])).toBe(true)
-  // Another client's odd choice, which the server took, must not hide everybody's reactions.
-  for (const emoji of ['!', '*️⃣', 'é']) expect(read([{ ...mine, reactions: [{ emoji, memberIds: [memberId] }] }])).toBe(true)
-  const other = { messageId: botA, version: '1', reactions: [{ emoji: '*️⃣', memberIds: [memberId] }, { emoji: '❤️', memberIds: [botA] }] }
-  const both = (messages: unknown[]) => validReply('groups.reactions', { ...channel, messageIds: [messageId, botA] }, { ...channel, messages })
-  expect(both([mine, other])).toBe(true)
-  expect(both([mine, { ...other, reactions: [{ emoji: 'ok', memberIds: [memberId] }] }])).toBe(false)
-  for (const wrong of [
-    { messageId: botA },
-    { version: 3 },
-    { reactions: [{ emoji: '👍', memberIds: [] }] },
-    { reactions: [{ emoji: 'ok', memberIds: [memberId] }] },
-    { reactions: [{ emoji: '👍', memberIds: [memberId] }, { emoji: '😂', memberIds: [memberId] }] }
-  ])
-    expect(read([{ ...mine, ...wrong }])).toBe(false)
-  const set = { ...channel, messageId }
-  expect(validReply('groups.react', { ...set, emoji: '👍🏽' }, { ...channel, ...mine })).toBe(true)
-  expect(validReply('groups.react', { ...set, messageId: botA, emoji: '👍🏽' }, { ...channel, ...mine })).toBe(false)
-  for (const emoji of ['❤️', '👩‍👩‍👧', '🇳🇱', null]) expect(validInput('groups.react', { ...set, emoji })).toBe(true)
-  for (const emoji of ['', 'a', '1️⃣', '👍 ok', '👍👍', '\u00a0', '👍' + '\u0301'.repeat(15), undefined]) expect(validInput('groups.react', { ...set, emoji })).toBe(false)
-  const ids = Array.from({ length: 65 }, (_, i) => i.toString(16).padStart(32, '0'))
-  expect(validInput('groups.reactions', { ...channel, messageIds: ids.slice(1) })).toBe(true)
-  for (const messageIds of [[], ids]) expect(validInput('groups.reactions', { ...channel, messageIds })).toBe(false)
 })
 
 describe('Multi-device & read-sync validation', () => {
@@ -297,26 +250,19 @@ describe('Multi-device & read-sync validation', () => {
         muted: false
       })
     ).toBe(true)
-    expect(
-      validReply('groups.open', channel, { ...channel, head: '10', maxRead: '5', messages: [] })
-    ).toBe(false) // empty page still must match head === 0 when no floor/after
-    expect(
-      validReply('groups.open', { ...channel, after: '10' }, { ...channel, head: '10', maxRead: '5', messages: [] })
-    ).toBe(true)
+    expect(validReply('groups.open', channel, wirePage(channel, [], { head: '10', maxRead: '5' }))).toBe(true)
     expect(
       validWatchAck(
         { groupId, channelIds: [channelId] },
-        { groupId, channels: [{ channelId, head: '10', maxRead: '5' }], watchId: '1' }
+        { groupId, channels: [{ channelId, place: 'p', head: '10', maxRead: '5' }], watchId: '1' }
       )
     ).toBe(true)
 
     // Read watch event.
     expect(
-      watchEvent({ ev: 'groups.changed', groupId, channelId, reason: 'read', maxRead: '5', watchId: '1' })
-    ).toEqual({ event: { groupId, channelId, reason: 'read', maxRead: '5' }, watchId: '1' })
-    expect(
-      watchEvent({ ev: 'groups.changed', groupId, channelId, reason: 'read', maxRead: -1 })
-    ).toBeNull()
+      watchEvent({ ev: 'groups.changed', groupId, channelId, reason: 'read', place: 'p', maxRead: '5', watchId: '1' })
+    ).toEqual({ event: { groupId, channelId, reason: 'read', place: 'p', maxRead: '5' }, watchId: '1' })
+    for (const wrong of [{ maxRead: -1 }, { place: undefined }]) expect(watchEvent({ ev: 'groups.changed', groupId, channelId, reason: 'read', place: 'p', maxRead: '5', ...wrong })).toBeNull()
 
     // Discovered-only list row + enrolled handle acceptance on groups.info.
     const discovered = {
@@ -378,8 +324,8 @@ describe('what is read back, at any size', () => {
 
   it('takes a message longer than 16K with more than 32 mentions, though a send keeps both limits', () => {
     const long = { ...message, text: 'x'.repeat(40_000), botId: botA, mentions: ids(40, 'f') }
-    expect(validReply('groups.open', channel, { ...channel, head: message.sequence, messages: [long] })).toBe(true)
-    expect(watchEvent({ ev: 'groups.changed', ...channel, reason: 'message', head: '9', mentions: ids(40, 'f') })).not.toBeNull()
+    expect(validReply('groups.open', channel, wirePage(channel, [long]))).toBe(true)
+    expect(watchEvent({ ev: 'groups.changed', ...wireEvent(channel, long) })).not.toBeNull()
     // What this computer writes stays within what every reader takes: long bodies are a later stage.
     expect(validInput('groups.send', { ...send, text: long.text })).toBe(false)
     // Mentions past 32 only where the Group takes them (`GroupService.call` checks), and when that stage is on.
@@ -403,7 +349,7 @@ describe('what is read back, at any size', () => {
     const channels = ids(300, 'c').map((channelId, i) => ({ ...general, channelId, name: i ? `c${i}` : 'general', isGeneral: i === 0 }))
     expect(validReply('groups.list', {}, { groups: [{ ...summary, channels }] })).toBe(true)
     const channelIds = channels.map((c) => c.channelId)
-    const watch = { groupId, channels: channelIds.map((channelId) => ({ channelId, head: '1' })) }
+    const watch = { groupId, channels: channelIds.map((channelId) => ({ channelId, place: 'p', head: '1' })) }
     expect(validWatchAck({ groupId, channelIds }, watch)).toBe(true)
   })
 

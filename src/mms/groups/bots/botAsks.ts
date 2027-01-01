@@ -16,10 +16,10 @@ const TOKEN = /<@([a-f0-9]{32})>/g
 
 /**
  * Which of the bots a message tags it asks: all of them, the first `GROUP_SEND_MENTIONS` (as an older server takes) or none
- * (as the Groups client passed no such question on). `old`: the first ones, without a word about the others, as an earlier
- * version of Mousse sent it. Kept with a message that tags more, as the Group refuses the same message with another list.
+ * (as the Groups client passed no such question on). Kept with a message that tags more, as the Group refuses the same
+ * message with another list.
  */
-export const ASKED = ['all', 'first', 'none', 'old'] as const
+export const ASKED = ['all', 'first', 'none'] as const
 export type Asked = (typeof ASKED)[number]
 /** Whether it makes a difference to the message. */
 export const tagsMany = (reply: string) => new Set([...reply.matchAll(TOKEN)].map((tag) => tag[1])).size > GROUP_SEND_MENTIONS
@@ -60,7 +60,7 @@ export function written(reply: string, place: Place, botId: string, asks: boolea
     return `@${place.info.bots.find((bot) => bot.botId === id)?.name ?? 'bot'}`
   })
   const mentions = [...tagged].slice(0, asked === 'all' ? undefined : GROUP_SEND_MENTIONS)
-  return { text, mentions, left: asked === 'old' ? 0 : tagged.size - mentions.length }
+  return { text, mentions, left: tagged.size - mentions.length }
 }
 
 /** Said under a message that tags more bots than it could ask, to everyone who reads it. */

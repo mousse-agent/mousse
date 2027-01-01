@@ -2,8 +2,8 @@
 /**
  * Where messages sit in a Group channel: runs of one sender, day lines and times, as in a bot chat. A wrong one says that
  * a person wrote something they did not, or on a day they did not. Inputs: the sender (a person, a bot, both under one
- * ID), the time (none, unreadable, the same minute, each side of ten minutes, each side of midnight), rows that are not
- * shown, and a message on its way, refused, or confirmed.
+ * ID), the time (the same minute, each side of ten minutes, each side of midnight), rows that are not
+ * shown, what stands under a message (replies, an answer that was chosen), and a message on its way, refused, or confirmed.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -39,11 +39,11 @@ type Row = Partial<SampleMessage> & { text: string }
 async function open(rows: Row[]) {
   const api = atlas()
   const chat = atlasChat(api, {
-    messages: rows.map((row, i) => ({ memberId: 'sam', ...row, messageId: 'm' + (i + 1), sequence: String(i + 1) }))
+    messages: rows.map((row, i) => ({ memberId: 'sam', ...row, messageId: 'm' + (i + 1) }))
   })
   api.group.bots = [{ botId: 'sam', name: 'Helper', ownerMemberId: 'jo', online: true }]
   const bots = fakeBots()
-  installPreload(bots, { platformRequest: { request: chat.request } })
+  installPreload(bots, { platformRequest: { request: chat.request }, chats: chat.chats })
   setBotsClient(bots.client)
   await act(async () => {
     const id = `places-${++profile}`
@@ -74,7 +74,7 @@ const at = (hour: number, minute = 0, second = 0, daysAgo = 0) => {
   const date = new Date()
   date.setDate(date.getDate() - daysAgo)
   date.setHours(hour, minute, second, 0)
-  return date.toISOString()
+  return date.getTime()
 }
 
 beforeEach(() => {
@@ -89,19 +89,18 @@ afterEach(() => {
 })
 
 it.each<[string, Row[], string[]]>([
-  ['keeps messages without times in runs by sender, and shows no day or time', [{ text: 'a' }, { text: 'b' }, { text: 'c', memberId: 'lee' }, { text: 'd', memberId: 'jo' }, { text: 'e', memberId: 'jo' }], ['>a', 'b', '>c', '>d', 'e']],
-  ['takes a time that cannot be read for none', [{ text: 'a', at: '' }, { text: 'b', at: 'soon' }, { text: 'c', at: '2026-13-45T99:00:00Z' }], ['>a', 'b', 'c']],
-  ['never joins a person and a bot under one ID', [{ text: 'a' }, { text: 'b', botId: 'sam' }, { text: 'c' }], ['>a', '>b', '>c']],
-  ['parts one sender at midnight, a minute apart', [{ text: 'a', at: at(23, 59, 30, 1) }, { text: 'b', at: at(0, 0, 30) }], ['[Yesterday]', '>a@', '[Today]', '>b@']],
-  ['gives each message of a run its own time', [{ text: 'a', at: at(0, 5) }, { text: 'b', at: at(0, 5, 59) }, { text: 'c', at: at(0, 6) }], ['[Today]', '>a@', 'b@', 'c@']],
-  ['opens a new run after more than ten minutes', [{ text: 'a', at: at(0, 5) }, { text: 'b', at: at(0, 15) }, { text: 'c', at: at(0, 25, 1) }], ['[Today]', '>a@', 'b@', '>c@']],
+  ['keeps messages in runs by sender', [{ text: 'a' }, { text: 'b' }, { text: 'c', memberId: 'lee' }, { text: 'd', memberId: 'jo' }, { text: 'e', memberId: 'jo' }], ['[Today]', '>a@', 'b@', '>c@', '>d@', 'e@']],
+  ['never joins a person and a bot under one ID', [{ text: 'a' }, { text: 'b', botId: 'sam' }, { text: 'c' }], ['[Today]', '>a@', '>b@', '>c@']],
+  ['parts one sender at midnight, a minute apart', [{ text: 'a', created: at(23, 59, 30, 1) }, { text: 'b', created: at(0, 0, 30) }], ['[Yesterday]', '>a@', '[Today]', '>b@']],
+  ['gives each message of a run its own time', [{ text: 'a', created: at(0, 5) }, { text: 'b', created: at(0, 5, 59) }, { text: 'c', created: at(0, 6) }], ['[Today]', '>a@', 'b@', 'c@']],
+  ['opens a new run after more than ten minutes', [{ text: 'a', created: at(0, 5) }, { text: 'b', created: at(0, 15) }, { text: 'c', created: at(0, 25, 1) }], ['[Today]', '>a@', 'b@', '>c@']],
   [
     'places only what shows',
     [
-      { text: 'a', at: at(0, 5, 0, 1) },
+      { text: 'a', created: at(0, 5, 0, 1) },
       // Hidden, by another person on another day: neither parts the run nor brings a day line.
-      { text: `[mousse:transfer:offer:v1] ${JSON.stringify({ transferId: 'a'.repeat(32), successorId: 'b'.repeat(32), revision: '1', expires: 1 })}`, memberId: 'lee', at: at(0, 5) },
-      { text: 'b', at: at(0, 5, 0, 1) }
+      { text: `[mousse:transfer:offer:v1] ${JSON.stringify({ transferId: 'a'.repeat(32), successorId: 'b'.repeat(32), revision: '1', expires: 1 })}`, memberId: 'lee', created: at(0, 5) },
+      { text: 'b', created: at(0, 5, 0, 1) }
     ],
     ['[Yesterday]', '>a@', 'b@']
   ],
@@ -112,19 +111,30 @@ it.each<[string, Row[], string[]]>([
       { text: '> Which?\n\nAnswered by Jo: One', botId: 'sam' },
       { text: 'b', botId: 'sam' }
     ],
-    ['>ask', 'b']
+    ['[Today]', '>ask@', 'b@']
+  ],
+  ['says who wrote it again after a message with replies', [{ text: 'a' }, { text: 'b' }, { text: 'reply', memberId: 'lee', parentId: 'm2' }, { text: 'c' }, { text: 'd' }], ['[Today]', '>a@', 'b@', '>c@', 'd@']],
+  [
+    'says who wrote it again after a message with a chosen answer',
+    [
+      { text: 'a' },
+      { text: 'b', answer: { version: '1', by: 'sam', at: 1, replyId: 'm5', replyVersion: '0' } } as Row,
+      { text: 'c' },
+      { text: 'd' },
+      { text: 'answer', botId: 'sam', question: { messageId: 'm2', version: '0' } } as Row
+    ],
+    ['[Today]', '>a@', 'b@', '>c@', 'd@', '>answer@']
   ]
 ])('%s', async (_, rows, expected) => {
   await open(rows)
   expect(shown()).toEqual(expected)
 })
 
-it('gives a message on its way a clock and no time, then its own time and day once the server has it', async () => {
-  const chat = await open([{ text: 'a', memberId: 'jo', at: at(12, 0, 0, 1) }])
+it('gives a message on its way the time it was written and a clock, and keeps its row once the server has it', async () => {
+  const chat = await open([{ text: 'a', memberId: 'jo', created: at(12, 0, 0, 1) }])
   chat.sending = 'waits'
   await send('b')
-  // The words before it keep their time, and no day is made up for it.
-  expect(shown()).toEqual(['[Yesterday]', '>a@', 'b…'])
+  expect(shown()).toEqual(['[Yesterday]', '>a@', '[Today]', '>b@…'])
   const row = host.querySelector('article:last-of-type')
   await act(async () => chat.release())
   await act(() => vi.waitFor(() => expect(shown()).toEqual(['[Yesterday]', '>a@', '[Today]', '>b@'])))
@@ -150,18 +160,21 @@ it('slides in what comes while the channel is open, once, and nothing it opened 
   }
 })
 
-it('says that a refused message was not sent, without a time', async () => {
-  const chat = await open([{ text: 'a', at: at(0, 5) }])
+it('says that a refused message was not sent', async () => {
+  const chat = await open([{ text: 'a', created: at(0, 5) }])
   chat.sending = 'fails'
   await send('b')
   await act(() => vi.waitFor(() => expect(host.querySelector('.bot-not-sent')).not.toBeNull()))
-  expect(shown()).toEqual(['[Today]', '>a@', '>b'])
+  expect(shown()).toEqual(['[Today]', '>a@', '>b@'])
 })
 
-it('counts a gap over messages without times from the last one known', () => {
-  const starts = (...times: (string | undefined)[]) => placeMessages(times.map((time) => ({ author: 'a', at: time }))).map((p) => p.starts)
-  expect(starts(at(0, 5), undefined, at(0, 15))).toEqual([true, false, false])
-  expect(starts(at(0, 5), undefined, at(0, 16))).toEqual([true, false, true])
+it('counts a gap over messages without times, as those of a private conversation, from the last one known', () => {
+  const time = (minute: number) => new Date(at(0, minute)).toISOString()
+  const placed = (...times: (string | undefined)[]) => placeMessages(times.map((time) => ({ author: 'a', at: time })))
+  const starts = (...times: (string | undefined)[]) => placed(...times).map((p) => p.starts)
+  expect(placed(undefined, undefined).map((p) => [p.starts, p.day])).toEqual([[true, undefined], [false, undefined]])
+  expect(starts(time(5), undefined, time(15))).toEqual([true, false, false])
+  expect(starts(time(5), undefined, time(16))).toEqual([true, false, true])
   // A bot chat's row whose time cannot be read stands alone, as before.
-  expect(starts(at(0, 5), 'soon', at(0, 5))).toEqual([true, true, true])
+  expect(starts(time(5), 'soon', time(5))).toEqual([true, true, true])
 })
