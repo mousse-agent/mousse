@@ -46,15 +46,15 @@ describe('a row\'s time', () => {
 })
 
 describe('a row\'s words', () => {
-  const SAYS = 'Derma stamp time 🪡 Clean scalp, stamp, then no minoxidil tonight.'
+  const SAYS = 'Kite flying time 🪁 Bring the long string, tape and lamps tonight.'
   it.each([
-    ['a name cut from what it says: the start, then all of it', `${SAYS.slice(0, 59).trimEnd()}…`, SAYS, undefined, { title: 'Derma stamp time 🪡 Clean scalp, stamp, then no minoxidil…', detail: SAYS }],
+    ['a name cut from what it says: the start, then all of it', `${SAYS.slice(0, 59).trimEnd()}…`, SAYS, undefined, { title: 'Kite flying time 🪁 Bring the long string, tape and lamps…', detail: SAYS }],
     ['instructions that start with a name: it, then the rest as written', 'Plant check. Read garden.md, then name the driest one and…', undefined, 'Plant check. Read garden.md, then name the driest one\nand stop.', { title: 'Plant check', detail: 'Read garden.md, then name the driest one\nand stop.' }],
-    ['a name that is what it says: once', 'Minoxidil time 💧', 'Minoxidil time 💧', undefined, { title: 'Minoxidil time 💧' }],
-    ['its own name: then what it says', 'Derma stamp 🪡', SAYS, undefined, { title: 'Derma stamp 🪡', detail: SAYS }],
+    ['a name that is what it says: once', 'Fish tank time 🐠', 'Fish tank time 🐠', undefined, { title: 'Fish tank time 🐠' }],
+    ['its own name: then what it says', 'Kite flying 🪁', SAYS, undefined, { title: 'Kite flying 🪁', detail: SAYS }],
     ['a prompt: what each run does', 'Inbox digest', undefined, 'Go through my inbox and tell me what matters.', { title: 'Inbox digest', detail: 'Go through my inbox and tell me what matters.' }],
-    ['a short word before a full stop ends no name', 'Call Dr. Shah about the results…', undefined, 'Call Dr. Shah about the results. Ask for a copy.', { title: 'Call Dr. Shah about the results', detail: 'Ask for a copy.' }],
-    ['nothing more', 'Stretch', undefined, undefined, { title: 'Stretch' }]
+    ['a short word before a full stop ends no name', 'Call Mr. Reed about the tickets…', undefined, 'Call Mr. Reed about the tickets. Ask for a copy.', { title: 'Call Mr. Reed about the tickets', detail: 'Ask for a copy.' }],
+    ['nothing more', 'Library', undefined, undefined, { title: 'Library' }]
   ])('%s', (_name, name, says, does, expected) => {
     expect(automationWords(name, says, does)).toEqual(expected)
   })
@@ -77,8 +77,8 @@ describe('all of a reply\'s reminders in a few words', () => {
 })
 
 it('the time column keeps one width whether the automation is on or paused', () => {
-  const card = { type: 'automation' as const, jobId: 'job-1', name: 'Stretch', label: 'every day · 09:00', time: 'every day · 09:00' }
-  const run = { id: 's1', jobId: 'job-1', label: card.label, kind: 'schedule' as const, name: 'Stretch', when: { kind: 'cron' as const, expr: '0 9 * * *' } }
+  const card = { type: 'automation' as const, jobId: 'job-1', name: 'Library', label: 'every day · 09:00', time: 'every day · 09:00' }
+  const run = { id: 's1', jobId: 'job-1', label: card.label, kind: 'schedule' as const, name: 'Library', when: { kind: 'cron' as const, expr: '0 9 * * *' } }
   const on = automationRow(card, [{ ...run, nextAt: '2026-12-18T00:49:00Z' }], NOW, 'en-US')
   const paused = automationRow(card, [{ ...run, paused: true }], NOW, 'en-US')
   expect([on.state, paused.state]).toEqual(['on', 'paused'])

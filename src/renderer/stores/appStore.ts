@@ -46,6 +46,7 @@ import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import type { UsedThread } from '../lib/lastUsedThread'
 import { newChatsAfterList, savedNewChats, withNewChats, type NewChat } from '../lib/newChats'
+import { NO_PROJECT_PLACES, readProjectPlaces, type ProjectPlaces } from '../lib/projectPlaces'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { MAX_SAVED_THREAD_PANELS, hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
@@ -564,6 +565,9 @@ export interface AppState {
   /** The threads this window showed last, newest first: the lists mark the last one that is not open (`lastUsedThread.ts`). */
   usedThreads: readonly UsedThread[]
   setThreadFeedOrder: (ids: string[]) => void
+  /** Where the Projects tab's rows are, and when they were last sorted by threads. */
+  projectPlaces: ProjectPlaces
+  setProjectPlaces: (places: ProjectPlaces) => void
   /** The Threads tab's "Group by status": working threads fold into a Working section under the others. */
   threadFeedGroupByStatus: boolean
   setThreadFeedGroupByStatus: (on: boolean) => void
@@ -1038,7 +1042,7 @@ const personalWorkspaceKeys = [
   'mainView',
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'botPanelById', 'chatMode',
   'openedSurfaceKinds', 'viewedPullRequest', 'openPullRequests', 'sideCardOn', 'sideCardCollapsed', 'chatsSidebarCollapsed',
-  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'newChats', 'sideChatTabs', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
+  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'newChats', 'sideChatTabs', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder', 'projectPlaces',
   'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent',
   'usedThreads'
@@ -1252,6 +1256,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     threadsSidebarView: 'projects' as SidebarTab,
     lastThreadListView: 'projects' as ThreadListTab,
     threadFeedOrder: [] as string[],
+    projectPlaces: NO_PROJECT_PLACES,
     threadFeedGroupByStatus: true,
     threadFeedWorkingOpen: false,
     sidebarAnimations: true,
@@ -1324,6 +1329,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
         next = sanitizeSavedWorkspace({ ...next, ...saved })
       }
       if (!Array.isArray(next.threadFeedOrder)) next.threadFeedOrder = []
+      next.projectPlaces = readProjectPlaces(next.projectPlaces)
       if (typeof next.threadFeedGroupByStatus !== 'boolean') next.threadFeedGroupByStatus = true
       if (typeof next.threadFeedWorkingOpen !== 'boolean') next.threadFeedWorkingOpen = false
       if (typeof next.lastNewThreadProjectId !== 'string') next.lastNewThreadProjectId = null
@@ -1610,6 +1616,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   usedThreads: [],
   threadFeedOrder: [],
   setThreadFeedOrder: (threadFeedOrder) => set({ threadFeedOrder }),
+  projectPlaces: NO_PROJECT_PLACES,
+  setProjectPlaces: (projectPlaces) => set({ projectPlaces }),
   threadFeedGroupByStatus: true,
   setThreadFeedGroupByStatus: (threadFeedGroupByStatus) => set({ threadFeedGroupByStatus }),
   threadFeedWorkingOpen: false,
