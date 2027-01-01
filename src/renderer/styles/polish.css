@@ -486,8 +486,7 @@ html[data-theme='high-contrast'] {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-input) 18%, transparent);
 }
 
-.app .threads-sidebar-empty,
-.app .threads-sidebar-empty-nested {
+.app .threads-sidebar-empty {
   padding: 6px var(--ui-row-x);
   font-size: 12px;
   color: var(--ui-faint);
