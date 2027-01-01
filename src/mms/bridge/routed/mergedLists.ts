@@ -309,6 +309,10 @@ export class MergedLists implements RemoteListsPort {
     }))
   }
 
+  live(node: string): boolean {
+    return this.computersByNode.get(node as NodeId)?.reader?.state === 'live'
+  }
+
   /** The name a listed computer goes by. */
   computerName(node: string): string | undefined {
     return this.computersByNode.get(node as NodeId)?.name

@@ -125,7 +125,7 @@ describe('the work that goes on, on every private chat turn', () => {
   const at = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString()
   /** An id as long as a real one: targets are never cut, so their length is what fills the view. */
   const act = (n: number) => `act_${String(n).padStart(36, '0')}`
-  const piece = (n: number, title: string, more: object = {}) => ({ workId: act(n), title, status: 'running', startedAt: at(n), ...more })
+  const piece = (n: number, title: string, more: object = {}) => ({ workId: act(n), title, standing: { is: 'working' as const }, startedAt: at(n), ...more })
   const job = (n: number, title: string, more: Partial<BotJob> = {}): BotJob => ({
     id: `job_${n}`, botId: 'ada', activationId: 'a0', threadId: `t${n}`, title, request: 'Asked.', askedBy: 'owner', state: 'running', createdAt: at(n), updatedAt: at(n), ...more
   })
@@ -179,9 +179,42 @@ describe('the work that goes on, on every private chat turn', () => {
     expect(shown).toEqual(expect.arrayContaining(expected))
     expect(shown.length).toBeGreaterThanOrEqual(3)
     expect(line(text)).toContain(`and ${subjects.length - shown.length} more (thread_list with scope "bot_work")`)
-    // Each one named keeps its whole target.
+    // Each one named keeps its whole target, and the first its detail too.
     for (const title of shown) expect(line(text)).toContain(`"${title}" (${act(subjects.indexOf(title))}, `)
+    expect(line(text)).toMatch(/^Your work now: "[^"]+" \([^)]*Searching the web\); /)
     expect(estimateTokens(text.slice(text.indexOf('Situation:'), text.indexOf('</bot_memory>')))).toBeLessThanOrEqual(BOT_CHAT_PACK_BUDGET.situation)
+  })
+
+  it('gives detail back from the top while there is room, and jobs that can\'t be checked take none of it', () => {
+    const long = 'A piece of work with a title longer than a short line keeps whole'
+    // Thread ids as long as real ones: five such jobs fit in short, and not in full.
+    const five = [1, 2, 3, 4, 5]
+    const thread = (n: number) => `t${String(n).padStart(35, '0')}`
+    const live = five.map((n) => job(n, `${n} ${long}`, { threadId: thread(n) }))
+    const lost = Array.from({ length: 14 }, (_, n) => job(20 + n, `Old job ${n}`, { threadId: `far:t${n}`, updatedAt: at(-n) }))
+    const view = (jobs: BotJob[], words = '') => {
+      const { packs } = setup(undefined, { jobStanding: (one) => one.threadId.startsWith('far:') ? { is: 'unknown', at: '2026-10-11T09:00:00.000Z' } : { is: 'working' } })
+      return line(packs.chatWorkNow({ botId: 'ada', activationId: 'a1', work: pointed({ jobs, words }) }))
+    }
+    const full = (n: number) => `"${`${n} ${long}`.slice(0, 50)}`
+    // Cut short only where the room ends.
+    const alone = view(live)
+    for (const n of five) expect(alone).toContain(`mousse://thread/${thread(n)}`)
+    const detailed = five.map((n) => alone.includes(full(n)))
+    expect(detailed).toEqual([...detailed].sort((a, b) => Number(b) - Number(a)))
+    expect([detailed[0], detailed[1], detailed[4]]).toEqual([true, true, false])
+    // With fourteen more that can't be checked, newer and named by the owner, the live ones are all still there and first.
+    const crowded = view([...lost, ...live], 'What about the old ones?')
+    for (const n of five) expect(crowded).toContain(`mousse://thread/${thread(n)}`)
+    expect(crowded).toContain(full(1))
+    expect(crowded).toMatch(/; and 14 more can't be checked\.$/)
+    // On their own they are named in short, with when they were last heard from, and the rest counted.
+    const only = view(lost)
+    const named = only.match(/"Old job \d+" \(can't check, last heard from 11 Oct 2026\)/g) ?? []
+    expect(named.length).toBeGreaterThan(2)
+    expect(named.length).toBeLessThan(14)
+    expect(only).toContain(`and ${14 - named.length} more can't be checked`)
+    for (const text of [alone, crowded, only]) expect(estimateTokens(text)).toBeLessThanOrEqual(150)
   })
 
   it('shows an idle worker with its full id only when the live list has room', () => {
@@ -196,7 +229,7 @@ describe('the work that goes on, on every private chat turn', () => {
   it('a long list leaves room for what waits on the owner, and never says a fact it had no room for is gone', async () => {
     const question = '"Garden plan" waits for the owner\'s answer to your question "Hedge or fence?" [q_1].'
     expect(crowd({}, { questions: [question] })).toContain(question)
-    expect(named(crowd({}, {}, (n) => n === 11 ? { waitsFor: 'answer', status: 'paused' } : {}))).toContain('Wedding speech')
+    expect(named(crowd({}, {}, (n) => n === 11 ? { standing: { is: 'waits', forOwner: true } } : {}))).toContain('Wedding speech')
     let work: BotSituation['work'] = []
     const schedules = [{ label: `Inbox ${'every morning and evening '.repeat(16)}` }]
     const { turn, settle } = setup(undefined, { situation: () => ({ work, schedules }) })

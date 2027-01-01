@@ -16,7 +16,7 @@ it("never puts the owner's chat or saved memory in a Group turn's prompt, on any
   const provider = createBotContextProvider({
     store: fx.store,
     journal,
-    situation: () => ({ ownerName: 'Ada Owner', work: [{ workId: 'act_w', title: 'SECRET merger memo', status: 'running', startedAt: '2026-11-07T10:00:00.000Z' }] }),
+    situation: () => ({ ownerName: 'Ada Owner', work: [{ workId: 'act_w', title: 'SECRET merger memo', standing: { is: 'working' }, startedAt: '2026-11-07T10:00:00.000Z' }] }),
     scopedTurn: (_botId, activationId) => activationId.startsWith('g')
   })
   fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'SECRET OWNER CHAT about the merger.', activationId: 'a1' })

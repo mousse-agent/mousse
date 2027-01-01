@@ -7,8 +7,8 @@ import { subagentDescendantsIn } from '../../shared/threadLineage'
 import { listPendingQueue } from '../queue/ThreadMessageQueue'
 import type { ChatMessage, PendingUserQuestions, QueuedMessage, Thread, ThreadActivitySnapshot, ThreadActivityState, ThreadLineage } from '../../shared/types'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
-import type { BotThreadAsk } from '../../shared/bots/personal/jobs'
-import { jobResultOf, jobStopCauseOf, type JobThreadView } from './jobs'
+import type { BotThreadAsk, WorkStanding } from '../../shared/bots/personal/jobs'
+import { jobResultOf, jobStopCauseOf, standingOf, type JobThreadView } from './jobs'
 import type { RemoteListsPort } from '../protocol/remoteListsPort'
 
 /** What the launched-thread lookup reads of a thread: its title, project, times and the thread that started it. */
@@ -209,6 +209,15 @@ function pauseEndsByItself(engine: Pick<RunEngine, 'outbox'>, run: RunRecord, qu
   return item !== undefined && queue(run.threadId).some((queued) => queued.id === item && (queued.state === 'pending' || queued.state === 'claimed'))
 }
 
+/** A thread's message queue. One that cannot be read holds nothing: its runs read as waiting in it, as they did before it was read. */
+function queueOf(engine: Pick<RunEngine, 'queue'>, threadId: string): readonly QueuedMessage[] {
+  try {
+    return engine.queue.list(threadId)
+  } catch {
+    return []
+  }
+}
+
 /**
  * The threads `creators` started, as the service lists them for a bot: read from the profile's threads, Run Engine and
  * questions, each queue read at most once and only for a run that may wait on a person (`runStanding`).
@@ -222,16 +231,8 @@ export function launchedThreadsIn(profile: {
   if (!creators.size && options.botId === undefined) return []
   const queues = new Map<string, readonly QueuedMessage[]>()
   const queue = (threadId: string): readonly QueuedMessage[] => {
-    let items = queues.get(threadId)
-    if (!items) {
-      try {
-        items = profile.engine.queue.list(threadId)
-      } catch {
-        // A queue that cannot be read holds nothing: its runs read as waiting in it, as they did before it was read.
-        items = []
-      }
-      queues.set(threadId, items)
-    }
+    const items = queues.get(threadId) ?? queueOf(profile.engine, threadId)
+    queues.set(threadId, items)
     return items
   }
   return launchedThreadsOf({
@@ -261,6 +262,19 @@ function remoteStatus(state: ThreadActivityState | undefined, row: Pick<Thread, 
     // Not working there; while that computer cannot be reached nothing is known of how its last turn went.
     default: return row.offline || row.notShared ? 'idle' : 'done'
   }
+}
+
+/**
+ * How a thread on another computer stands, for the lists its bot reads: as that computer's lists show it now (`lists`,
+ * absent while Bridge is off). Any other answer is an old one, or none: then nothing is said but when it last changed,
+ * if that is known.
+ */
+export function remoteStandingOf(lists: Pick<RemoteListsPort, 'threads' | 'activity' | 'live'> | undefined, threadId: string): WorkStanding {
+  const row = lists?.threads().find((one) => one.id === threadId)
+  if (!lists || !row?.node || !lists.live(row.node)) return { is: 'unknown', ...(row?.updatedAt ? { at: row.updatedAt } : {}) }
+  const standing = standingOf({ status: remoteStatus(row.archivedAt ? undefined : lists.activity()[threadId], row) })
+  // Its lists say that a usage limit paused it, not whether it goes on by itself.
+  return standing.is === 'paused' ? { is: 'paused', why: PAUSED_BY_LIMIT } : standing
 }
 
 /**
@@ -358,6 +372,18 @@ export function launchedHereAndThere(local: readonly BotLaunchedThread[], lists:
   }
 }
 
+const PAUSED_BY_LIMIT = 'by a usage limit'
+
+/** Why nothing of `threadIds` (a thread and the subagents below it) moves on, and when a usage limit's pause ends by itself. */
+function pauseOf(engine: Pick<RunEngine, 'store' | 'queue'>, threadIds: readonly string[]): JobThreadView['pause'] {
+  const runs = engine.store.listNonTerminalRunsOf(new Set(threadIds))
+  const paused = runs.find((run) => run.status === 'paused')
+  const limit = paused?.outcome?.pause
+  if (paused) return { why: PAUSED_BY_LIMIT, ...(limit?.autoResume && !limit.stale ? { at: limit.until } : {}) }
+  const held = runs.some((run) => queueOf(engine, run.threadId).some((item) => item.heldAfterStop && item.state === 'pending'))
+  return { why: held ? 'after a Stop' : 'as its next turn could not start' }
+}
+
 /** A request the thread waits on, as its job view lists it: an approval without the "Always" option, which is the owner's. */
 function threadAsk(pending: PendingUserQuestions): BotThreadAsk {
   const entry = withoutStandingRules(pending)
@@ -407,6 +433,7 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const listed = exact ? { status: endedAs(exact) } : launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below] } }, new Set([creator]))[0]
   if (!listed) return { status: 'idle', ...(title ? { title } : {}) }
   // A subagent that just ended tells the thread, whose next turn answers it: until that turn starts it is not done.
+  const pause = listed.status === 'paused' || listed.status === 'on_hold' ? pauseOf(profile.engine, [threadId, ...below.map((one) => one.id)]) : undefined
   const waits = listed.status === 'subagents' || (listed.status === 'done' && !exact && !thread.archivedAt && nextTurnComes(profile.engine.store, threadId))
   // Its own turn ended while a subagent works, or waits for a person: what it replied is told now.
   const last = waits || listed.status === 'needs_input' || listed.status === 'on_hold' ? profile.engine.store.latestRun(threadId) : undefined
@@ -423,7 +450,7 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const setupFailure = failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}), retryable: failure.retryable } : undefined
   // Who or what stopped it, as its run's end recorded it: a restart or its launcher's Stop is never the owner's.
   const stoppedBy = listed.status === 'stopped' ? jobStopCauseOf(run) : undefined
-  return { status: listed.status, ...(title ? { title } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(run ? replyOf(run) : replied) }
+  return { status: listed.status, ...(title ? { title } : {}), ...(pause ? { pause } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(run ? replyOf(run) : replied) }
 }
 
 /**

@@ -1,5 +1,5 @@
 import { parseThreadLink } from '../../threadLink'
-import { jobLine, jobStateWords, type BotJob } from './jobs'
+import { jobLine, type BotJob } from './jobs'
 import { estimateTokens } from './memory'
 
 /**
@@ -126,8 +126,8 @@ const BY_WORDS: Partial<Record<BotItemBy, string>> = {
 export interface ItemLineInput {
   /** A date in the owner's time zone: "16 Nov 2026". */
   day: (iso: string) => string
-  /** The job the bot handed a thread, by thread id: its state and result line are shown beside the link. */
-  jobOn?: (threadId: string) => Pick<BotJob, 'state' | 'line'> | undefined
+  /** The job the bot handed a thread, by thread id: how it stands, in words, and its result line are shown beside the link. */
+  jobOn?: (threadId: string) => (Pick<BotJob, 'line'> & { stands: string }) | undefined
 }
 
 /**
@@ -141,7 +141,7 @@ export function itemLine(item: BotItem, input: ItemLineInput): string {
   for (const link of item.links) {
     const threadId = parseThreadLink(link)
     const job = threadId ? input.jobOn?.(threadId) : undefined
-    parts.push(job ? `${link} (thread ${jobStateWords(job.state)}${job.line ? ` → ${jobLine(job.line, 100)}` : ''})` : link)
+    parts.push(job ? `${link} (thread: ${job.stands}${job.line ? ` → ${jobLine(job.line, 100)}` : ''})` : link)
   }
   if (item.closedAt) parts.push(`closed ${input.day(item.closedAt)}`)
   const by = BY_WORDS[item.by]

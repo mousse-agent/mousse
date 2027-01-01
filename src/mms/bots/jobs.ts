@@ -1,5 +1,5 @@
 import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
-import { jobLine, jobStopWords, type BotJob, type BotJobAsker, type BotJobState, type BotJobStopCause, type BotThreadAsk, type JobSetupFailure } from '../../shared/bots/personal/jobs'
+import { jobLine, jobStopWords, type BotJob, type BotJobAsker, type BotJobState, type BotJobStopCause, type BotThreadAsk, type JobSetupFailure, type WorkStanding } from '../../shared/bots/personal/jobs'
 export { jobStopCauseOf } from '../../shared/bots/personal/jobs'
 import { modelFacingReplyText } from '../../shared/applets'
 import type { ChatMessage } from '../../shared/types'
@@ -26,6 +26,8 @@ export interface JobThreadView {
   setupFailure?: JobSetupFailure
   /** With `status` `stopped`: who or what stopped its last run (`jobStopCauseOf`), when that is known. */
   stoppedBy?: BotJobStopCause
+  /** With `status` `paused` or `on_hold`: why, and when it goes on by itself, as far as its run says. */
+  pause?: Pick<WorkStanding, 'why' | 'at'>
   /** Set when it runs on another computer: that its subagents may still work there can't be seen from here. */
   elsewhere?: true
   /** Once its turn ended: the run it ended with, which a notice of that end is issued for. */
@@ -122,6 +124,19 @@ export function jobStateOf(status: JobThreadView['status']): BotJobState | undef
     case 'failed': return 'failed'
     case 'stopped': return 'stopped'
     default: return undefined
+  }
+}
+
+/** How a thread that stands as `seen` reads in its bot's lists (`WorkStanding`): each standing by its own name, which `jobStateOf` rolls up. */
+export function standingOf(seen: Pick<JobThreadView, 'status' | 'pause'>): WorkStanding {
+  switch (seen.status) {
+    case 'running': return { is: 'working' }
+    case 'queued': return { is: 'queued' }
+    case 'subagents': return { is: 'subagents' }
+    case 'needs_input': return { is: 'waits' }
+    case 'paused': return { is: 'paused', byItself: true, ...seen.pause }
+    case 'on_hold': return { is: 'paused', byItself: false, ...seen.pause }
+    default: return { is: 'not_running' }
   }
 }
 

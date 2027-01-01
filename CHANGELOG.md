@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Ask a bot how its work is going and it now knows whether each thread it started is working, waiting its turn, paused and until when, waiting for you, or on a computer it can't reach. Before, all of these could be called working.
 - A bot running on Codex no longer follows the rules you keep in AGENTS.md for your own coding threads, such as how to end a reply.
 - Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
 - You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
