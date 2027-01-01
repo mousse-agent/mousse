@@ -55,7 +55,7 @@ async function setup() {
   const ask = async (more: Partial<GroupQuestion> = {}) => {
     const messageId = String(++asks).padStart(32, '0')
     const answer = f.bots.answerInGroup({
-      botId, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId, text: 'Do it', name: 'Design', instructions: '', alone: true,
+      botId, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId, version: '0', act: async () => undefined, text: 'Do it', name: 'Design', instructions: '', alone: true,
       byBot: LEAD, stands: () => question.stands, granted: { holds: (serverId, tool) => granted.has(`${serverId}::${tool}`) },
       place: 'Studio · #design · asked by LEAD', ...more
     }, new AbortController().signal)

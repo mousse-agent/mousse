@@ -912,6 +912,8 @@ describe('what the Groups client can’t do yet', () => {
 
   describe('over the real Groups service', () => {
     let clients: AnsweringClients, service: GroupService
+    /** How often the setup read the Group. */
+    let infos: number
     const state = () => setups.list('lead')[0]!.state
     const minutes = async (count: number) => {
       for (let n = 0; n < count; n++) {
@@ -923,7 +925,7 @@ describe('what the Groups client can’t do yet', () => {
     async function agreed(happens: () => void, reachable = false) {
       const { call } = world.groups
       // The plan and the yes read the Group once each.
-      let infos = 0
+      infos = 0
       world.groups = {
         call: async (method: string, input: any) => {
           if (method === 'groups.info' && ++infos === 3) happens()
@@ -967,21 +969,23 @@ describe('what the Groups client can’t do yet', () => {
       expect(vi.getTimerCount()).toBe(0)
     })
 
-    it('a server that is there and doesn’t say what it can do is asked again only after word, and then once', async () => {
+    it('a server that is there and doesn’t say what it can do is asked again after word alone, a few times at most, and Try again goes on', async () => {
       await agreed(() => { clients.silent = true })
       const before = clients.questions
       expect(before).toBeGreaterThan(2)
-      expect(vi.getTimerCount()).toBe(0)
+      service.mayWorkNow(GROUP)
+      await idle()
+      const after = clients.questions
+      expect(after).toBeLessThanOrEqual(before + 1)
+      // The service looks by itself when a Group answers again (`SilentGroups`). The setup asks at most once for each such word.
       await minutes(10)
-      expect(clients.questions).toBe(before)
-      expect(state()).toBe('running')
-      service.mayWorkNow(GROUP)
-      await idle()
-      expect(clients.questions).toBe(before + 1)
+      // The plan, the yes, and five tries.
+      expect(clients.questions).toBeLessThanOrEqual(7)
+      expect(did).toEqual([])
       clients.silent = false
-      service.mayWorkNow(GROUP)
-      await idle()
-      expect(clients.questions).toBe(before + 2)
+      const { setupId, digest } = setups.list('lead', { get: () => can })[0]!
+      await setups.approve({ setupId, digest })
+      await minutes(1)
       expect(state()).toBe('done')
       expect(did).toEqual(['reads'])
       expect(vi.getTimerCount()).toBe(0)
@@ -1066,15 +1070,15 @@ describe('what the Groups client can’t do yet', () => {
       ['Mousse stops on a live one', 'silent', () => setups.stop(true)]
     ])('leaves no timer and does nothing more once %s', async (_, how, over) => {
       const setupId = await agreed(() => { clients[how] = true })
-      expect(vi.getTimerCount()).toBe(how === 'away' ? 1 : 0)
       await over(setupId)
       await idle()
-      expect(vi.getTimerCount()).toBe(0)
-      const before = clients.questions
+      // The one that may be left is the service's own, for a Group that gives no answer (`SilentGroups`).
+      expect(vi.getTimerCount()).toBeLessThanOrEqual(1)
+      const before = [clients.questions, infos]
       clients[how] = false
       service.mayWorkNow(GROUP)
       await minutes(3)
-      expect(clients.questions).toBe(before)
+      expect([clients.questions, infos]).toEqual(before)
       expect(world.writes).toEqual([])
     })
   })

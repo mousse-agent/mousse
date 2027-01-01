@@ -29,6 +29,7 @@ const store = () => new ResponderStore(root, 'p1', () => vault)
 const start = () => {
   const responders = new GroupResponders({
     groups: group.service, rights: async () => group.checked(), root, profileId: 'p1', owner: () => 'acc1', turn, codec: () => vault,
+    handoffs: { note: async () => '', take: (_question, reply) => reply, done: () => undefined, originOf: () => ({ kind: 'none' }) },
     asks: async () => group.asks, route: () => ({ instanceId: 'claude', model: 'small' }), personal: async () => ({ pin: 'yes', instructions: '' }),
     models: { list: () => [{ instanceId: 'claude', model: 'small', label: 'Small' }], reply: (_settings, text, signal) => (asked.push({ text, signal }), think(text, signal)) }
   })

@@ -1303,7 +1303,9 @@ describe('a question in the words of another bot of the owner', () => {
     group.help.memberIds = [ME]
     group.changed()
     await settled()
-    const asked = { groupId: GROUP, groupBotId: botId, memberId: ME }
+    const messageId = group.mention(botId, ME, 'q', HELP, { from: BETA, askerId: ME })
+    await settled()
+    const asked = { groupId: GROUP, groupBotId: botId, memberId: ME, messageId, version: '0' }
     const lent = { byBot: BETA, serverId: 'mail', tool: 'send' }
     const waits = (await responders.stillAlone(asked, lent))!
     expect(waits.still()).toBe(true)
