@@ -277,7 +277,7 @@ describe('Settings, Speech', () => {
     expect(menu('Speaking')!.textContent).toBe('Pocket TTSThis computer')
     await openMenu('Language')
     const german = [...document.querySelectorAll<HTMLElement>('[role=option]')].find((option) => option.textContent!.startsWith('German'))!
-    expect(german.textContent).toMatch(/^GermanDownloads \d+ MB$/)
+    expect(german.textContent).toMatch(/^German\d+ MB$/)
     await act(async () => german.click())
     expect(fakes.download).toHaveBeenCalledWith('pocket-tts-de')
     expect(row('Language')!.textContent).toContain('Downloading German, 0%')
@@ -285,6 +285,19 @@ describe('Settings, Speech', () => {
     await act(async () => done({ modelId: 'pocket-tts-de', state: { status: 'downloaded' } }))
     expect(useReadAloudStore.getState().selection!.modelId).toBe('pocket-tts-de')
     expect(menu('Language')!.textContent).toBe('German')
+  })
+
+  it('listens in another language of TinyASR, and asks for no download when the same file has it', async () => {
+    fakes.ready = ['tinyasr-en']
+    fakes.download.mockImplementation(async (modelId: string) => ({ modelId, state: { status: 'downloaded' } }))
+    await openPage({ dictation: { source: 'local', modelId: 'tinyasr-en', label: 'TinyASR English' } })
+    expect(menu('Listening')!.textContent).toBe('TinyASRThis computer')
+    const listed = await openMenu('Language')
+    expect(listed.find((option) => option.startsWith('  Hindi'))).toMatch(/Hindi\d+ MB$/)
+    expect(listed).toContain('  Russian')
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')].find((option) => option.textContent!.startsWith('Hindi'))!.click())
+    expect(useDictationStore.getState().selection).toEqual({ source: 'local', modelId: 'tinyasr-hi', label: 'TinyASR Hindi' })
+    expect(menu('Language')!.textContent).toBe('Hindi')
   })
 
   it('asks for the language you speak only with a model that takes one', async () => {

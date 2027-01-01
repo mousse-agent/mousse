@@ -1,5 +1,5 @@
 /**
- * Owner check `phase1a.path-switch`: a multi-minute call and a terminal survive a path switch with no gap in
+ * Owner check `phase1a.path-switch`: a running call and a terminal survive a path switch with no gap in
  * output. Both helpers run on a manual clock moved into the caller's renewal window; the
  * helper opens a renewed path (`path.reopen`), the app moves its subscriptions there and new calls with them,
  * keeps the old path for the call still running on it (here only `MOUSSE_NET_ENGINE_PATH_DRAIN_MS`, so the call is
@@ -27,8 +27,8 @@ process.env.MOUSSE_HELPER_MANUAL_CLOCK = '1'
 // The old path is kept this long for the call still running on it: shorter than the call, so the call is cut off
 // and asked for again on the new path.
 process.env.MOUSSE_NET_ENGINE_PATH_DRAIN_MS ??= '3000'
-/** How long the owner's push runs. */
-const CALL_MS = Number(process.env.MOUSSE_NET_ENGINE_CHECK_CALL_MS || 150_000)
+/** How long the owner's push runs: in a nightly for minutes, otherwise until the caller asked for it on the new path. */
+const CALL_MS = Number(process.env.MOUSSE_NET_ENGINE_CHECK_CALL_MS || 0)
 const SKEW_SECS = Number(process.env.MOUSSE_NET_CLOCK_SKEW_SECS || 600)
 const LEAD_SECS = Number(process.env.MOUSSE_NET_RENEW_LEAD_SECS || 1_800)
 
@@ -62,7 +62,7 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
       .some((term) => term.ptyId === ptyId && term.attached)
 
   it(
-    'keeps a multi-minute call and a terminal through a path switch, with no gap in output',
+    'keeps a running call and a terminal through a path switch, with no gap in output',
     async () => {
       const before = pair.shells.length
       const created = await step(undefined, () =>
@@ -97,14 +97,14 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
         if (!attached()) detached += 1
       }, 20)
 
-      // The owner's push runs for minutes, and counts how often it ran.
+      // The owner's push counts how often it ran.
       let runs = 0
       let pushFinished = false
       let finishPush: (() => void) | undefined
       const push = vi.spyOn(pair.owner.gitService, 'push').mockImplementation((async () => {
         runs += 1
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, CALL_MS)
+          const timer = CALL_MS ? setTimeout(resolve, CALL_MS) : undefined
           finishPush = () => {
             clearTimeout(timer)
             resolve()
@@ -112,6 +112,14 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
         })
         pushFinished = true
       }) as never)
+      // How long the caller is ready to wait each time it asks for the result of the call that was cut off.
+      const waits: number[] = []
+      const rpc = pair.owner.net.runtime().rpc
+      const ask = rpc.result.bind(rpc)
+      const asked = vi.spyOn(rpc, 'result').mockImplementation((id, peer, wait) => {
+        waits.push((wait?.deadlineAt ?? 0) - Date.now())
+        return ask(id, peer, wait)
+      })
       try {
         await step('gap', () => eventually(() => expect(shownLines()).toContain('line 1')))
         const call = pair.dispatch('git.push', { projectId }).then(
@@ -154,6 +162,14 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
           eventually(() => expect(shownLines()).toContain(`line ${firstLineAfterSwitch}`))
         )
 
+        // The caller asks for the cut-off call once on the new path, ready to wait for the ten minutes a push may take.
+        await step('false_outcome', async () => {
+          await eventually(() => expect(waits).toHaveLength(1), 30_000)
+          expect(waits[0]).toBeGreaterThan(9 * 60_000)
+          expect(pushFinished).toBe(false)
+        })
+        if (!CALL_MS) finishPush!()
+
         // The call cut off with the old path is collected on the new one: it ran once and its result is the real one.
         const outcome = await step(undefined, () => call)
         await step('false_outcome', () => {
@@ -163,6 +179,7 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
       } finally {
         finishPush?.()
         push.mockRestore()
+        asked.mockRestore()
         clearInterval(printer)
         clearInterval(watch)
       }

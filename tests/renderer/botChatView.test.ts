@@ -606,9 +606,8 @@ describe('the composer', () => {
     expect(vi.mocked(fake.events.attachmentPath!).mock.calls.map(([file]) => file)).toEqual([picked, dropped, expect.objectContaining({ type: 'image/png' })])
     expect(composer().querySelector('.composer-attachments')).toBeNull()
     const sent = transcript().querySelector('.bot-you')!
-    // The PDF as its card, the sheet as its chip.
-    expect([...sent.querySelectorAll('.bot-file-pdf-open')].map((card) => card.getAttribute('title'))).toEqual(['/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/march.pdf'])
-    expect([...sent.querySelectorAll('.bot-file-pill')].map((pill) => pill.getAttribute('title'))).toEqual(['/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/sheet.csv'])
+    // The PDF and the sheet, each as its card.
+    expect([...sent.querySelectorAll('.bot-file-card-open')].map((card) => card.getAttribute('title'))).toEqual(['/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/march.pdf', '/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/sheet.csv'])
     // The pasted screenshot shows as a picture, named on hover.
     expect([...sent.querySelectorAll('.bot-images .bot-image')].map((tile) => tile.getAttribute('title'))).toEqual(['image-1.png'])
   })

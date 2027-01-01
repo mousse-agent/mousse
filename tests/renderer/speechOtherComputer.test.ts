@@ -106,6 +106,46 @@ describe('Settings, Speech for another computer', () => {
     expect([menu('Listening')!.textContent, menu('Speaking')!.textContent, control('Speed')!.textContent]).toEqual(['ParakeetStudio', 'Kitten TTS NanoStudio', '1.5×'])
   })
 
+  it('makes that computer listen in another language of TinyASR, downloaded there first', async () => {
+    const there = new Set(['tinyasr-en'])
+    saved[STUDIO]!.dictation = 'tinyasr-en'
+    fakes.studio = async (call) => {
+      calls.push(call as Call)
+      await before(call as Call)
+      if (call.method === 'speech.download') return there.add(call.params.modelId as string), { ok: true, state: { status: 'downloaded' } }
+      const offer = answer(call as Call) as Record<string, unknown>
+      if (call.method !== 'speech.options' || call.params.kind !== 'dictation') return offer
+      const language = (id: string, name: string) => ({ id, language: name, bytes: 34e6, ...(there.has(id) ? { state: { status: 'downloaded' } } : {}) })
+      return { ...offer, local: [{ ...theirs(saved[STUDIO]!.dictation, 'TinyASR', 'downloaded'), languages: [language('tinyasr-en', 'English'), language('tinyasr-hi', 'Hindi'), language('tinyasr-ta', 'Tamil'), language('tinyasr-te', 'Telugu')] }] }
+    }
+    await set('Computer', 'Studio')
+    expect([menu('Listening')!.textContent, menu('Language')!.textContent]).toEqual(['TinyASRStudio', 'English'])
+    const language = async (name: string) => {
+      await click(menu('Language'))
+      await click([...document.querySelectorAll('[role=option]')].find((option) => option.textContent!.startsWith(name)))
+    }
+    await language('Hindi')
+    expect(changes().map(({ method, params }) => [method, params.modelId ?? params.selection])).toEqual([['speech.download', 'tinyasr-hi'], ['speech.choose', { source: 'local', modelId: 'tinyasr-hi' }]])
+    expect(menu('Language')!.textContent).toBe('Hindi')
+
+    // Another one picked while that computer is asked what it uses now: the one picked last is used.
+    const read = held()
+    const tamil = held()
+    let downloaded = false
+    before = ({ method }) => {
+      if (method === 'speech.download') downloaded = true
+      else if (method === 'speech.options' && downloaded) return read.promise
+      return undefined
+    }
+    await language('Telugu')
+    before = ({ method }) => (method === 'speech.download' ? tamil.promise : undefined)
+    await language('Tamil')
+    await read.release()
+    await tamil.release()
+    expect(saved[STUDIO]!.dictation).toBe('tinyasr-ta')
+    expect(menu('Language')!.textContent).toBe('Tamil')
+  })
+
   it('never shows one computer the answer of another, nor sends it its changes, when switching while calls are out', async () => {
     const read = held()
     before = ({ node, method }) => (node === STUDIO && method === 'speech.options' ? read.promise : undefined)

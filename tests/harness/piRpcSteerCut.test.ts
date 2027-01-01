@@ -143,8 +143,9 @@ describe('Pi RPC engine with the real Pi child: a steer and a call waiting for a
     const { engine, recorder, project } = await setup(cleanups)
     recorder.respond(batchThenSlow('Done.'))
     const turn = harness(project, { permissionMode: 'ask' })
-    // The thread's questions: the person allows each one 3 s after it is asked. A steer never answers one.
+    // The thread's questions: the person allows each one when the test says so. A steer never answers one.
     const asked: string[] = []
+    let allow = () => {}
     const waiting = new Set<(answer: string | undefined) => void>()
     const permission: PermissionPrompter = {
       choose: (request, wait) => new Promise((resolve) => {
@@ -154,7 +155,7 @@ describe('Pi RPC engine with the real Pi child: a steer and a call waiting for a
         }
         waiting.add(answer)
         wait?.signal?.addEventListener('abort', () => answer(undefined), { once: true })
-        setTimeout(() => answer('allow'), 3000)
+        allow = () => answer('allow')
       })
     }
     turn.host.bridge = { mcp: null, turnToken: 'turn-token', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy', permission }
@@ -163,11 +164,15 @@ describe('Pi RPC engine with the real Pi child: a steer and a call waiting for a
     await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 20_000, interval: 20 })
     // The first call waits for the person: the steer waits for their answer, whatever it says.
     record.steer('no, use pnpm')
-    await new Promise((resolve) => setTimeout(resolve, 2000))
+    await vi.waitFor(() => expect(record.control.waits.some((wait) => wait?.reason.kind === 'approval')).toBe(true), { timeout: 10_000, interval: 20 })
+    await new Promise((resolve) => setTimeout(resolve, 1000))
     expect(recorder.requests).toHaveLength(1)
-    expect(record.control.waits.some((wait) => wait?.reason.kind === 'approval')).toBe(true)
+    expect(asked).toHaveLength(1)
+    allow()
     // Each call is allowed on its card and runs; the steer goes in once both have their results.
     await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 20_000, interval: 20 })
+    expect(recorder.requests).toHaveLength(1)
+    allow()
     const result = await running
     expect(result.aborted).toBeFalsy()
     expect(record.accepted).toEqual(['no, use pnpm'])
@@ -228,6 +233,7 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       const held = new Promise<void>((resolve) => { release = resolve })
       const { engine, recorder, project, spawned } = await setup(cleanups, {
         interruptDeadlineMs: 1500,
+        commandDeadlineMs: 4000,
         holdTurn: async () => {
           turnCalls += 1
           if (turnCalls === 2) await held

@@ -26,7 +26,7 @@ serveSttWorker(['tinyasr'], (model) => {
           readModelFile(model.recognizer),
           readModelFile(model.voiceActivity)
         ])
-        return loadTinyAsr(instance.exports as unknown as TinyAsrExports, asr, vad)
+        return loadTinyAsr(instance.exports as unknown as TinyAsrExports, asr, vad, model.language)
       })()
       loading.catch(() => {
         if (recognizer === loading) recognizer = null
@@ -40,6 +40,6 @@ serveSttWorker(['tinyasr'], (model) => {
     warm: async () => {
       await load()
     },
-    transcribe: async (samples, _vocabulary, options) => (await load()).transcribe(samples, options.language)
+    transcribe: async (samples) => (await load()).transcribe(samples)
   }
 })
