@@ -38,6 +38,7 @@ import type {
   ExtensionConnectionsView,
   ExtensionGoogleSignInStartRequest,
   ExtensionInstallRequest,
+  ExtensionKeyPoolView,
   ExtensionListResponse,
   ExtensionMediaRequest,
   ExtensionMediaResponse,
@@ -60,7 +61,9 @@ import type {
   ExtensionSettingsView,
   ExtensionsChangedEventData,
   ExtensionUninstallRequest,
-  ExtensionUpdateRequest
+  ExtensionUpdateRequest,
+  SearchProviderSelection,
+  SearchSettingsView
 } from '../shared/extensions/types'
 import type { MousseExtensionSessionInfo } from '../shared/extensions/sdk'
 import type { ComputerFailureKind, LocalOnlyRefusal } from '../shared/bridge/computerErrors'
@@ -350,6 +353,22 @@ export interface ExtensionsApi {
     setDefault(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
     remove(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
   }
+  /** A `secretPool` setting: ordered named API keys (answers never carry raw secrets). */
+  keyPool: {
+    list(request: { extensionId: string; key: string }): Promise<ExtensionKeyPoolView>
+    add(request: { extensionId: string; key: string; label: string; secret: string }): Promise<ExtensionKeyPoolView>
+    replace(request: { extensionId: string; key: string; keyId: string; secret: string; label?: string }): Promise<ExtensionKeyPoolView>
+    update(request: { extensionId: string; key: string; keyId: string; label?: string; disabled?: boolean }): Promise<ExtensionKeyPoolView>
+    reorder(request: { extensionId: string; key: string; orderedIds: string[] }): Promise<ExtensionKeyPoolView>
+    remove(request: { extensionId: string; key: string; keyId: string }): Promise<ExtensionKeyPoolView>
+    checkAgain(request: { extensionId: string; key: string; keyId: string }): Promise<ExtensionKeyPoolView>
+  }
+  /** Search provider selection, route status, and consented legacy key migration. */
+  search: {
+    status(): Promise<SearchSettingsView>
+    select(request: SearchProviderSelection): Promise<SearchSettingsView>
+    migrateLegacyKey(request: { service: 'exa' | 'parallel'; extensionId: string; label?: string }): Promise<SearchSettingsView>
+  }
   /** One of the calls above for another computer (`node`) that this one has Full control of, and `extensions.changes`. */
   remote<T>(node: string, method: string, params: object): Promise<T>
   /** Native picker for sideloading: a `.mousse-ext` file, or an unpacked folder (developer mode). Null when cancelled. */
@@ -492,6 +511,20 @@ const api = {
       cancelConnect: request => invoke('extensions:accounts-cancel-connect', request),
       setDefault: request => invoke('extensions:accounts-set-default', request),
       remove: request => invoke('extensions:accounts-remove', request)
+    },
+    keyPool: {
+      list: request => invoke('extensions:key-pool-list', request),
+      add: request => invoke('extensions:key-pool-add', request),
+      replace: request => invoke('extensions:key-pool-replace', request),
+      update: request => invoke('extensions:key-pool-update', request),
+      reorder: request => invoke('extensions:key-pool-reorder', request),
+      remove: request => invoke('extensions:key-pool-remove', request),
+      checkAgain: request => invoke('extensions:key-pool-check-again', request)
+    },
+    search: {
+      status: () => invoke('extensions:search-status'),
+      select: request => invoke('extensions:search-select', request),
+      migrateLegacyKey: request => invoke('extensions:search-migrate-legacy-key', request)
     },
     remote: (node, method, params) => invoke('extensions:remote', { node, method, params }),
     pickLocalPackage: request => invoke('extensions:pick-local-package', request),

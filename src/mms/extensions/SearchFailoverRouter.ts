@@ -136,6 +136,21 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
     )
     this.persistChain = write.catch(() => undefined)
     await write
+
+    if (normalized.mode === 'extension' && normalized.extensionId && normalized.providerId) {
+      const installed = this.options.store.getInstalled(normalized.extensionId)
+      const isLocal = installedProviderSpec(installed, normalized.providerId)?.local === true
+      const allowFreeFallback = normalized.fallbackToFree ?? !isLocal
+      const pKey = searchProviderKey(normalized.extensionId, normalized.providerId)
+      if (!allowFreeFallback && this.options.availability.getRouteStatus(pKey)?.usingFreeFallback) {
+        await this.options.availability
+          .recordRouteStatus(pKey, {
+            activeRoute: pKey,
+            usingFreeFallback: false
+          })
+          .catch(() => undefined)
+      }
+    }
   }
 
   /**
