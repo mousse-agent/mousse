@@ -1120,7 +1120,8 @@ describe('the later card for reading every channel', () => {
     await expect(setups.approve({ setupId, digest })).rejects.toBeInstanceOf(DomainRpcError)
     await expect(setups.propose('lead', every())).rejects.toThrow()
     undo()
-    expect(one().state).toBe('proposed')
+    // For another account it was never there. Otherwise that card is over.
+    expect(one().state).toBe(_.startsWith('another') ? 'proposed' : 'ended')
     expect(kept.shown(GROUP).creator ?? {}).not.toHaveProperty('reads')
   })
 
@@ -1136,6 +1137,26 @@ describe('the later card for reading every channel', () => {
     undo()
     expect(one().state).toBe(_.startsWith('another') ? 'running' : 'stopped')
     expect(kept.shown(GROUP).creator ?? {}).not.toHaveProperty('reads')
+  })
+
+  it.each([['not yet', false], ['too', true]])('of two cards that overlap one gives it, once, and the other ends: the second was agreed to %s', async (_, both) => {
+    const state = (setupId: string) => setups.list('lead').find((one) => one.setupId === setupId)!.state
+    const first = await setups.propose('lead', every())
+    world.before = (method) => { if (method === 'groups.watch') throw no('unavailable') }
+    await setups.approve(first)
+    await idle()
+    const second = await setups.propose('lead', every())
+    if (both) await setups.approve(second)
+    await idle()
+    expect(await reads()).toBeUndefined()
+    const { version } = (await kept.check(GROUP, LEAD))!
+    world.before = () => undefined
+    setups.ready()
+    await idle()
+    expect(state(first.setupId)).toBe('done')
+    if (!both) await expect(setups.approve(second)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(state(second.setupId)).toBe(both ? 'done' : 'ended')
+    expect(await kept.check(GROUP, LEAD)).toMatchObject({ reads: true, version: version + 1 })
   })
 
   it('given right before Mousse ended, it is shown as given at a start where it doesn’t work', async () => {

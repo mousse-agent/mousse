@@ -125,11 +125,12 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
     title: 'Who can read what',
     schema,
     read,
-    async refusal({ everyChannel }, { groupId, mousseBotId }, fresh, done) {
+    async refusal({ everyChannel }, { groupId, mousseBotId }, done) {
       if (!everyChannel || done.has(EVERY)) return undefined
       const proof = await deps.creators.made(groupId, mousseBotId)
       if (!proof?.still()) return 'Only the bot that made this Group for its owner, and still has their say there, can read every channel. Leave out everyChannel.'
-      return fresh && proof.reads ? 'You read every channel of this Group already. Leave out everyChannel.' : undefined
+      // Also at the yes: another card can have given it meanwhile.
+      return proof.reads ? 'You read every channel of this Group already. Leave out everyChannel.' : undefined
     },
     lines({ people, reads, everyChannel }, names) {
       const those = (channels: SetupKey[]) => and(channels.map((key) => `#${names.channel(key)}`))
@@ -190,7 +191,7 @@ export function createChannelAccessSection(deps: ChannelAccessSectionDeps): Grou
           return all
         },
         // What is left out needs nobody's leave.
-        refusal: (part, at, fresh, done) => section.refusal!(possible(part), at, fresh, done),
+        refusal: (part, at, done) => section.refusal!(possible(part), at, done),
         lines: (part, names) => [
           ...section.lines(possible(part), names),
           ...part.reads.filter((one) => !given(one)).map(({ bot, channels }) => ({

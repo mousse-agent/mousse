@@ -103,7 +103,8 @@ export class GroupCreators {
     if (!proof) throw refusal('access_denied')
     const kept = load()
     if (!proof.still() || !kept?.creator) throw refusal('withdrawn')
-    this.save({ ...kept, version: kept.version + 1, creator: { ...kept.creator, reads: true }, used: [...kept.used, opId] })
+    // Given by another card meanwhile: there is nothing left to give.
+    if (!kept.creator.reads) this.save({ ...kept, version: kept.version + 1, creator: { ...kept.creator, reads: true }, used: [...kept.used, opId] })
   }
 
   /** Whether it is kept as that bot, for what a turn is offered. It allows nothing: `check` does. */

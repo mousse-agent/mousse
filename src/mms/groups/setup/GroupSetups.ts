@@ -207,12 +207,12 @@ export class GroupSetups {
   }
 
   /** Why this bot may not have a part of the plan now. `given`: at the owner's yes, the steps that need no leave any more. */
-  private async refused(plan: GroupSetupPlan, sections: readonly GroupSetupSection[], mousseBotId: string, given?: ReadonlySet<string>): Promise<string | undefined> {
+  private async refused(plan: GroupSetupPlan, sections: readonly GroupSetupSection[], mousseBotId: string, given: ReadonlySet<string> = new Set()): Promise<string | undefined> {
     if (!('groupId' in plan.group)) return undefined
     const { groupId } = plan.group
     for (const section of sections) {
       if (plan.sections[section.id] === undefined) continue
-      const why = await section.refusal?.(plan.sections[section.id], { groupId, mousseBotId }, !given, ofPart(given ?? [], section.id))
+      const why = await section.refusal?.(plan.sections[section.id], { groupId, mousseBotId }, ofPart(given, section.id))
       if (why) return why
     }
     return undefined
@@ -271,7 +271,11 @@ export class GroupSetups {
     const now = await this.lookFor(kept)
     const { plan, sections, given, offers, digest: shown } = this.read(kept, now)
     if (shown !== digest) throw refusal(SETUP_CHANGED)
-    if (await this.refused(plan, sections, kept.mousseBotId, given)) throw refusal('access_denied')
+    if (await this.refused(plan, sections, kept.mousseBotId, given)) {
+      // No later yes to this card could do it either, so it is over. Its bot can propose what is still wanted.
+      if (this.find(this.mine(), setupId).state === kept.state) this.close(setupId)
+      throw refusal('access_denied')
+    }
     // Renamed since the card was drawn: its owner agreed to another name.
     if ('groupId' in plan.group && !kept.approved) {
       const { groupName, names, there } = await this.existing(plan, plan.group.groupId).catch((error: unknown) => {
