@@ -1126,6 +1126,8 @@ describe('a window’s calls about a bot of another computer', () => {
     ] })
     // The raw id goes to the bot's computer, which answers inside that bot's folder.
     expect(new Set(sent(before))).toEqual(new Set(['bots.files.list']))
+    // For its card, that file's size and how it starts, without a copy.
+    expect(await viewer.dispatch('bots.remote.fileInfo', { botId: q, path: 'reports/week.md' })).toEqual({ size: 9, start: { title: 'Week 50', text: '' } })
     const copy = await viewer.dispatch('bots.remote.file', { botId: q, path: 'reports/week.md' })
     expect(readFileSync(copy.path, 'utf8')).toBe('# Week 50')
     expect(copy.path.startsWith(here)).toBe(false)

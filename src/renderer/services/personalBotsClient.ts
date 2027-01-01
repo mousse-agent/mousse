@@ -1,7 +1,7 @@
 import type { HeardPart } from '../../shared/heardReply'
 import type { VoiceValues } from '../../shared/voiceAsk'
 import type { PictureInfo } from '../../shared/pictureInfo'
-import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
+import type { BotFolderListing, RemoteBotFileInfo } from '../../shared/bots/personal/remoteFiles'
 import type {
   RemoteBotBrowserControl,
   RemoteBotBrowserControlParams,
@@ -45,6 +45,8 @@ export interface PersonalBotsClient {
    * is opened from; a copy read for another message is read again unless that computer says its bytes are the same.
    */
   remoteFile(botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo; kept?: true }>
+  /** How large such a file is and how it starts (`bots.remote.fileInfo`), read there without copying it. */
+  remoteFileInfo(botId: string, path: string): Promise<RemoteBotFileInfo>
   /**
    * One folder of the files folder of a bot of another computer (`bots.remote.files`), read there: `path` is its place in
    * that folder, '' for the folder itself. Its files open with `remoteFile`. An older service lacks it and rejects.
@@ -221,6 +223,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     remoteFile: (botId, path, hash, width, messageId) => elsewhere('bots.remote.file', {
       botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}), ...(messageId ? { messageId } : {})
     }),
+    remoteFileInfo: (botId, path) => elsewhere('bots.remote.fileInfo', { botId, path }),
     remoteFolder: (botId, path) => elsewhere('bots.remote.files', { botId, path }),
     remoteBrowserView: (botId, tabId) => elsewhere('bots.remote.browserView', { botId, ...(tabId !== undefined ? { tabId } : {}) }),
     remoteBrowserControl: (params) => elsewhere('bots.remote.browserControl', params),

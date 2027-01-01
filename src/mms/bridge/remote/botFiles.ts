@@ -9,6 +9,8 @@ import type { PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { BOT_FOLDER_MAX_ENTRIES, BOT_FOLDER_MAX_NAME_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, botFileRef, isBotFileRef, isBotFolderRef, isSvgName, type BotFolderEntry, type BotFolderListing } from '../../../shared/bots/personal/remoteFiles'
 import { shownInOwnWords, type PictureFiles } from '../../bots/chat/messagePictures'
+import { bytesAsText, fileStart } from '../../files/fileStart'
+import type { FileStart } from '../../../shared/fileStart'
 
 /** The types a file's name says, for files that are not raster images. Never SVG. */
 const TYPES: Record<string, string> = {
@@ -54,20 +56,6 @@ export function sniffImage(head: Buffer): string | undefined {
 export const SVG_SNIFF_BYTES = 64 * 1024
 /** How much of a gzip file is unpacked to see what it holds: at most about 4 MiB comes out of it. */
 const GZIP_SNIFF_BYTES = 4 * 1024
-
-/** Bytes as text: UTF-8, or UTF-16 by its byte-order mark or by the zero bytes of its first character. */
-function asText(bytes: Buffer): string {
-  const swapped = (from: Buffer): Buffer => {
-    const copy = Buffer.from(from.subarray(0, from.length - (from.length % 2)))
-    return copy.swap16()
-  }
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.subarray(3).toString('utf8')
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le')
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return swapped(bytes.subarray(2)).toString('utf16le')
-  if (bytes.length >= 2 && bytes[0] !== 0 && bytes[1] === 0) return bytes.toString('utf16le')
-  if (bytes.length >= 2 && bytes[0] === 0 && bytes[1] !== 0) return swapped(bytes).toString('utf16le')
-  return bytes.toString('utf8')
-}
 
 /**
  * What the first element of markup is, past white space, the XML declaration, processing instructions, comments and a
@@ -124,10 +112,10 @@ export function looksLikeSvg(start: Buffer, whole: boolean): boolean {
       // Not readable as gzip: nothing shows it as a picture either.
       return false
     }
-    const root = rootOf(asText(unpacked.subarray(0, SVG_SNIFF_BYTES)))
+    const root = rootOf(bytesAsText(unpacked.subarray(0, SVG_SNIFF_BYTES)))
     return root === 'svg' || (root === 'open' && !(whole && start.length <= GZIP_SNIFF_BYTES && unpacked.length <= SVG_SNIFF_BYTES))
   }
-  const root = rootOf(asText(start.subarray(0, SVG_SNIFF_BYTES)))
+  const root = rootOf(bytesAsText(start.subarray(0, SVG_SNIFF_BYTES)))
   return root === 'svg' || (root === 'open' && !(whole && start.length <= SVG_SNIFF_BYTES))
 }
 
@@ -145,6 +133,8 @@ export interface BotFilePage {
   image?: true
   /** The first page of a picture, when asked (`describe`, `width`): what it is (`PictureInfo`), for a viewer whose message did not say. */
   info?: PictureInfo
+  /** The first page of a file that is not a picture, when asked: how it starts, for its card. */
+  start?: FileStart
   /**
    * The pages are of the picture drawn smaller (`width` asked, `PictureThumbs`), a WebP of this size, drawn from the
    * original whose hash is `of`; absent when they are the file itself.
@@ -162,6 +152,8 @@ export interface BotFilePageAsk {
   width?: number
   /** Its first page says what the picture is (`info`). */
   describe?: boolean
+  /** Its first page says how a file that is not a picture starts (`start`). */
+  start?: boolean
   /** The largest file read. Default `REMOTE_BOT_FILE_BYTES`, a thread's file; a bot's may be `REMOTE_BOT_LARGE_FILE_BYTES`. */
   limit?: number
   /** The page says which file it was read from and which version (`version`), as the opened file says. */
@@ -397,6 +389,7 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
         ...version
       }
     }
+    const start = ask.start && !image && offset === 0 ? await fileStart(handle, name, size) : undefined
     const part = Buffer.alloc(Math.min(REMOTE_BOT_FILE_PAGE_BYTES, size - offset))
     const { bytesRead } = part.length ? await handle.read(part, 0, part.length, offset) : { bytesRead: 0 }
     return {
@@ -407,6 +400,7 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
       dataB64: part.subarray(0, bytesRead).toString('base64'),
       ...(image ? { image: true as const } : {}),
       ...(info ? { info } : {}),
+      ...(start ? { start } : {}),
       ...version
     }
   } finally {

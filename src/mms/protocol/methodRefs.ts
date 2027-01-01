@@ -77,6 +77,7 @@ const DECLARED = {
   // The bots of the other computers: each by its qualified id.
   'bots.remote.list': { keys: 'bot', result: { bots: ['bots[].id'] } },
   'bots.remote.file': BOT_KEYS,
+  'bots.remote.fileInfo': BOT_KEYS,
   'bots.remote.files': BOT_KEYS,
   'bots.remote.browserView': BOT_KEYS,
   'bots.remote.browserControl': BOT_KEYS,
