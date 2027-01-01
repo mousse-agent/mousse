@@ -430,6 +430,40 @@ describe('what goes wrong on the way', () => {
     expect(world.bots).toEqual([])
   })
 
+  it('a press of Try again that arrives after it stopped over a change is no yes to that change', async () => {
+    await setups.propose('lead', plan())
+    world.before = (m) => { if (m === 'groups.personal.add') throw no('pass_expired') }
+    await agree()
+    await vi.waitFor(() => expect(one().waits).toBe(true))
+    names.design = 'Somebody else'
+    // What the window has while the system's own check is still open.
+    const { setupId, digest } = one()
+    world.before = () => undefined
+    setups.ready()
+    await vi.waitFor(() => expect(one().state).toBe('stopped'))
+    await expect(setups.approve({ setupId, digest })).rejects.toMatchObject({ code: 'setup_changed' })
+    expect(one().state).toBe('stopped')
+    expect(world.bots).toEqual([])
+    // Only the card that shows it can be agreed to.
+    await setups.approve({ setupId, digest: one().digest })
+    await vi.waitFor(() => expect(one().state).toBe('done'))
+  })
+
+  it('one that waits and can’t be read any more can be tried again too, and then stops', async () => {
+    await setups.propose('lead', plan())
+    world.before = (m) => { if (m === 'groups.personal.add') throw no('pass_expired') }
+    await agree()
+    await vi.waitFor(() => expect(one().waits).toBe(true))
+    delete names.design
+    const { setupId, digest, waits, lines } = one()
+    expect([waits, lines]).toEqual([true, []])
+    expect(digest).not.toBe('')
+    await setups.approve({ setupId, digest })
+    await vi.waitFor(() => expect(one()).toMatchObject({ state: 'stopped', digest: '' }))
+    await expect(setups.approve({ setupId, digest })).rejects.toThrow()
+    expect(world.bots).toEqual([])
+  })
+
   it('goes on when Plus was linked again before the run from before had ended', async () => {
     await setups.propose('lead', plan())
     let fail = true

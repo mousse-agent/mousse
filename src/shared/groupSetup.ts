@@ -65,7 +65,7 @@ export type GroupSetup = {
   state: GroupSetupState
   /** While `running`: it does nothing until the Group can be reached or its owner presses Try again. */
   waits?: true
-  /** Covers the plan, every line shown and the account: a yes counts for exactly this. */
+  /** Covers the plan, every line shown and the account: a yes counts for exactly this. While `running`, that of the yes it has. */
   digest: string
   groupName: string
   groupId?: string

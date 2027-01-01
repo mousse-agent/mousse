@@ -85,7 +85,7 @@ const needs = (kept: KeptSetup) => [cardOf(kept), kept.gave].some((one) => one &
 const ofPart = (ids: Iterable<string>, section: string) => new Set([...ids].flatMap((id) => (id.startsWith(`${section}:`) ? [id.slice(section.length + 1)] : [])))
 
 /** What failed while the Group could be reached, because it changed meanwhile. No word follows that it works again, so none is waited for. */
-const LIVE: ReadonlySet<string | undefined> = new Set(['cannot_check', 'withdrawn', 'stale_generation', 'busy'])
+const LIVE: ReadonlySet<unknown> = new Set(['cannot_check', 'withdrawn', 'stale_generation', 'busy'])
 
 /** The way to the Group is broken. Nobody else may be trying it, so the setup makes its connection again. */
 const BROKEN: ReadonlySet<unknown> = new Set(['unavailable', 'offline', 'disconnected', 'timeout'])
@@ -847,13 +847,16 @@ export class GroupSetups {
       setupId, mousseBotId, groupName, createdAt, ...(groupId ? { groupId } : {}),
       botName: this.deps.bots().find((bot) => bot.id === mousseBotId)?.name ?? ''
     }
+    // Without a run nothing is done either, as after a fault of the disk. Its digest stays that of the yes it has: a press of Try
+    // again that arrives once it stopped over a change is then no yes to what it has become.
+    const going = kept.state === 'running' && { ...(this.runs.get(setupId)?.at.waiting ?? true ? { waits: true as const } : {}), digest: kept.approved ?? '' }
     let reading: Reading
     try {
       reading = this.read(kept, now)
     } catch (error) {
       if (!(error instanceof SetupPlanError) && !(error instanceof DomainRpcError)) console.warn('[groups] a setup can not be shown')
       // It names a bot that is gone, or this Mousse reads the plan another way: nobody can say yes to it.
-      return { ...base, state: kept.state === 'proposed' ? 'ended' : kept.state, digest: '', lines: [], steps: [] }
+      return { ...base, state: kept.state === 'proposed' ? 'ended' : kept.state, digest: '', ...going, lines: [], steps: [] }
     }
     const steps = reading.steps.map(({ id, text }): SetupStep => {
       if (kept.done.includes(id)) return { id, text, state: 'done' }
@@ -862,9 +865,7 @@ export class GroupSetups {
     })
     const next = steps.find((step) => step.state === 'waiting')
     if (next && kept.state === 'running' && !stopped) next.state = 'running'
-    // Without a run nothing is done either, as after a fault of the disk.
-    const waits = kept.state === 'running' && (this.runs.get(setupId)?.at.waiting ?? true)
-    return { ...base, state: kept.state, ...(waits ? { waits } : {}), digest: reading.digest, steps,
+    return { ...base, state: kept.state, digest: reading.digest, ...going, steps,
       lines: reading.lines.map(({ title, lines }) => ({ title, lines: [...lines, ...(reading.asleep.get(title) ?? [])] })) }
   }
 }
