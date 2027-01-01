@@ -77,7 +77,7 @@ import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
 import { EffectWorker } from './run/EffectWorker'
 import { TERMINAL_RUN_STATUSES, type DaemonEndCause, type RunRecord, type ThreadEvent } from './run/types'
-import { jobThreadIn, launchedHereAndThere, launchedThreadsIn, watchLaunchedThreads } from './bots/launchedThreads'
+import { jobThreadIn, launchedHereAndThere, launchedThreadsIn, remoteStandingOf, watchLaunchedThreads } from './bots/launchedThreads'
 import { childBusy, readRunResultText } from './run/delegation/hold'
 import { Reconciler } from './run/Reconciler'
 import { RunEngine } from './run/RunEngine'
@@ -1155,6 +1155,7 @@ export class MmsProfileServices {
       wakeThread: (from, threadId, runId, settled) => isQualifiedId(threadId) ? this.remoteBotWakes.state(threadId, runId) : wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
       remoteWakeThread: (threadId, starter) => this.remoteBotWakes.prime(threadId, starter),
       followRemoteWork: (work) => this.remoteBotWork.follow(work),
+      remoteStanding: (threadId) => remoteStandingOf(this.remoteLists, threadId),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       // The threads a bot started (`startedByBotHere`: from its threads now, or naming it), hidden ones too, and how each
       // stands: the bot is busy while any of them works. Of those done, only the ones not archived and updated in the last
@@ -1387,6 +1388,7 @@ export class MmsProfileServices {
           scheduleCreatedAt: (botId, scheduleId) => this.botSchedules?.get(botId, scheduleId)?.createdAt,
           jobs: (botId, limit, since) => store.recentJobs(botId, limit, since),
           jobOn: (botId, threadId) => store.latestJobOn(botId, threadId),
+          jobStanding: (job) => this.personalBots?.jobStanding(job),
           reactions: (botId, since) => store.reactionsSince(botId, since, BOT_PACK_REACTIONS)
             .map((row) => ({ messageId: row.id, emoji: row.ownerReaction!.emoji, at: row.ownerReaction!.at, text: row.text, fromWork: row.kind === 'run_report' || (row.activationId !== null && store.activation(row.activationId)?.lane === 'run') })),
           // The digest of a fold (docs/plans/bot-context.md §14): one call with no tools on the bot's chat model.
@@ -3710,9 +3712,7 @@ export class MmsProfileServices {
     const openAsks = store.openAsks(botId).filter((ask) => ask.messageId !== null).map((ask) => engine.chat.card(ask).title)
     const schedules = engine.listSchedules(botId).map((schedule) => ({ label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}) }))
     // What its work is doing and what it will say later, so a chat turn answers "how's it going?" without a tool.
-    const work = engine.listWork(botId).now.map(work =>
-      work.status === 'queued' && store.activation(work.workId)?.endReason === 'approval_answered'
-        ? { ...work, status: 'carrying on' } : work)
+    const work = engine.listWork(botId).now
     // A wake reads as the bot's own follow-up, with what it waits for: its time is then when it gives up.
     const reminders = store.waitingReminders(botId).map((reminder) => ({ dueAt: reminder.dueAt, text: reminder.wake ? `your wake-up${reminder.event ? ` ${wakeEventLabel(reminder.event)}` : ''}: ${reminder.text}` : reminder.text }))
     // Work rows whose model can't run (#673): the chat can tell the owner why such work does not start.
