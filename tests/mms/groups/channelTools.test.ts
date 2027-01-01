@@ -29,7 +29,6 @@ let account: string | undefined
 let readers: string[]
 let listed: GroupTool[]
 let ready: boolean
-let line: { do: string; still: boolean }
 let vault: ReturnType<typeof osVault>
 let locked: { protects?: boolean; answers?: boolean }
 
@@ -41,7 +40,6 @@ const open = (more: Partial<ChannelToolsDeps> = {}) => new ChannelTools({
   root, profileId: 'p1', owner: () => account, bot: () => bot, codec: () => vault,
   groups: { call: async (method: string) => (method === 'groups.info' ? access().info : access().channel) } as never,
   catalogue: { list: () => listed, find: (serverId, tool) => listed.find((one) => one.serverId === serverId && one.tool === tool), ready: () => ready },
-  reporting: { permit: async () => ({ decision: { do: line.do }, still: () => line.still }) },
   ...more
 })
 const plain = ({ serverId, tool, digest }: GroupTool) => ({ serverId, tool, digest })
@@ -49,7 +47,7 @@ const base = (more: Partial<GroupToolsChange> = {}): GroupToolsChange => ({
   ...place, account: 'acc', opId: hex(900), expectedVersion: null, readers: readersDigest(readers), tools: [plain(READ)], ...more
 })
 const change = base
-const holds = async (tools: ChannelTools, byBot = true, tool = READ) => (await tools.forTurn(bot, access(), byBot))?.holds(tool.serverId, tool.tool) ?? false
+const holds = async (tools: ChannelTools, tool = READ) => (await tools.forTurn(bot, access()))?.holds(tool.serverId, tool.tool) ?? false
 
 beforeEach(() => {
   root = join(mkdtempSync(join(tmpdir(), 'channel-tools-')), 'tools')
@@ -57,7 +55,6 @@ beforeEach(() => {
   readers = [ME]
   listed = [READ, SEND]
   ready = true
-  line = { do: 'go', still: true }
   locked = {}
   vault = osVault(locked)
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -69,7 +66,7 @@ afterEach(() => {
 
 it('gives nothing by default, then exactly what the owner chose, also after a restart', async () => {
   const tools = open()
-  expect(await tools.forTurn(bot, access(), true)).toBeUndefined()
+  expect(await tools.forTurn(bot, access())).toBeUndefined()
   await tools.save(change())
   for (const one of [tools, open()]) {
     expect(await holds(one)).toBe(true)
@@ -81,12 +78,11 @@ it('gives nothing by default, then exactly what the owner chose, also after a re
 it.each([
   ['the tool is another one', () => { listed = [{ ...READ, digest: 'c'.repeat(64) }] }],
   ['the tool is gone', () => { listed = [] }],
-  ['the reporting lines changed', () => { line.still = false }],
   ['another account is signed in', () => { account = 'other' }]
 ])('ends within a turn once %s, and after a restart too', async (_, happens) => {
   const tools = open()
   await tools.save(change())
-  const turn = (await tools.forTurn(bot, access(), true))!
+  const turn = (await tools.forTurn(bot, access()))!
   expect(turn.holds(READ.serverId, READ.tool)).toBe(true)
   happens()
   expect(turn.holds(READ.serverId, READ.tool)).toBe(false)
@@ -96,7 +92,7 @@ it.each([
 it('ends within a turn when the owner takes the tool away, and another version says so', async () => {
   const tools = open()
   const { version } = await tools.save(change())
-  const turn = (await tools.forTurn(bot, access(), true))!
+  const turn = (await tools.forTurn(bot, access()))!
   await tools.save(change({ opId: hex(901), expectedVersion: version, tools: [] }))
   expect(turn.holds(READ.serverId, READ.tool)).toBe(false)
   expect(tools.version(bot)).not.toBe(version)
@@ -106,36 +102,20 @@ it('ends within a turn when the owner takes the tool away, and another version s
 it('counts for the readers it was given for alone', async () => {
   const tools = open()
   await tools.save(change())
-  const turn = (await tools.forTurn(bot, access(), true))!
+  const turn = (await tools.forTurn(bot, access()))!
   readers = [ME, ANN]
   expect(turn.fits(access())).toBe(false)
-  expect(await tools.forTurn(bot, access(), true)).toBeUndefined()
-  expect(await tools.forTurn(bot, access(), false)).toBeUndefined()
+  expect(await tools.forTurn(bot, access())).toBeUndefined()
   expect((await tools.list(place)).bot.readersChanged).toBe(true)
   // Whoever owns the Group, or a bot in the channel, reads it too.
   const { info, channel } = access()
   expect(readersOf({ info: { ...info, members: [{ memberId: hex(12), name: 'Zoe', role: 'owner' }], bots: [{ ...info.bots[0]!, ownerMemberId: hex(13) }] }, channel: { ...channel, memberIds: [ME] } })).toEqual([ME, hex(12), hex(13)])
 })
 
-it.each([['escalate', 'escalate'], ['refuse', 'refuse']])('gives a turn that a bot began nothing when the reporting lines say %s', async (_, said) => {
-  const tools = open()
-  await tools.save(change())
-  line.do = said
-  expect(await holds(tools)).toBe(false)
-  // They are about what a bot does by itself, not about its owner's own question.
-  expect(await holds(tools, false)).toBe(true)
-})
-
-it('gives a turn that a bot began nothing while the reporting lines are missing or can not be read', async () => {
-  await open().save(change())
-  expect(await holds(open({ reporting: undefined }))).toBe(false)
-  expect(await holds(open({ reporting: { permit: async () => { throw new Error('locked') } } }))).toBe(false)
-})
-
 it('gives nothing to another personal bot in its place', async () => {
   const tools = open()
   await tools.save(change())
-  expect(await tools.forTurn({ ...bot, mousseBotId: 'other' }, access(), true)).toBeUndefined()
+  expect(await tools.forTurn({ ...bot, mousseBotId: 'other' }, access())).toBeUndefined()
 })
 
 it('takes a tool away without the Group or its server, and gives none that way', async () => {
@@ -199,7 +179,7 @@ it('writes nothing without a vault, and takes a file it can not read for unknown
   await open().save(change())
   locked.answers = false
   expect(() => open().version(bot)).toThrow(expect.objectContaining({ code: 'storage_unavailable' }))
-  await expect(open().forTurn(bot, access(), true)).rejects.toMatchObject({ code: 'storage_unavailable' })
+  await expect(open().forTurn(bot, access())).rejects.toMatchObject({ code: 'storage_unavailable' })
   locked.answers = true
   // Of another bot, put under this one's name.
   const [file] = readdirSync(root)
