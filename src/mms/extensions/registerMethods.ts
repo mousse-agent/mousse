@@ -143,10 +143,14 @@ function settingsOf(record: InstalledExtensionRecord): ExtensionSettingContribut
   return record.manifest.contributes?.settings ?? []
 }
 
-/** `extensions.setSecret` and `deleteSecret` write plain secret slots; an `accounts` value is written only by its methods. */
+/** `extensions.setSecret` and `deleteSecret` write plain secret slots; `accounts` and `secretPool` use their own methods. */
 function plainSecretSlot(record: InstalledExtensionRecord, slot: string): void {
-  if (settingsOf(record).some((setting) => setting.key === slot && setting.kind === 'accounts')) {
+  const setting = settingsOf(record).find((item) => item.key === slot)
+  if (setting?.kind === 'accounts') {
     throw new DomainRpcError('invalid_params', `${slot} holds accounts; change it with the extensions.accounts methods.`)
+  }
+  if (setting?.kind === 'secretPool') {
+    throw new DomainRpcError('invalid_params', `${slot} holds a key pool; manage it with the key-pool methods.`)
   }
 }
 
@@ -189,6 +193,8 @@ function settingValue(setting: ExtensionSettingContribution, value: unknown): st
       throw new DomainRpcError('invalid_params', `${setting.key} is a secret; set it with extensions.setSecret.`)
     case 'accounts':
       throw new DomainRpcError('invalid_params', `${setting.key} holds accounts; change it with the extensions.accounts methods.`)
+    case 'secretPool':
+      throw new DomainRpcError('invalid_params', `${setting.key} holds a key pool; manage it with the key-pool methods.`)
   }
   throw new DomainRpcError('invalid_params', `${setting.key} must be a valid ${setting.kind}.`)
 }

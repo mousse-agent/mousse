@@ -25,7 +25,6 @@ import { splitSkillMarkdown } from '../integrations/skills/yamlFrontmatter'
 import { allowedAccounts, type ExtensionStateStore, type ProjectOverrides, type ThreadMutes } from './ExtensionStateStore'
 import { onlyAccounts } from './extensionAccounts'
 import { isRecordRunning } from './ExtensionInstallerService'
-import { declaredSecretSlots } from './extensionSecrets'
 
 const EXTENSION_ROOT_PREFIX = '${extensionRoot}/'
 
@@ -46,6 +45,7 @@ export interface ExtensionSearchProviderDescriptor {
   serverId: string
   installationId: string
   protocolVersion: 1
+  keyPool?: string
   local: boolean
   destinations: string[]
 }
@@ -289,7 +289,7 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
           extensionId: record.extensionId,
           extensionName: record.manifest.name,
           extensionRoot: this.store.blobDir(record.sha256),
-          allowedSecretSlots: secretSlots(record),
+          allowedSecretSlots: envSecretSlots(record),
           allowedConnectHosts: allowedHosts(record),
           extensionGeneration: record.generation,
           ...(server.private ? { privateOnly: true } : {})
@@ -315,6 +315,7 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
           serverId: server.id,
           installationId: `ext:${record.extensionId}:${server.id}`,
           protocolVersion: provider.protocolVersion,
+          ...(provider.keyPool ? { keyPool: provider.keyPool } : {}),
           local: provider.local === true,
           destinations: [...(provider.destinations ?? [])]
         })
@@ -340,6 +341,7 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
       serverId: server.id,
       installationId: `ext:${record.extensionId}:${server.id}`,
       protocolVersion: provider.protocolVersion,
+      ...(provider.keyPool ? { keyPool: provider.keyPool } : {}),
       local: provider.local === true,
       destinations: [...(provider.destinations ?? [])]
     }
@@ -374,14 +376,21 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
     const extensionRoot = this.store.blobDir(record.sha256)
     const key = accountsKey(record)
     const accountsSecret = key && extensionSecretName(record.extensionId, key)
+    const poolSecretNames = new Set(
+      (record.manifest.contributes?.settings ?? [])
+        .filter((setting) => setting.kind === 'secretPool')
+        .map((setting) => extensionSecretName(record.extensionId, setting.key))
+    )
     const base = {
       extensionId: record.extensionId,
       generation: record.generation,
       extensionRoot,
-      declaredSecretSlots: secretSlots(record),
+      declaredSecretSlots: envSecretSlots(record),
       allowedHosts: allowedHosts(record),
       resolveSecret: (name: string) => {
         if (!name.startsWith(`ext.${record.extensionId}.`)) return undefined
+        // `secretPool` keys are supplied per attempt by Mousse, never dumped into env or headers.
+        if (poolSecretNames.has(name)) return undefined
         const value = this.options.readSecret?.(name)
         return accounts && name === accountsSecret ? onlyAccounts(value, accounts) : value
       }
@@ -436,8 +445,10 @@ function accountsKey(record: InstalledExtensionRecord): string | undefined {
   return record.manifest.contributes?.settings?.find((setting) => setting.kind === 'accounts')?.key
 }
 
-function secretSlots(record: InstalledExtensionRecord): string[] {
-  return declaredSecretSlots(record)
+function envSecretSlots(record: InstalledExtensionRecord): string[] {
+  return (record.manifest.contributes?.settings ?? [])
+    .filter((setting) => setting.kind === 'secret' || setting.kind === 'accounts')
+    .map((setting) => setting.key)
 }
 
 function allowedHosts(record: InstalledExtensionRecord): string[] {
