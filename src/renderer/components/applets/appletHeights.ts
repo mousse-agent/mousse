@@ -6,6 +6,13 @@
 const LIMIT = 256
 const heights = new Map<string, number>()
 
+/**
+ * Goes up from a card to its chat right before the card takes a height that came from a press in the applet: the chat
+ * holds what it shows instead of following its end, so what was pressed stays under the pointer. A thread
+ * (message-list.tsx) and a bot chat (useBotTranscriptScroll.ts) listen; a chat that is still at its end afterwards follows on.
+ */
+export const APPLET_OPENS_EVENT = 'mousse-applet-opens'
+
 export function appletHeightKey(profileId: string | null, threadId: string | null, revisionId: string): string {
   return JSON.stringify([profileId, threadId, revisionId])
 }

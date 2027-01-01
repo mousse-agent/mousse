@@ -23,13 +23,16 @@ export type FoldHold = {
 const FOLDING = ".turn-answer > .ui-collapse";
 /** On the scroller while a hold runs: native scroll anchoring is off (global.css). */
 const HOLD_ATTR = "data-fold-hold";
+/** On the scroller while an applet takes the height a press in it asked for (message-list.tsx): nothing moves the view. */
+export const APPLET_OPENS_ATTR = "data-applet-opens";
 
 /**
- * Whether a fold hold owns the scroll position now. The windowed list's own reading-line holder (use-turn-window.ts)
- * stands down while it does, so one writer corrects the view at a time.
+ * Whether a fold hold, or an applet that opens, owns the scroll position now. The windowed list's own reading-line
+ * holder (use-turn-window.ts) stands down while it does, so one writer corrects the view at a time. For an applet that
+ * starts above the view it would hold the applet's bottom edge, and so carry away what was pressed in it.
  */
 export function foldHoldActive(container: HTMLElement): boolean {
-  return container.hasAttribute(HOLD_ATTR);
+  return container.hasAttribute(HOLD_ATTR) || container.hasAttribute(APPLET_OPENS_ATTR);
 }
 
 function contentTop(container: HTMLElement): number {
