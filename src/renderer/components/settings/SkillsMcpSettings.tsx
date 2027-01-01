@@ -332,9 +332,10 @@ function WebSearchSettings(props: SettingsProps) {
       return 'Selected search extension is currently unavailable.'
     }
     if (selection.mode === 'legacy' && legacyKeys.length > 0) {
-      const legacyNames = legacyKeys.map((service) => (service === 'exa' ? 'Exa' : 'Parallel')).join(' / ')
-      const legacyHosts = legacyKeys.map((service) => (service === 'exa' ? 'api.exa.ai' : 'api.parallel.ai')).join(', ')
-      return `Uses your saved ${legacyNames} key (${legacyHosts}), with built-in keyless fallback (${freeDestinations.join(', ')}).`
+      if (legacyKeys.includes('parallel')) {
+        return 'Uses your saved Parallel key (search.parallel.ai).'
+      }
+      return 'Uses your saved Exa key (mcp.exa.ai), with keyless fallback to search.parallel.ai.'
     }
     return `Uses built-in keyless search (${freeDestinations.join(', ')}).`
   })()

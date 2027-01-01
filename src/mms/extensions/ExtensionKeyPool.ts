@@ -7,11 +7,10 @@
  * cannot disable its replacement (Rule 3).
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { extensionSecretName } from '../../shared/extensions/manifest'
 import type { ExtensionKeyPoolEntryView, InstalledExtensionRecord } from '../../shared/extensions/types'
 import type { ExtensionSecrets } from './extensionSecrets'
 
-const MAX_KEYS_PER_POOL = 32
+export const MAX_KEYS_PER_POOL = 32
 const MAX_LABEL_CHARS = 80
 const MAX_SECRET_CHARS = 16 * 1024
 
@@ -66,7 +65,7 @@ export interface KeyPoolCandidate {
 }
 
 export interface ExtensionKeyPoolOptions {
-  secrets: Pick<ExtensionSecrets, 'read' | 'set' | 'delete'>
+  secrets: Pick<ExtensionSecrets, 'readPool' | 'setPool' | 'deletePool'>
   now?: () => Date
 }
 
@@ -168,16 +167,21 @@ export class ExtensionKeyPool {
 
   private readPool(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string): StoredKeyPoolFile {
     assertDeclaredKeyPool(record, slot)
-    const raw = this.options.secrets.read(extensionSecretName(record.extensionId, slot))
+    const raw = this.options.secrets.readPool(record.extensionId, slot)
     return parsePool(raw)
   }
 
   private writePool(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string, pool: StoredKeyPoolFile): void {
     if (pool.keys.length === 0) {
-      this.options.secrets.delete(record, slot)
+      this.options.secrets.deletePool(record, slot)
       return
     }
-    this.options.secrets.set(record, slot, JSON.stringify(pool))
+    this.options.secrets.setPool(record, slot, JSON.stringify(pool))
+  }
+
+  /** Returns true when at least one more key can be added to `slot`. */
+  hasCapacity(record: Pick<InstalledExtensionRecord, 'extensionId' | 'manifest'>, slot: string): boolean {
+    return this.readPool(record, slot).keys.length < MAX_KEYS_PER_POOL
   }
 
   /** Public metadata for all keys in the pool (never includes raw secrets). */

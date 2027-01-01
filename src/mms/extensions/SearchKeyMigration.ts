@@ -18,7 +18,7 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { InstalledExtensionRecord, LegacySearchMigrationOffer } from '../../shared/extensions/types'
 import { isRecordRunning } from './ExtensionInstallerService'
-import type { ExtensionKeyPool } from './ExtensionKeyPool'
+import { ExtensionKeyPoolError, MAX_KEYS_PER_POOL, type ExtensionKeyPool } from './ExtensionKeyPool'
 import { writeJsonAtomic, type ExtensionStateStore } from './ExtensionStateStore'
 import type { SearchFailoverRouter } from './SearchFailoverRouter'
 
@@ -224,6 +224,11 @@ export class SearchKeyMigration {
 
       const label = (input.label?.trim() || (input.service === 'exa' ? 'Existing Exa key' : 'Existing Parallel key')).slice(0, 80)
       const secretSha256 = sha256Hex(legacySecret)
+      // Reject predictable capacity failures before persisting pending intent so a rejected move can never replay on restart.
+      const existingMatch = this.options.keyPool.findKeyBySecretHash(matched.record, matched.keyPool, secretSha256)
+      if (!existingMatch && !this.options.keyPool.hasCapacity(matched.record, matched.keyPool)) {
+        throw new ExtensionKeyPoolError('key_pool_full', `At most ${MAX_KEYS_PER_POOL} keys can be stored in '${matched.keyPool}'.`)
+      }
       const currentSelection = this.options.router.getSelection()
       const preservedFallback =
         currentSelection.mode === 'extension' &&

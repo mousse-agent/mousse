@@ -324,6 +324,32 @@ describe('Search settings & ExtensionKeyPoolGroup UI', () => {
     expect(secretInput.value).toBe('')
     expect(document.body.textContent).toContain('Storage unavailable')
     expect(document.body.textContent).not.toContain('ephemeral-secret-should-clear')
+
+    // Close modal, then click Remove in row menu -> requires explicit confirmation before deleting.
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('.modal-close')?.click()
+    })
+    await flushUi()
+
+    const menuBtn = host.querySelector<HTMLButtonElement>('[aria-label="Personal actions"]')!
+    await act(async () => {
+      menuBtn.click()
+    })
+    await flushUi()
+    const removeMenuItem = document.body.querySelector<HTMLButtonElement>('[data-action="remove-key"]')!
+    await act(async () => {
+      removeMenuItem.click()
+    })
+    await flushUi()
+    expect(keyPoolRemove).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Remove Personal?')
+
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-remove-key"]')!
+    await act(async () => {
+      confirmBtn.click()
+    })
+    await flushUi()
+    expect(keyPoolRemove).toHaveBeenCalledWith({ extensionId: EXA_ID, key: 'apiKeys', keyId: 'k1' })
   })
 
   it('discloses legacy key destinations accurately and suppresses stale free-fallback warning when fallback is off (R8)', async () => {
@@ -362,8 +388,21 @@ describe('Search settings & ExtensionKeyPoolGroup UI', () => {
       )
     })
     await flushUi()
-    expect(host.textContent).toContain('api.exa.ai')
-    expect(host.textContent).not.toContain('Uses built-in keyless search (mcp.exa.ai')
+    expect(host.textContent).toContain('Uses your saved Exa key (mcp.exa.ai), with keyless fallback to search.parallel.ai.')
+
+    // Parallel takes precedence over Exa when both legacy keys exist, with no second-provider fallback.
+    await act(async () => {
+      useExtensionsStore.setState({
+        searchSettings: makeSearchView({
+          selection: { mode: 'legacy' },
+          legacyKeys: ['exa', 'parallel'],
+          routeStatus: undefined
+        })
+      })
+    })
+    await flushUi()
+    expect(host.textContent).toContain('Uses your saved Parallel key (search.parallel.ai).')
+    expect(host.textContent).not.toContain('mcp.exa.ai')
 
     // Now test extension mode with fallbackToFree: false and stale usingFreeFallback: true.
     await act(async () => {

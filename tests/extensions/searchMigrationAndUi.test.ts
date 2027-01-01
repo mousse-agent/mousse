@@ -241,6 +241,40 @@ describe('SearchKeyMigration (locked, verified-only, crash-recoverable)', () => 
     expect(localRecord.trustTier).toBe('local')
     expect(f.keyPool.snapshotEligibleKeys(localRecord, 'apiKeys')).toEqual([])
     expect(f.keyPool.getLiveKey(localRecord, 'apiKeys', keyId)).toBeUndefined()
+
+    // Even if a replacement manifest redeclares `apiKeys` as `kind: 'secret'`, `ExtensionSecrets.read()` cannot read the pool.
+    expect(f.secrets.read(`ext.${EXA_EXT_ID}.apiKeys`)).toBeUndefined()
+    expect(f.secrets.read(`extpool.${EXA_EXT_ID}.apiKeys`)).toBeUndefined()
+  })
+
+  it('rejects migration into a full pool without leaving a pending journal that replays on restart (R12)', async () => {
+    const f = await createProfileFixture({ trustTier: 'official', legacyKeys: { exa: 'legacy-33rd-key' } })
+    const rec = f.store.getInstalled(EXA_EXT_ID)!
+    for (let i = 0; i < 32; i++) {
+      f.keyPool.addKey(rec, 'apiKeys', { label: `Key ${i + 1}`, secret: `pool-secret-${i + 1}` })
+    }
+
+    await expect(f.migration.migrate({ service: 'exa', extensionId: EXA_EXT_ID })).rejects.toMatchObject({
+      code: 'key_pool_full'
+    })
+    expect(existsSync(f.migration.journalPath)).toBe(false)
+
+    // User switches to free search and later frees a slot; restart must NOT replay the rejected move.
+    await f.router.setSelection({ mode: 'free' })
+    const firstKey = f.keyPool.list(rec, 'apiKeys')[0]!
+    f.keyPool.removeKey(rec, 'apiKeys', firstKey.id)
+
+    const restarted = new SearchKeyMigration({
+      root: f.store.root,
+      store: f.store,
+      keyPool: f.keyPool,
+      router: f.router,
+      legacy: f.legacy
+    })
+    expect(await restarted.resumePending()).toBe(false)
+    expect(f.router.getSelection()).toEqual({ mode: 'free' })
+    expect(f.legacy.has('exa')).toBe(true)
+    expect(f.keyPool.list(rec, 'apiKeys')).toHaveLength(31)
   })
 
   it('never deletes the only copy if the copied key disappears before retire, and never deletes a replacement legacy key (R2)', async () => {

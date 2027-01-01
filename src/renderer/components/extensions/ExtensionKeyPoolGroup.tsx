@@ -325,7 +325,12 @@ function KeyPoolDialog({
     setHasSecret(false)
   }
 
-  useEffect(() => clearSecretInput, [])
+  useEffect(() => {
+    const input = secretRef.current
+    return () => {
+      if (input) input.value = ''
+    }
+  }, [])
 
   const needsSecret = mode.kind !== 'rename'
   const title =
