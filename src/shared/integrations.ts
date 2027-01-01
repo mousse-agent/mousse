@@ -280,7 +280,7 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'create_quick_action', label: 'create_quick_action', description: 'Create a reusable quick-action button.', group: 'actions' },
   { id: 'skill_list', label: 'skill_list', description: 'List available agent skills.', group: 'skills' },
   { id: 'skill_load', label: 'skill_load', description: 'Load a skill’s instructions by name or id.', group: 'skills' },
-  { id: 'web_search', label: 'web_search', description: 'Search the public web with Exa or Parallel.', group: 'web' },
+  { id: 'web_search', label: 'web_search', description: 'Search the public web.', group: 'web' },
   { id: 'web_fetch', label: 'web_fetch', description: 'Fetch bounded readable content from an HTTP(S) URL.', group: 'web' },
   { id: 'browser_open', label: 'browser_open', description: 'Load a web address in the thread\'s browser and read the page.', group: 'browser' },
   { id: 'browser_tabs', label: 'browser_tabs', description: 'List the thread\'s tabs and who holds each, pick the current one or close one.', group: 'browser' },

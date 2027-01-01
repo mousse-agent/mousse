@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
+- You can now choose a search extension for web search in Settings, add multiple named API keys with automatic failover, and move an existing key into a verified search extension.
 - A bot also hears when helpers still work on another of your computers, and what comes after they finish. Both computers need this version.
 - A bot now hears when work it started on another of your computers ends, with what was replied there.
 - You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.
@@ -119,7 +120,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
 - A suggested change on your thread's own pull request can now be applied to the thread's folder.
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
-- New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
+- New local dictation model: TinyASR, with punctuation, in 73 languages including Hindi, Tamil, Telugu, Kannada, Malayalam and Bengali. Choose the language in Settings, Speech. Each is a download of 30 to 40 MB.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
 - In a Group's Channel info, Rollup now summarizes the channel's recent messages for you. Only you see it, or have it posted in the channel at set times. Private conversations are never part of it.
 - In a Group's Channel info, Schedules now lets you have your bot asked in that channel at set times. It posts as you, and pauses if you or the bot lose access.

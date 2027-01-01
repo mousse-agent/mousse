@@ -5681,14 +5681,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const service = asString(p.service, 'service', 32)
       if (service !== 'exa' && service !== 'parallel') throw new Error('Unsupported web tool service')
       const apiKey = asString(p.apiKey, 'apiKey', 8192)
-      await ctx.mms.providerAuth.setApiKey(`web-tool:${service}`, apiKey)
+      const save = () => ctx.mms.providerAuth.setApiKey(`web-tool:${service}`, apiKey)
+      if (ctx.mms.extensions?.searchMigration) await ctx.mms.extensions.searchMigration.runExclusive(save)
+      else await save()
       return { configured: true }
     }
     case 'webTools.clearApiKey': {
       const p = isObject(params) ? params : {}
       const service = asString(p.service, 'service', 32)
       if (service !== 'exa' && service !== 'parallel') throw new Error('Unsupported web tool service')
-      await ctx.mms.providerAuth.logout(`web-tool:${service}`)
+      const clear = () => ctx.mms.providerAuth.logout(`web-tool:${service}`)
+      if (ctx.mms.extensions?.searchMigration) await ctx.mms.extensions.searchMigration.runExclusive(clear)
+      else await clear()
       return { configured: false }
     }
     case 'providers.snapshots': {

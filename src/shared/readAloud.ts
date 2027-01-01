@@ -423,6 +423,7 @@ const pocketModel = (pack: PocketPackage): PocketTtsModel => {
     label: `Pocket TTS ${pack.name}`,
     description: `${pack.name} voices`,
     compare: { languages: { count: 1, name: pack.name } },
+    pack: { of: 'pocket-tts', name: 'Pocket TTS', code: pack.language, language: pack.name },
     parameters: '100M',
     license: 'CC-BY-4.0',
     homepage: 'https://huggingface.co/kyutai/pocket-tts',

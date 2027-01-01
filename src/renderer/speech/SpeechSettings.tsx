@@ -104,7 +104,8 @@ function Listening({ models }: { models: VoiceModel[] | null }) {
   return (
     <>
       <SettingsRow title="Listening" anchor="speech-dictation" leading={<Mic size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(catalogue.current)} control={<ModelSelect onOpenChange={setOpen} id={modelId} catalogue={catalogue} onPick={(row) => chooseModel('dictation', row)} onBrowse={SPEECH_KINDS.dictation.openWindow} />} />
-      {!dictationNode && supportsDictationLanguage(selection) && <LanguageRow selection={selection} language={dictationLanguage} onChange={setLanguage} />}
+      <PackLanguageRow current={catalogue.current} anchor="speech-dictation-language" onSwitch={(row, pack) => void switchLanguage('dictation', row, pack)} />
+      {!dictationNode && supportsDictationLanguage(selection) && <LanguageRow language={dictationLanguage} onChange={setLanguage} />}
     </>
   )
 }
@@ -132,7 +133,7 @@ function Speaking({ models }: { models: VoiceModel[] | null }) {
   return (
     <>
       <SettingsRow title="Speaking" anchor="speech-read-aloud" leading={<VolumeHigh size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(current)} control={<ModelSelect onOpenChange={setOpen} id={modelId} catalogue={catalogue} onPick={(row) => { chooseModel('readAloud', row); replay() }} onBrowse={SPEECH_KINDS.readAloud.openWindow} />} />
-      <PackLanguageRow current={current} onSwitch={(row, pack) => void switchLanguage('readAloud', row, pack)} />
+      <PackLanguageRow current={current} anchor="speech-language" onSwitch={(row, pack) => void switchLanguage('readAloud', row, pack)} />
       {current && (
         <SettingsRow
           title={voices.length > 0 ? 'Voice' : 'Speed'}

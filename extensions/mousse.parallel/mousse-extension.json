@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "id": "mousse.parallel",
+  "name": "Parallel Search",
+  "version": "1.0.0",
+  "publisher": "mousse",
+  "icon": "assets/icon.png",
+  "description": "Search the web with Parallel using one or more named API keys and automatic failover.",
+  "highlights": [
+    "Powers Mousse's built-in web search with Parallel",
+    "Supports multiple named API keys with ordered failover",
+    "Remembers spent keys across threads and app restarts"
+  ],
+  "engines": {
+    "mousse": ">=0.4.2"
+  },
+  "permissions": [
+    "mcp:local-process",
+    "secrets"
+  ],
+  "contributes": {
+    "settings": [
+      {
+        "key": "apiKeys",
+        "label": "API keys",
+        "kind": "secretPool",
+        "description": "Named Parallel API keys tried in order. Mousse skips keys whose budget is spent.",
+        "required": true
+      }
+    ],
+    "mcpServers": [
+      {
+        "id": "search",
+        "name": "Parallel Search",
+        "transport": "stdio",
+        "private": true,
+        "command": "${extensionRoot}/bin/parallel-search.mjs"
+      }
+    ],
+    "searchProviders": [
+      {
+        "id": "parallel",
+        "name": "Parallel",
+        "server": "search",
+        "protocolVersion": 1,
+        "keyPool": "apiKeys",
+        "local": false,
+        "destinations": [
+          "https://api.parallel.ai"
+        ]
+      }
+    ]
+  }
+}

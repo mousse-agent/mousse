@@ -158,6 +158,7 @@ import { ExtensionKeyPool } from './extensions/ExtensionKeyPool'
 import { ExtensionSearchService } from './extensions/ExtensionSearchService'
 import { SearchAvailabilityStore } from './extensions/SearchAvailabilityStore'
 import { SearchFailoverRouter } from './extensions/SearchFailoverRouter'
+import { SearchKeyMigration } from './extensions/SearchKeyMigration'
 import { ExtensionSecrets } from './extensions/extensionSecrets'
 import { ExtensionAccounts } from './extensions/extensionAccounts'
 import type { ExtensionDomainServices } from './extensions/registerMethods'
@@ -660,6 +661,7 @@ export class MmsProfileServices {
     keyPool: ExtensionKeyPool
     searchAvailability: SearchAvailabilityStore
     searchFailover: SearchFailoverRouter
+    searchMigration: SearchKeyMigration
     ready: Promise<unknown>
   }
   /** Extension side panel sessions and media leases (`extensions.panel.*`); set with `extensions`. */
@@ -4062,6 +4064,7 @@ export class MmsProfileServices {
     keyPool: ExtensionKeyPool
     searchAvailability: SearchAvailabilityStore
     searchFailover: SearchFailoverRouter
+    searchMigration: SearchKeyMigration
     ready: Promise<unknown>
   } {
     const store = new ExtensionStateStore(join(homeDir, 'extensions'))
@@ -4069,6 +4072,7 @@ export class MmsProfileServices {
     const keyPool = new ExtensionKeyPool({ secrets })
     const searchAvailability = new SearchAvailabilityStore({ root: store.root })
     let searchFailover: SearchFailoverRouter | undefined
+    let searchMigration: SearchKeyMigration | undefined
     // What another computer's page compares to know it should read again (`extensions.changes`).
     const run = randomUUID()
     const changes = { all: 0, catalog: 0 }
@@ -4136,6 +4140,9 @@ export class MmsProfileServices {
     // Loading what is already installed changes nothing a client shows: refresh discovery quietly, no event.
     const ready = installer.startup().then(
       async () => {
+        await searchMigration?.resumePending().catch((error: unknown) =>
+          console.warn('search key migration resume failed', error instanceof Error ? error.message : String(error))
+        )
         await bridge.refreshConnections()
         this.skillsRegistry.invalidateDiscoveryCache()
         this.mcpManager.invalidateDiscoveryCache()
@@ -4166,6 +4173,25 @@ export class MmsProfileServices {
       availability: searchAvailability,
       searchService: search
     })
+    searchMigration = new SearchKeyMigration({
+      root: store.root,
+      store,
+      keyPool,
+      router: searchFailover,
+      legacy: {
+        has: (service) => this.providerAuth.has(`web-tool:${service}`),
+        readKey: async (service) => {
+          const raw = await this.providerAuth.credentials.read(`web-tool:${service}`)
+          if (!raw || typeof raw !== 'object') return undefined
+          const rec = raw as Record<string, unknown>
+          for (const field of ['key', 'apiKey', 'api_key']) {
+            if (typeof rec[field] === 'string' && rec[field].trim()) return rec[field].trim()
+          }
+          return undefined
+        },
+        retire: (service) => this.providerAuth.logout(`web-tool:${service}`)
+      }
+    })
     const stopChecking = catalog.keepFresh()
     this.platform.onDispose(() => {
       stopChecking()
@@ -4186,6 +4212,7 @@ export class MmsProfileServices {
       keyPool: ExtensionKeyPool
       searchAvailability: SearchAvailabilityStore
       searchFailover: SearchFailoverRouter
+      searchMigration: SearchKeyMigration
       ready: Promise<unknown>
     } = {
       store,
@@ -4198,6 +4225,7 @@ export class MmsProfileServices {
       keyPool,
       searchAvailability,
       searchFailover,
+      searchMigration,
       ready,
       revisions: () => ({ revision: `${run}:${changes.all}`, catalog: `${run}:${changes.catalog}` }),
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
