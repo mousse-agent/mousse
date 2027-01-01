@@ -36,7 +36,20 @@ export function adoptAppletWebview(embedder:WebContents, guest:WebContents):bool
 
 export function registerAppletIpc(register:Register, gui:GuiMmsController, allowedWindows:()=>Array<BrowserWindow|null>):void {
   const watchedWindows=new WeakSet<BrowserWindow>()
-  gui.on('window-profile-changing', ({senderId}:{senderId:number})=>{const own=owners.get(senderId);own?.manager.destroy();owners.delete(senderId)})
+  /** The pages a window had when its connection to the service ended, or it left its profile. */
+  const left=new Map<number,string[]>()
+  gui.on('window-profile-changing', ({senderId}:{senderId:number})=>{
+    const own=owners.get(senderId)
+    if(!own)return
+    left.set(senderId,[...own.entries.keys()])
+    own.manager.destroy();owners.delete(senderId)
+  })
+  // The service is back (it restarted): the cards still show those pages, where nothing is saved any more. They start again.
+  gui.on('window-session-reopened', ({senderId}:{senderId:number})=>{
+    const win=allowedWindows().find(w=>w&&!w.isDestroyed()&&w.webContents.id===senderId)
+    for(const runtimeId of left.get(senderId)??[])win?.webContents.send('applets:event',{runtimeId,type:'released'} satisfies AppletUiEvent)
+    left.delete(senderId)
+  })
   const object=(value:unknown):Record<string,unknown>=>{if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid applet request.');return value as Record<string,unknown>}
   const string=(value:unknown):string=>{if(typeof value!=='string'||!value||value.length>160)throw new Error('Invalid applet identifier.');return value}
   /**

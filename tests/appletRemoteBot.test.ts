@@ -70,9 +70,18 @@ function setup(opened: { state: unknown; readOnly?: true }) {
     threadState.value = state
     gui.emit('window-event', { senderId: 7, event: { type: 'applets.stateSaved', data: { threadId: 't1', appletId: 'a1', revisionId: 'r1' } } })
     await new Promise((resolve) => setImmediate(resolve))
+    return released()
+  }
+  const serviceRestarts = () => {
+    gui.emit('window-profile-changing', { senderId: 7 })
+    const meanwhile = released()
+    gui.emit('window-session-reopened', { senderId: 7 })
+    return { meanwhile, after: released() }
+  }
+  const released = () => {
     return contents.send.mock.calls.filter(([, sent]) => (sent as { type: string }).type === 'released').map(([, sent]) => (sent as { runtimeId: string }).runtimeId)
   }
-  return { request, mounted, pictures, mount, mountThread, save, saved, close: () => window.emit('closed') }
+  return { request, mounted, pictures, mount, mountThread, save, saved, serviceRestarts, close: () => window.emit('closed') }
 }
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16, 7)])
@@ -136,5 +145,12 @@ it('starts again from what was saved on another device, and never for what its o
   expect(await h.saved({ turn: 5 })).toEqual([runtimeId])
   await h.mountThread()
   expect(h.mounted.at(-1)!.state).toEqual({ turn: 5 })
+  h.close()
+})
+
+it('starts again once the service is back after a restart, as its page from before saves nothing any more', async () => {
+  const h = setup({ state: undefined })
+  const { runtimeId } = await h.mountThread() as { runtimeId: string }
+  expect(h.serviceRestarts()).toEqual({ meanwhile: [], after: [runtimeId] })
   h.close()
 })
