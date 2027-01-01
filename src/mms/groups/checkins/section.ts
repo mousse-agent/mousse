@@ -192,7 +192,6 @@ export function createCheckinsSection({ schedules }: CheckinsSectionDeps): Group
       const own = (part: Read): Read => ({ checkins: part.checkins, rollups: [] })
       return {
         ...section,
-        title: 'Check-ins',
         schema: { ...schema, properties },
         read(part, plan) {
           const all = read(part, plan, schedules)
