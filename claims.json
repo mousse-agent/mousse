@@ -2,24 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-reminders-one-line",
-      "session": "pc-0db3bc-32fbba",
-      "machine": "pc-0db3bc",
-      "branch": "bot-reminders-one-line",
-      "paths": [
-        "src/renderer/components/bots/BotReminderRows.tsx",
-        "src/renderer/components/bots/reminderRows.ts",
-        "src/renderer/components/bots/botReminderRows.css",
-        "src/renderer/components/bots/BotCards.tsx",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/shared/bots/personal/cards.ts",
-        "src/mms/bots/chat/replyCards.ts",
-        "src/mms/bots/activation/BotEngine.ts"
-      ],
-      "claimedAt": "2027-01-01T10:50:31.822Z",
-      "expiresAt": "2027-01-01T12:50:31.822Z"
-    },
-    {
       "task": "groups-bot-setup",
       "session": "pc-edd4ed-7515e8",
       "machine": "pc-edd4ed",
