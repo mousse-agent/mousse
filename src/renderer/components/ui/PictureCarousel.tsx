@@ -4,11 +4,13 @@ import './picture-carousel.css'
 
 /**
  * Several pictures side by side: snap scrolling, arrows on hover, Left and Right once focused. A bot's reply and a sent
- * message show theirs in it.
+ * message show theirs in it, and a message's files their cards (`noun`).
  */
-export function PictureCarousel({ count, label, showCount = false, fades = false, menuOpen = false, children }: {
+export function PictureCarousel({ count, label, noun = 'picture', showCount = false, fades = false, menuOpen = false, children }: {
   count: number
   label: string
+  /** What each one is, for its arrows. */
+  noun?: string
   /** "2/4" under the strip while they don't all fit. */
   showCount?: boolean
   /** An edge with more pictures past it fades out; otherwise the picture there is cut. */
@@ -81,8 +83,8 @@ export function PictureCarousel({ count, label, showCount = false, fades = false
     <div className={`picture-carousel-strip${faded}`}>
       <div className="picture-carousel-track" ref={track} onScroll={scrolled}>{children}</div>
       {/* An arrow only where there is more to see. */}
-      {overflows && (index > 0 || more.before) && <button type="button" className="picture-carousel-arrow is-previous" aria-label="Previous picture" tabIndex={-1} onClick={() => go(index - 1)}><ChevronLeft size={16} aria-hidden /></button>}
-      {overflows && more.after && index < count - 1 && <button type="button" className="picture-carousel-arrow is-next" aria-label="Next picture" tabIndex={-1} onClick={() => go(index + 1)}><ChevronRight size={16} aria-hidden /></button>}
+      {overflows && (index > 0 || more.before) && <button type="button" className="picture-carousel-arrow is-previous" aria-label={`Previous ${noun}`} tabIndex={-1} onClick={() => go(index - 1)}><ChevronLeft size={16} aria-hidden /></button>}
+      {overflows && more.after && index < count - 1 && <button type="button" className="picture-carousel-arrow is-next" aria-label={`Next ${noun}`} tabIndex={-1} onClick={() => go(index + 1)}><ChevronRight size={16} aria-hidden /></button>}
     </div>
     {/* Under the strip, never on a picture. */}
     {showCount && overflows && <span className="picture-carousel-count" aria-live="polite">{index + 1}/{count}</span>}

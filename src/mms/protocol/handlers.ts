@@ -2921,6 +2921,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const messageId = p.messageId === undefined ? undefined : asString(p.messageId, 'messageId', 256)
       return ctx.mms.botRouter.file(ctx, botId, path, hash, width, messageId)
     }
+    case 'bots.remote.fileInfo': {
+      // How large that file is and how it starts, for its card: its first page alone, never kept here.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path'])
+      const botId = asString(p.botId, 'botId', 256)
+      const path = asString(p.path, 'path', 1024)
+      if (!ctx.mms.botRouter?.fileInfo) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.fileInfo(ctx, botId, path)
+    }
     case 'bots.remote.files': {
       // One folder of another computer's bot's files folder, for its side panel's Files: read there, never kept here.
       const p = isObject(params) ? params : {}

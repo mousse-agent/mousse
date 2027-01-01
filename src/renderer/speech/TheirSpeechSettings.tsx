@@ -9,6 +9,7 @@ import { errorText } from '../lib/errorText'
 import { Mic, VolumeHigh } from '../lib/icons'
 import { FILTER_AFTER, ModelSelect } from '../speechModels/ModelSelect'
 import { downloadModel, modelKey, placeKey, readComputerNow, theirsNow, useComputerModels, useModelStates, type ComputerAnswer } from '../speechModels/modelStates'
+import type { LanguagePack } from '../speechModels/languagePacks'
 import { ModelBrowser } from '../speechModels/ModelWindow'
 import { buildTheirCatalogue, choiceOf, packReady, voicesThere, type Catalogue, type ModelRow, type SpeechComputer } from '../speechModels/speechCatalogue'
 import type { SpeechSelection } from '../speechModels/speechKinds'
@@ -82,6 +83,11 @@ async function download(kind: PhoneSpeechKind, computer: SpeechComputer, row: Mo
   if (state.status === 'downloaded' && (await chosenNow(kind, computer.node)) === '') await choose(kind, computer, row.model)
 }
 
+/** Makes `computer` use another language of a model that comes per language, downloaded there first when it is not. */
+async function switchTheirs(kind: PhoneSpeechKind, computer: SpeechComputer, row: ModelRow, pack: LanguagePack): Promise<void> {
+  if (await packReady(kind, row, pack, () => chosenNow(kind, computer.node))) await choose(kind, computer, { source: 'local', modelId: pack.id })
+}
+
 /**
  * Settings, Speech for another computer: the models, the language, the voice and the speed it uses itself, and its
  * speech providers. All of it is read from and saved on that computer; what this computer uses, also when it runs there,
@@ -105,7 +111,7 @@ function TheirPage({ computer, listening, speaking }: { computer: SpeechComputer
   const [browsing, setBrowsing] = useState<PhoneSpeechKind | null>(null)
   const asked = useModelStates((state) => state.asked)
   const [dictation, readAloud] = useMemo(
-    () => ([['dictation', listening.offer], ['readAloud', speaking.offer]] as const).map(([kind, offer]) => buildTheirCatalogue({ kind, computer: { node, name }, offer, asked, connections: read.connections, system: navigator.language.slice(0, 2) })),
+    () => ([['dictation', listening.offer], ['readAloud', speaking.offer]] as const).map(([kind, offer]) => buildTheirCatalogue({ kind, computer: { node, name }, offer, asked, connections: read.connections, system: navigator.language })),
     [node, name, listening.offer, speaking.offer, asked, read.connections]
   ) as [Catalogue, Catalogue]
   const inUse = useInUse(computer, listening.offer, speaking.offer)
@@ -115,14 +121,13 @@ function TheirPage({ computer, listening, speaking }: { computer: SpeechComputer
     <>
       <SettingsGroup description={shares ? undefined : `${name} does not share its models with your devices. Turn it on there in Settings, Speech.`}>
         <TheirModel kind="dictation" title="Listening" anchor="speech-dictation" icon={<Mic size={15} strokeWidth={1.8} />} computer={computer} theirs={listening} catalogue={dictation} onBrowse={() => setBrowsing('dictation')} />
+        <PackLanguageRow current={dictation.current} anchor="speech-dictation-language" disabled={listening.saving} onSwitch={(row, pack) => void switchTheirs('dictation', computer, row, pack)} />
         {listening.offer.language !== undefined && dictation.current && (
-          <LanguageRow selection={listening.offer.selection} language={listening.offer.language} disabled={listening.saving}
+          <LanguageRow language={listening.offer.language} disabled={listening.saving}
             onChange={(language) => void change('dictation', computer, async () => (await configureRemoteSpeech(node, { language }), { language }))} />
         )}
         <TheirModel kind="readAloud" title="Speaking" anchor="speech-read-aloud" icon={<VolumeHigh size={15} strokeWidth={1.8} />} computer={computer} theirs={speaking} catalogue={readAloud} onBrowse={() => setBrowsing('readAloud')} />
-        <PackLanguageRow current={readAloud.current} disabled={speaking.saving} onSwitch={(row, pack) => {
-          void packReady('readAloud', row, pack, () => chosenNow('readAloud', node)).then((ready) => ready ? choose('readAloud', computer, { source: 'local', modelId: pack.id }) : undefined)
-        }} />
+        <PackLanguageRow current={readAloud.current} anchor="speech-language" disabled={speaking.saving} onSwitch={(row, pack) => void switchTheirs('readAloud', computer, row, pack)} />
         {/* An answer about the model this computer asks for has that model's voices, not those of its own choice. */}
         {selection && <TheirVoice computer={computer} offer={speaking.offer} selection={selection} voicesRead={!speaking.answer?.model && !speaking.offer.runsElsewhere} saving={speaking.saving} />}
       </SettingsGroup>

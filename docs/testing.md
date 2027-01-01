@@ -67,7 +67,7 @@ Some tests are the only place a real boundary is exercised. Shrink their fixture
 - **Real TLS and sockets:** `net/link/{secureChannel,mux}`, `net/transports/*`, `net/relay/accounting`, `net/sync/integration`, `net/plus/hosted-tls`, `mmsProtocolServer`, `platformMcpLifecycleDrain`.
 - **Real SQLite:** `net/store/{store,crash}`.
 - **Real Chrome, where the platform allows it:** `platformBrowserWorker.*`, `platformManagedBrowserDrain`, `platformMainBrowserE2E`, `platformScheduledBrowserE2E`.
-- **Named in the Windows CI job or in "Devices with the real network helper"** (`.github/workflows/ci.yml`): moving or deleting one of those files silently removes it from that job.
+- **Named in the Windows CI job** (`.github/workflows/ci.yml`): moving or deleting one of those files silently removes it from that job. "Devices with the real network helper" names files too, and fails when one is gone.
 
 ## Known failures
 

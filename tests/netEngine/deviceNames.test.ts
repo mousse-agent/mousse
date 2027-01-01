@@ -80,6 +80,8 @@ describe('a row takes the name its device says in hello', () => {
     await fabric.restartHelper(device)
     await fabric.connect(device, host)
     await eventually(() => expect(named.mock.calls.some(([row, said]) => row === node && said === name)).toBe(true))
+    // It says its name twice as it connects. The second one may come after this, and would count for the next time.
+    await fabric.settledConnection(device, host)
   }
 
   it('as the caller: a stand-in gives way to a real name, and a real name stays', async () => {

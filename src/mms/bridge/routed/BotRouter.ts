@@ -19,11 +19,14 @@ import {
   REMOTE_BOT_FILE_BYTES,
   REMOTE_BOT_LARGE_FILE_BYTES,
   cleanBotFolderListing,
+  isBotFileRef,
   isBotStageId,
   isShownFileRef,
   isSvgName,
-  type BotFolderListing
+  type BotFolderListing,
+  type RemoteBotFileInfo
 } from '../../../shared/bots/personal/remoteFiles'
+import { asFileStart } from '../../../shared/fileStart'
 import {
   isRemoteBrowserTabId,
   parseRemoteBrowserControlAction,
@@ -1281,6 +1284,21 @@ export class BotRouter implements BotRouterPort {
       if (error instanceof DomainRpcError) throw error
       throw new DomainRpcError('file_unavailable', 'This file can’t be shown here.')
     }
+  }
+
+  /** How large a file of a bot of another computer is and how it starts, for its card: its first page alone is read. */
+  async fileInfo(ctx: HandlerContext, botId: string, path: string): Promise<RemoteBotFileInfo> {
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+    const ref = parseQualifiedId(botId)
+    if (!ref || !isBotFileRef(path)) throw new DomainRpcError('invalid_params', 'path is not a file of a bot of another computer.')
+    const node = ref.node as NodeId
+    if (!this.options.enabled()) throw computerOffline(this.computer(node))
+    if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
+    const signal = ctx.connection?.lifetime
+    const page = (await this.options.client.callBot(node, 'bots.chat.file', { botId: ref.id, path }, { write: false, ...(signal ? { signal } : {}) })) as { size?: unknown; start?: unknown } | null
+    if (!Number.isSafeInteger(page?.size) || (page!.size as number) < 0) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable file.')
+    const start = asFileStart(page!.start)
+    return { size: page!.size as number, ...(start ? { start } : {}) }
   }
 
   /**

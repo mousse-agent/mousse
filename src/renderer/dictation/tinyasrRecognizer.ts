@@ -2,7 +2,7 @@
  * TinyASR (Telegram) through its C API compiled to WebAssembly (`tinyasr/tinyasr.wasm`, built by
  * `scripts/build-tinyasr-wasm.mjs`). Each piece of dictation is transcribed with the library's
  * full-context file pass, which adds punctuation and capitals. The library recognizes exactly one
- * language per pass and never guesses it, so a language the pack lacks falls back to its first.
+ * language per pass and never guesses it.
  */
 
 /** The exports of `tinyasr.wasm` that dictation uses; pointers are offsets into `memory`. */
@@ -13,8 +13,6 @@ export interface TinyAsrExports {
   tinyasr_dealloc: (pointer: number, bytes: number) => void
   tinyasr_load: (asr: number, asrLength: number, vad: number, vadLength: number, error: number, errorLength: number) => number
   tinyasr_free: (models: number) => void
-  tinyasr_lang_count: (models: number) => number
-  tinyasr_lang: (models: number, index: number) => number
   tinyasr_file_new: (models: number, language: number, beam: number, error: number, errorLength: number) => number
   tinyasr_file_push: (file: number, pcm: number, samples: number) => void
   tinyasr_file_finish: (file: number) => void
@@ -35,10 +33,8 @@ export function tinyAsrImports(): WebAssembly.Imports {
 }
 
 export interface TinyAsrRecognizer {
-  /** Language codes of the loaded pack, in its order; the first is the fallback. */
-  languages: readonly string[]
-  /** Transcribes 16 kHz mono audio in `language` (or the pack's first language). */
-  transcribe: (samples: Float32Array, language?: string | null) => string
+  /** Transcribes 16 kHz mono audio. */
+  transcribe: (samples: Float32Array) => string
   /** Frees the loaded model. */
   dispose: () => void
 }
@@ -58,28 +54,22 @@ export function joinTinyAsrWords(words: readonly Word[]): string {
   return text.trim()
 }
 
-/** The pack's code for `language` (any case, a regional code uses its base), or its first language. */
-export function chooseTinyAsrLanguage(languages: readonly string[], language: string | null | undefined): string {
-  const wanted = language?.trim().toLowerCase()
-  if (wanted) {
-    const exact = languages.find((code) => code.toLowerCase() === wanted)
-    if (exact) return exact
-    const base = wanted.split(/[-_]/)[0]
-    const match = languages.find((code) => code.toLowerCase().split(/[-_]/)[0] === base)
-    if (match) return match
-  }
-  return languages[0]
-}
-
-/** Loads a recognizer pack (`.tzf`, uncompressed) and the Silero VAD (`.onnx`) into an instance of `tinyasr.wasm`. */
-export function loadTinyAsr(wasm: TinyAsrExports, asr: Uint8Array, vad: Uint8Array): TinyAsrRecognizer {
+/**
+ * Loads a recognizer pack (`.tzf`, uncompressed) and the Silero VAD (`.onnx`) into an instance of `tinyasr.wasm`, to
+ * recognize `language`, by the code the pack names.
+ */
+export function loadTinyAsr(wasm: TinyAsrExports, asr: Uint8Array, vad: Uint8Array, language: string): TinyAsrRecognizer {
   const version = wasm.tinyasr_version()
   if (version !== TINYASR_VERSION) throw new Error(`TinyASR library version ${version} is not supported (expected ${TINYASR_VERSION})`)
 
   const bytes = (): Uint8Array => new Uint8Array(wasm.memory.buffer)
-  const copyIn = (data: Uint8Array): number => {
-    const pointer = wasm.tinyasr_alloc(data.length)
+  const alloc = (length: number): number => {
+    const pointer = wasm.tinyasr_alloc(length)
     if (!pointer) throw new Error('TinyASR ran out of memory')
+    return pointer
+  }
+  const copyIn = (data: Uint8Array): number => {
+    const pointer = alloc(data.length)
     bytes().set(data, pointer)
     return pointer
   }
@@ -96,7 +86,7 @@ export function loadTinyAsr(wasm: TinyAsrExports, asr: Uint8Array, vad: Uint8Arr
   }
   /** Runs `create` with an error buffer; throws its message when it returns 0. */
   const withError = (what: string, create: (error: number) => number): number => {
-    const error = wasm.tinyasr_alloc(ERROR_BYTES)
+    const error = alloc(ERROR_BYTES)
     try {
       bytes()[error] = 0
       const handle = create(error)
@@ -119,15 +109,9 @@ export function loadTinyAsr(wasm: TinyAsrExports, asr: Uint8Array, vad: Uint8Arr
     if (vadPointer) wasm.tinyasr_dealloc(vadPointer, vad.length)
   }
 
-  const languages = Array.from({ length: wasm.tinyasr_lang_count(models) }, (_, index) => readString(wasm.tinyasr_lang(models, index)))
-  if (languages.length === 0) {
-    wasm.tinyasr_free(models)
-    throw new Error('The TinyASR model names no languages')
-  }
-
-  const transcribe = (samples: Float32Array, language?: string | null): string => {
+  const transcribe = (samples: Float32Array): string => {
     if (!models) throw new Error('The TinyASR model was unloaded')
-    const code = cString(chooseTinyAsrLanguage(languages, language))
+    const code = cString(language)
     let file = 0
     try {
       file = withError('Could not start TinyASR', (error) => wasm.tinyasr_file_new(models, code.pointer, 0, error, ERROR_BYTES))
@@ -141,8 +125,9 @@ export function loadTinyAsr(wasm: TinyAsrExports, asr: Uint8Array, vad: Uint8Arr
       }
     }
     const chunkBytes = Math.min(samples.length, PUSH_SAMPLES) * 4
-    const pcm = chunkBytes ? wasm.tinyasr_alloc(chunkBytes) : 0
+    let pcm = 0
     try {
+      if (chunkBytes) pcm = alloc(chunkBytes)
       for (let start = 0; start < samples.length; start += PUSH_SAMPLES) {
         const chunk = samples.subarray(start, start + PUSH_SAMPLES)
         // The memory may have grown during the last call, so the view is taken again each time.
@@ -160,7 +145,6 @@ export function loadTinyAsr(wasm: TinyAsrExports, asr: Uint8Array, vad: Uint8Arr
   }
 
   return {
-    languages,
     transcribe,
     dispose: () => {
       wasm.tinyasr_free(models)
