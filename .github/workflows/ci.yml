@@ -183,8 +183,9 @@ jobs:
             tests/netEngine/linkTries.test.ts
             tests/netEngine/startOverRoutes.test.ts
             tests/net/bridge/routed/connectWait.test.ts"
-          pairing="$(echo $checks/{linkApp,linkJourneys,pairBothWays,pairOffline,pathSwitch,reconnect,removal,sharedComputer,waysOffJourneys}.test.ts)"
-          bots="$(echo $checks/{bot,remoteBot}*.test.ts) $checks/onceOrUnknown.test.ts $checks/voiceTools.test.ts"
+          pairing="$(echo $checks/{linkApp,linkJourneys,pairBothWays,pairOffline,pathSwitch,sharedComputer,waysOffJourneys}.test.ts)"
+          # The last four are no bots: they even out the parts.
+          bots="$(echo $checks/{bot*,remoteBot*,onceOrUnknown,reconnect,removal,voiceTools}.test.ts)"
           # Every check that no other part names.
           using="$(ls $checks/*.test.ts | grep -vxFf <(printf '%s\n' $adding $pairing $bots))"
           tests="${!PART}"
