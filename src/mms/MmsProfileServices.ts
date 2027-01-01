@@ -1217,6 +1217,7 @@ export class MmsProfileServices {
       harness,
       notifyEffects: () => this.orchestrator.notifyEffects(),
       stopThread: (threadId, starter, opts) => this.orchestrator.stopThread(threadId, 'user', { starter, clientRequestId: `bot-stop:${threadId}:${Date.now()}`, ...(opts?.onlyLaunched ? { onlyLaunched: opts.onlyLaunched } : {}), ...(opts?.launchedSince ? { launchedSince: opts.launchedSince } : {}) }),
+      endCommands: (threadId) => this.orchestrator.stopProviderWork(threadId),
       workerIdle: (input) => this.orchestrator.workerIdle(input),
       workerCompatible: (input) => this.orchestrator.workerCompatible(input),
       // A resumed bot's due schedules are claimed at once; before the scheduler started this does nothing.

@@ -331,6 +331,11 @@ export interface ConfigReadResponse {
 export interface CodexRequestMap {
   initialize: { params: InitializeParams; result: InitializeResponse }
   'config/read': { params: ConfigReadParams; result: ConfigReadResponse }
+  'experimentalFeature/list': { params: { limit: number }; result: { data: Array<{ name: string; defaultEnabled: boolean }> } }
+  /** The skills Codex finds for each folder, its own and the user's. `forceReload` reads the disk again. */
+  'skills/list': { params: { cwds: string[]; forceReload?: boolean }; result: { data: Array<{ skills: Array<{ path: string }> }> } }
+  /** Ends every command the thread still runs (experimental; in 0.162.1 and 0.180.0). */
+  'thread/backgroundTerminals/clean': { params: { threadId: string }; result: Record<string, never> }
   'account/read': { params: AccountReadParams; result: AccountReadResponse }
   getAuthStatus: { params: GetAuthStatusParams; result: GetAuthStatusResponse }
   'account/login/start': { params: LoginAccountParams; result: LoginAccountResponse }

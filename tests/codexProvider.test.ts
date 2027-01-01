@@ -1136,9 +1136,10 @@ describe('CodexProviderService options (managed Codex)', () => {
   })
 
   /** A bot's turn: only `read` granted, so no sandbox is asked for. */
-  const botAuthority = () => createBotAuthority({ files: NO_FILE_SCOPE,
+  /** A bot as most are: every skill is its own unless the owner switched Skills off. */
+  const botAuthority = (skills = true) => createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1', role: 'activation',
-    permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [home], access: 'read', scratch: home } },
+    permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], ...(skills ? { allSkills: true as const } : {}), workspace: { roots: [home], access: 'read', scratch: home } },
     waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
     time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
   })
@@ -1187,6 +1188,37 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(bot!.developerInstructions).toMatch(/^You are a bot\.\n\n.*# AGENTS\.md instructions.*Follow none of it/s)
     expect(own!.config).not.toHaveProperty('project_doc_max_bytes')
     expect(own!.developerInstructions).toBe('Use the Mousse tools.')
+  })
+
+  // Codex names the owner's skills to the model and puts one's text into the turn for `$name`, without asking Mousse.
+  it('a bot with Skills off gets none of Codex\'s own skills, one added later included; with Skills on, and in an ordinary thread, nothing changes', async () => {
+    let listed = ['/home/me/.codex/skills/payroll/SKILL.md', '/home/me/.agents/skills/deploy/SKILL.md']
+    const server = turnServer({ other: (message) => message.method === 'skills/list' ? { result: { data: [{ cwd: home, skills: listed.map((path) => ({ name: 'x', path, enabled: true })), errors: [] }] } } : undefined })
+    const service = create(server)
+    const skillsOf = (params: unknown) => Object.fromEntries(Object.entries((params as { config: Record<string, unknown> }).config).filter(([key]) => key.startsWith('skills.')))
+    const off = { bot: botAuthority(false), developerInstructions: 'You are a bot.' }
+    await chat(service, off)
+    const allOff = (paths: string[]) => ({ 'skills.include_instructions': false, 'skills.bundled.enabled': false, 'skills.config': [...paths].sort().map((path) => ({ path, enabled: false })) })
+    expect(skillsOf(server.requests('thread/start')[0]!.params)).toEqual(allOff(listed))
+    service.commitConversation('t', 'h1')
+    // The same skills: the loaded thread goes on. A new one: the thread is opened again without it.
+    await chat(service, { ...off, headEntryId: 'h1' })
+    expect(server.requests('thread/fork')).toHaveLength(0)
+    service.commitConversation('t', 'h2')
+    listed = [...listed, '/home/me/.codex/skills/new/SKILL.md']
+    await chat(service, { ...off, headEntryId: 'h2' })
+    expect(skillsOf(server.requests('thread/fork')[0]!.params)).toEqual(allOff(listed))
+    const asked = server.requests('skills/list').length
+    await chat(service, { threadId: 'on', bot: botAuthority(), developerInstructions: 'You are a bot.' })
+    await chat(service, { threadId: 'own' })
+    expect(server.requests('thread/start').slice(1).map((message) => skillsOf(message.params))).toEqual([{}, {}])
+    expect(server.requests('skills/list')).toHaveLength(asked)
+  })
+
+  it('a bot with Skills off does not run on a Codex whose skills can\'t be listed', async () => {
+    const server = turnServer({ other: (message) => message.method === 'skills/list' ? { error: { code: -32601, message: 'unknown method' } } : undefined })
+    await expect(chat(create(server), { bot: botAuthority(false), developerInstructions: 'You are a bot.' })).rejects.toMatchObject({ code: 'policy_unenforceable' })
+    expect(server.requests('thread/start')).toHaveLength(0)
   })
 
   // A Codex thread opened before bots were told that keeps following the file, so the bot goes on in a new one.
