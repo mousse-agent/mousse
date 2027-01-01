@@ -11,10 +11,6 @@ import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec
 import type { GroupService } from '../GroupService'
 import type { GroupToolCatalogue } from './mcpTools'
 
-/** Asked for a turn that a bot began: whether the lines of who reports to whom let this bot use its tools. It only narrows. */
-export interface ToolsAuthority {
-  permit(ask: { groupId: string; by: string; power: 'tools' }): Promise<{ decision: { do: string }; still(): boolean }>
-}
 /** A bot this computer runs in a channel. `mousseBotId`: which personal bot of the owner it is. */
 export type ToolsBot = { account: string; groupId: string; channelId: string; memberId: string; botId: string; mousseBotId: string }
 type Access = { info: GroupInfo; channel: ChannelInfo }
@@ -29,8 +25,6 @@ export interface ChannelToolsDeps {
   catalogue: GroupToolCatalogue
   /** The personal bot this computer runs there now. */
   bot(groupId: string, channelId: string, botId: string): ToolsBot | undefined
-  /** Absent: no turn that a bot began gets a tool. */
-  reporting?: ToolsAuthority
   codec?: () => SecretCodec
 }
 
@@ -99,22 +93,10 @@ export class ChannelTools {
     return this.kept(bot)?.version
   }
 
-  /** What the bot may use in one turn. `byBot`: a bot's words began the turn, so who reports to whom counts too. */
-  async forTurn(bot: ToolsBot, access: Access, byBot: boolean): Promise<GroupTurnTools | undefined> {
+  /** What the bot may use in one turn. */
+  async forTurn(bot: ToolsBot, access: Access): Promise<GroupTurnTools | undefined> {
     const kept = this.kept(bot)
     if (!kept?.tools.length || kept.readers !== readersDigest(readersOf(access))) return undefined
-    let permitted = () => true
-    if (byBot) {
-      if (!this.deps.reporting) return undefined
-      try {
-        const permit = await this.deps.reporting.permit({ groupId: bot.groupId, by: bot.botId, power: 'tools' })
-        if (permit.decision.do !== 'go') return undefined
-        permitted = () => permit.still()
-      } catch (error) {
-        console.warn('[groups] a bot answers without its tools: who it reports to can not be read', { code: (error as { code?: unknown })?.code })
-        return undefined
-      }
-    }
     const digests = new Map(kept.tools.map((tool) => [nameOf(tool), tool.digest]))
     return {
       ready: () => this.deps.catalogue.ready(),
@@ -123,7 +105,7 @@ export class ChannelTools {
         const agreed = digests.get(nameOf({ serverId, tool }))
         if (!agreed) return false
         try {
-          return permitted() && this.deps.owner() === bot.account && this.kept(bot)?.version === kept.version &&
+          return this.deps.owner() === bot.account && this.kept(bot)?.version === kept.version &&
             this.deps.catalogue.find(serverId, tool)?.digest === agreed
         } catch {
           return false

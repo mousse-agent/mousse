@@ -1879,10 +1879,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Work that bots of this computer give to other channels is kept on it, and a yes to it is its owner\'s; only a local window may see it, answer it or take it away.'
   },
   {
-    methods: ['groups.reporting.read', 'groups.reporting.remove'],
-    reason: 'Who reports to whom among the bots of this computer is kept on it; only a local window may see it or take it away.'
-  },
-  {
     methods: ['groups.channelTools.list', 'groups.channelTools.save'],
     reason: "The owner's own MCP tools that a bot may use in a Group are chosen in a local window of the computer that runs the bot."
   },

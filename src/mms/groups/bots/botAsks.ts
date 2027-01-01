@@ -8,8 +8,8 @@ import { GROUP_SEND_MENTIONS, type ChannelInfo, type GroupInfo } from '../../../
 type Place = {
   info: Pick<GroupInfo, 'bots'>
   channel: Pick<ChannelInfo, 'isGeneral' | 'botIds'>
-  /** The bots its reporting lines let it ask (`mayAskInLine`). Absent: it has no place in any, and may ask all of them. */
-  inLine?: ReadonlySet<string>
+  /** The only ones it may ask now. Absent: all of them. */
+  only?: ReadonlySet<string>
 }
 
 const TOKEN = /<@([a-f0-9]{32})>/g
@@ -25,8 +25,8 @@ export type Asked = (typeof ASKED)[number]
 export const tagsMany = (reply: string) => new Set([...reply.matchAll(TOKEN)].map((tag) => tag[1])).size > GROUP_SEND_MENTIONS
 
 /** The other bots that can be asked in the channel now. */
-export const askable = ({ info, channel, inLine }: Place, botId: string) =>
-  info.bots.filter((bot) => bot.botId !== botId && !bot.inactive && (!inLine || inLine.has(bot.botId)) && (channel.isGeneral || channel.botIds.includes(bot.botId)))
+export const askable = ({ info, channel, only }: Place, botId: string) =>
+  info.bots.filter((bot) => bot.botId !== botId && !bot.inactive && (!only || only.has(bot.botId)) && (channel.isGeneral || channel.botIds.includes(bot.botId)))
 
 /**
  * What a bot is told of the others there. `from`: the bot whose message it answers, which already had its turn. `most`: as
@@ -34,7 +34,7 @@ export const askable = ({ info, channel, inLine }: Place, botId: string) =>
  */
 export function askNote(place: Place, botId: string, from?: string, most?: number): string {
   const others = askable(place, botId)
-  const caller = askable({ ...place, inLine: undefined }, botId).find((bot) => bot.botId === from)
+  const caller = askable({ ...place, only: undefined }, botId).find((bot) => bot.botId === from)
   const rest = others.filter((bot) => bot.botId !== caller?.botId)
   return [
     ...(caller ? [`This message is from another bot, ${JSON.stringify(caller.name)}. It asks for a person in the channel.`] : []),

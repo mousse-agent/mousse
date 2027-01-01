@@ -36,8 +36,6 @@ export interface GroupSetupsDeps {
   sections: readonly GroupSetupSection[]
   /** Keeps that a bot made a Group for its owner (`GroupCreators.give`). Absent: no bot gets their say. */
   creators?: Pick<GroupCreators, 'give' | 'check'>
-  /** Who reports to whom there now, for a plan that changes it. Undefined: nobody. */
-  reporting?: (groupId: string) => { mousseBotId: string; channelId: string; reportsTo?: string; powers?: readonly string[] }[] | undefined
   /** A card or its progress changed. */
   changed: (mousseBotId: string) => void
   now?: () => number
@@ -89,21 +87,10 @@ export class GroupSetups {
     return {
       groups: groups.filter((g) => !g.discovered && !g.unreachable && (g.role !== 'member' || g.membersCanAddChannels)).map((g) => ({
         groupId: g.groupId, name: g.name,
-        channels: g.channels.map((c) => ({ channelId: c.channelId, name: c.name, ...(c.isGeneral ? { general: true as const } : {}) })),
-        ...this.linesIn(g.groupId)
+        channels: g.channels.map((c) => ({ channelId: c.channelId, name: c.name, ...(c.isGeneral ? { general: true as const } : {}) }))
       })),
       bots: this.deps.bots().map(({ id, name }) => ({ mousseBotId: id, name })),
       models: this.deps.models()
-    }
-  }
-
-  /** The reporting lines of a Group as a plan names its bots, or that they can't be read now. */
-  private linesIn(groupId: string) {
-    try {
-      const reporting = this.deps.reporting?.(groupId)
-      return reporting ? { reporting } : {}
-    } catch {
-      return { reporting: 'can not be read now' as const }
     }
   }
 

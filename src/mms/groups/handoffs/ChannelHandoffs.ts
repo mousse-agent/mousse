@@ -23,7 +23,7 @@ export const HANDOFFS_ON: boolean = false
  */
 export const CONTINUES_ON: boolean = true
 
-/** What Reporting says of it (`ReportingLines.permit`). It only narrows what the owner allowed here. */
+/** What the owner's rules say of work between channels, which are not wired yet. They only narrow what the owner allowed here. */
 export type HandoffPermit = { decision: { do: 'go' } | { do: 'escalate'; to: string } | { do: 'refuse'; code: string }; version: number; still(): boolean }
 
 export interface ChannelHandoffsDeps {

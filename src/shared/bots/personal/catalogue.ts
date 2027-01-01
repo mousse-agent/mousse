@@ -242,7 +242,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   { id: 'showing', line: 'applets you build with publish_applet (small interactive pages under your message: a list to tick off, a chart, a calculator), pictures (make_image) and files (files_attach)', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image', 'files_attach'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
   { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL, BOT_OFFER_TOOL], guidance: BOTS_GUIDANCE },
-  { id: 'groups', line: 'set up a whole Group for your owner: channels, bots, who reports to whom, check-ins', tools: [GROUP_SETUP_READ_TOOL, GROUP_SETUP_PROPOSE_TOOL], guidance: GROUP_SETUP_GUIDANCE },
+  { id: 'groups', line: 'set up a whole Group for your owner: channels, bots, check-ins', tools: [GROUP_SETUP_READ_TOOL, GROUP_SETUP_PROPOSE_TOOL], guidance: GROUP_SETUP_GUIDANCE },
   {
     id: 'schedules',
     line: 'scheduled jobs in your owner\'s threads',

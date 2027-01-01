@@ -4,7 +4,7 @@ import type { GroupSetupSection } from './section'
  * The parts a setup can have besides the Group, its channels and its bots, in the order their steps run: who may read
  * what comes first, and what posts by itself comes last.
  */
-export const SECTION_ORDER = ['settings', 'access', 'reporting', 'handoffs', 'tools', 'checkins'] as const
+export const SECTION_ORDER = ['settings', 'access', 'handoffs', 'tools', 'checkins'] as const
 type SectionId = (typeof SECTION_ORDER)[number]
 
 /**

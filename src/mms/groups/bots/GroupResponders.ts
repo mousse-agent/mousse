@@ -14,8 +14,7 @@ import type { ChannelTools, ToolsBot } from '../tools/ChannelTools'
 import { askable, askNote, notAsked, tagsMany, written, type Asked } from './botAsks'
 import { EARLIER_UNREAD, earlierMessages, withEarlier } from './earlierMessages'
 import { fitted, messagesOf } from './replyMessages'
-import type { ReportingBounds } from '../../../shared/groupReporting'
-import { CREATOR_GOES_ON, CREATOR_NOTE, reportingNote } from '../reporting/reportingNote'
+import { CREATOR_GOES_ON } from '../creator/creatorNote'
 import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
 import type { ChannelReads, ReadAsCreator, ReadWords } from '../access/ChannelReads'
@@ -78,8 +77,6 @@ export interface GroupRespondersDeps {
      */
     continues?(result: { groupId: string; messageId: string; text: string; botId: string }): Continues | undefined
   }
-  /** Who reports to whom among this person's bots there (`ReportingLines.bounds`). Throws while that can't be read. */
-  reporting?: (groupId: string) => ReportingBounds | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
   changed?: (groupId: string) => void
   /** `listensAt` can give another answer than `later` now. */
@@ -1252,30 +1249,11 @@ export class GroupResponders {
           if (untold && old && !as && old.proof?.grant !== grant) throw refusal('cannot_check')
           return as
         }
-        // A bot that reporting lines were set for asks others only along them. A change of them is another grant.
-        const bounds = this.deps.reporting?.(groupId)
-        const seated = bounds?.mayAsk(botId)
-        // It is looked at here too: the bot that asks can run on a computer that knows nothing of the lines.
-        const asked = from ? bounds?.mayAsk(from) : undefined
-        let beyond: CreatorProof | undefined
-        if (asked && !asked.has(botId)) {
-          // Only the bot that made the Group may, and only for its owner.
-          if (memberId === hostId && askerId === hostId) beyond = await this.deps.creators?.check(groupId, from!).catch(() => undefined)
-          if (!still()) continue
-          if (!beyond) return this.passed('the asking bot has no line to this one')
-        } else if (chain || (seated && began?.by === 'owner')) beyond = creator
-        // That bot may ask any of its owner's bots here, whatever its place. When it goes on with a result it holds another
-        // bot's words, so then it asks nobody else's.
-        const inLine = beyond && !from
-          ? new Set([...(chain ? [] : seated ?? []), ...access.info.bots.filter((bot) => bot.ownerMemberId === hostId).map((bot) => bot.botId)])
-          : seated
-        const ruled = [...(bounds && (seated || asked) ? ['reporting', bounds.version] : []), ...(beyond ? ['creator', String(beyond.version)] : []), ...(chain ? ['continued', chain.pin] : [])]
-        const at = inLine ? { ...access, inLine } : access
+        // The bot that made the Group holds another bot's words when it goes on with a result, so then it asks nobody else's bots.
+        const at = chain ? { ...access, only: new Set(access.info.bots.filter((bot) => bot.ownerMemberId === hostId).map((bot) => bot.botId)) } : access
         let guarded = false
         const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
           const { text, mentions, left } = written(reply, at, botId, asks, passedOn && !chain ? 'none' : asked)
-          // The say of the bot that asks is in no permit of this one. That of this bot, and its chain, are (`live`).
-          if (beyond && !beyond.still()) throw refusal('withdrawn')
           if (left) console.warn('[groups] a bot answer names more bots than it can ask', { left })
           return this.deps.groups.managed('groups.bots.reply', {
             groupId, botId, opId, channelId, text: fitted(text, notAsked(left)), replyTo: messageId, ...(mentions.length ? { mentions } : {}),
@@ -1283,7 +1261,7 @@ export class GroupResponders {
           }, { still: current })
         }
         const note = [
-          beyond && !from ? (chain ? CREATOR_GOES_ON : CREATOR_NOTE) : bounds?.lines ? reportingNote(bounds.lines, botId, access.info.bots) : '',
+          chain ? CREATOR_GOES_ON : '',
           asks ? askNote(at, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
         ].filter(Boolean).join('\n')
         if (personal) {
@@ -1304,8 +1282,8 @@ export class GroupResponders {
           if (!route()) throw new NoModel()
           // An answer made while the bot had other tools here is not posted.
           const tools = this.deps.tools?.version(this.toolsBot(run)!)
-          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '', creator: String(creator?.version ?? ''), chain: chain?.pin ?? '', tools: tools ?? '', reporting: ruled.join(' ') }
-          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...(tools ? ['tools', tools] : []), ...ruled)
+          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '', creator: String(creator?.version ?? ''), chain: chain?.pin ?? '', tools: tools ?? '' }
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...(tools ? ['tools', tools] : []), ...(chain ? ['creator', String(creator!.version), 'continued', chain.pin] : []))
           guarded = checkedAs(grant)
           if (old && old.proof?.grant !== grant && !guarded) return this.passed(this.changedSince(run, facts))
           if (run.doubt?.messageId === messageId) {
@@ -1329,8 +1307,8 @@ export class GroupResponders {
             typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
         if (!rights.set) return this.passed('no rights set')
-        const facts = { revision: access.info.revision, reads: reads ?? '', reporting: ruled.join(' ') }
-        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []), ...ruled)
+        const facts = { revision: access.info.revision, reads: reads ?? '' }
+        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []))
         guarded = carries(grant)
         if (old && old.proof?.grant !== grant && !guarded) return this.passed(this.changedSince(run, facts))
         run.facts = facts
@@ -1352,7 +1330,7 @@ export class GroupResponders {
   /**
    * Whether the owner who asked this bot may still ask it, and still is the only reader, for a call that waited for their
    * Send. The question itself is answered by then. Undefined when that is over; rejects when it can't be checked now.
-   * `lent`: a bot's words began the turn, so that bot, the owner's grant of this tool and the reporting lines must hold too.
+   * `lent`: a bot's words began the turn, so that bot and the owner's grant of this tool must hold too.
    */
   async stillAlone(
     { groupId, groupBotId, memberId }: { groupId: string; groupBotId: string; memberId: string },
@@ -1370,7 +1348,7 @@ export class GroupResponders {
       const authority = await this.authority(run)
       if (!checked(authority)) return undefined
       const proof = await this.deps.personal?.(run.kept.personal, memberId, run.over.signal)
-      const tools = lent && ownBot(access.info, lent.byBot, memberId) ? await this.deps.tools?.forTurn(this.toolsBot(run)!, access, true) : undefined
+      const tools = lent && ownBot(access.info, lent.byBot, memberId) ? await this.deps.tools?.forTurn(this.toolsBot(run)!, access) : undefined
       const holds = () => !lent || tools?.holds(lent.serverId, lent.tool) === true
       const still = () => this.alive(run) && run.watching && run.seen === seen && authority.still()
       if (!still() || (tools && !tools.ready())) throw refusal('cannot_check')
@@ -1492,7 +1470,7 @@ export class GroupResponders {
     // The owner's private tools never run in a turn that others' words can steer.
     if (elsewhere?.others) alone = false
     const lent = !!mine && !asks && (!delegated || !!byBot)
-    const granted = lent && !elsewhere?.others ? await untilStopped(this.deps.tools?.forTurn(mine, permit, delegated) ?? Promise.resolve(undefined), run.over.signal) : undefined
+    const granted = lent && !elsewhere?.others ? await untilStopped(this.deps.tools?.forTurn(mine, permit) ?? Promise.resolve(undefined), run.over.signal) : undefined
     // Never in a turn that holds what other people wrote.
     const ownTools = mine && (lent || (goesOn && !asks)) && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
     const turn = mine && (!delegated || granted || ownTools.length) ? this.deps.turn : undefined

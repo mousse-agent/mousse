@@ -196,10 +196,6 @@ import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
 import { ChannelHandoffs } from './groups/handoffs/ChannelHandoffs'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
-import { ReportingElsewhere } from './groups/reporting/ReportingElsewhere'
-import { ReportingLines } from './groups/reporting/ReportingLines'
-import { ReportingOnServer } from './groups/reporting/ReportingOnServer'
-import { ReportingStore } from './groups/reporting/reportingStore'
 import { BOT_GROUP_SETUP_TOOLS } from '../shared/bots/personal/manifest'
 import { createToolsSection } from './groups/tools/section'
 import { ChannelTools } from './groups/tools/ChannelTools'
@@ -218,7 +214,6 @@ import { setupSections } from './groups/setup/sections'
 import { createSettingsSection } from './groups/setup/settingsSection'
 import { createChannelAccessSection } from './groups/access/accessSection'
 import { createCheckinsSection } from './groups/checkins/section'
-import { createReportingSection } from './groups/reporting/reportingSection'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import {
@@ -519,11 +514,7 @@ export class MmsProfileServices {
   readonly channelSchedules: ChannelSchedules
   /** Work that bots give to bots in other channels of a Group. */
   readonly channelHandoffs: ChannelHandoffs
-  /** Who reports to whom among this person's bots in each Group. */
-  readonly reportingLines: ReportingLines
   readonly channelTools: ChannelTools
-  private readonly reportingElsewhere: ReportingElsewhere
-  private readonly reportingOnServer: ReportingOnServer
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
   readonly computerResponders: ComputerResponders
   /** What another of the person's computers may ask for here. */
@@ -2072,8 +2063,6 @@ export class MmsProfileServices {
     this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
       if (reason === 'list' && this.started && !this.requests.stopping) {
         this.groupResponders.wake()
-        void this.reportingElsewhere.refresh()
-        this.reportingWithServer()
         this.scheduled.channels.ready()
         this.groupSetups?.ready()
       }
@@ -2097,11 +2086,7 @@ export class MmsProfileServices {
       botAnswers: id => responderAnswerState(harness, personalRoute(id)),
       drafts: answerMemory && profileDrafts(this.profileId, answerMemory, personalRoute, approvalDraftModel(harness)),
       chat: this.personalBots.service,
-      admitted: async (binding) => {
-        await this.groupResponders.admitted(binding)
-        void this.reportingElsewhere.refresh()
-        void this.reportingOnServer.refresh(binding.groupId)
-      },
+      admitted: binding => this.groupResponders.admitted(binding),
       seek: () => this.groupResponders.wake(),
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
         this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
@@ -2223,25 +2208,12 @@ export class MmsProfileServices {
       })
     })
     this.scheduled.setChannelRunner(this.channelSchedules)
-    const reportingRoot = join(this.homeDir, 'groups', 'reporting')
-    this.reportingOnServer = new ReportingOnServer({
-      groups: this.groups,
-      store: new ReportingStore(reportingRoot, this.profileId, createSecretCodec),
-      profileId: this.profileId,
-      owner: groupsOwnerNow,
-      wanted: (groupId) => this.reportingLines.wanted(groupId),
-      creator: async (groupId) => {
-        const botId = this.groupCreators.shown(groupId).creator?.botId
-        return botId !== undefined && (await this.groupCreators.check(groupId, botId)) ? botId : undefined
-      },
-      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
-    })
     this.channelHandoffs = new ChannelHandoffs({
       groups: this.groups,
       root: join(this.homeDir, 'groups', 'handoffs'),
       profileId: this.profileId,
       owner: groupsOwnerNow,
-      // Nothing crosses a channel until the reporting lines and channel access say so. Off altogether for now (`HANDOFFS_ON`).
+      // Nothing crosses a channel until its owner's rules for that are wired here. Off altogether for now (`HANDOFFS_ON`).
       permit: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, version: 0, still: () => false }),
       mayRead: async () => false,
       mayCarry: async () => false,
@@ -2268,27 +2240,7 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       groups: this.groups,
       personal: (groupId, botId) => this.groupResponders.personalOf(groupId, botId),
-      changed: (groupId) => {
-        this.groupResponders.permissionsChanged(groupId)
-        this.reportingOnServer.ended(groupId)
-      }
-    })
-    this.reportingLines = new ReportingLines({
-      groups: this.groups,
-      root: reportingRoot,
-      server: this.reportingOnServer,
-      profileId: this.profileId,
-      owner: groupsOwnerNow,
-      codec: createSecretCodec,
-      here: (groupId) => this.groupResponders.here().flatMap((bot) => (bot.groupId === groupId ? [bot.botId] : [])),
-      changed: (groupId, here) => {
-        this.groupResponders.permissionsChanged(groupId)
-        // The owner's other computers read them again.
-        if (here) {
-          this.groupsMark.moved()
-          this.reportingOnServer.approved(groupId)
-        }
-      }
+      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
     })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
@@ -2299,7 +2251,6 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       groups: this.groups,
       catalogue: channelToolCatalogue,
-      reporting: this.reportingLines,
       bot: (groupId, channelId, botId) => this.groupResponders.personalAt(groupId, channelId, botId)
     })
     this.groupResponders = new GroupResponders({
@@ -2312,7 +2263,6 @@ export class MmsProfileServices {
       ],
       guarded: async () => (await this.groups.listed()).includes('groups.bots.reply.guarded'),
       rights: groupId => this.groups.responderRights(groupId),
-      reporting: (groupId) => this.reportingLines.bounds(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,
@@ -2366,25 +2316,12 @@ export class MmsProfileServices {
       responders: this.groupResponders,
       joined: (spaceId) => this.groups.joinedHere(spaceId),
       // Only of a signed-in person: another computer is theirs by their Mousse ID.
-      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined),
-      reporting: (groupId) => this.reportingLines.told(groupId)
+      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined)
     })
     this.computerResponders = new ComputerResponders({
       local: this.groupResponders,
       account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined),
       computers: () => this.botRouter?.otherComputers?.() ?? [],
-      paired: (node) => this.netEngine.accountComputerPairing(node as NodeId),
-      spaceOf: (groupId) => managedHosted.spaceOf(groupId),
-      call: (node, method, params, options) => {
-        if (!this.bridgeService) throw new DomainRpcError('peer_offline', 'Networking is unavailable.')
-        return this.bridgeService.callComputerGroup(node as NodeId, method, params, options)
-      }
-    })
-    this.reportingElsewhere = new ReportingElsewhere({
-      learned: (account, groupId, device, said) => this.reportingLines.learned(account, groupId, device, said),
-      groups: () => [...new Set(this.groupResponders.here().map(({ groupId }) => groupId))],
-      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined),
-      computers: () => (this.botRouter?.otherComputers?.() ?? []).map(({ node }) => node),
       paired: (node) => this.netEngine.accountComputerPairing(node as NodeId),
       spaceOf: (groupId) => managedHosted.spaceOf(groupId),
       call: (node, method, params, options) => {
@@ -2403,7 +2340,6 @@ export class MmsProfileServices {
         // Reading them can have failed for a schedule while they changed.
         this.scheduled.channels.ready(groupId)
       }
-      if (what === 'rights') void this.reportingOnServer.refresh(groupId)
     })
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       this.groupResponders.stop()
@@ -2451,19 +2387,9 @@ export class MmsProfileServices {
         creators: this.groupCreators,
         models: () => responderModels(harness).list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
         responders: this.groupResponders,
-        reporting: (groupId) => {
-          const named = (botId: string) => this.groupResponders.personalOf(groupId, botId)
-          return this.reportingLines.of(groupId)?.seats.map(({ botId, channelId, reportsTo, powers }) => {
-            const mousseBotId = named(botId), manager = reportsTo === undefined ? undefined : named(reportsTo)
-            // One that does not run here can't be named in a plan, so no plan from here can change these lines.
-            if (!mousseBotId || (reportsTo !== undefined && !manager)) throw new Error('a bot of the reporting lines does not run here')
-            return { mousseBotId, channelId, ...(manager ? { reportsTo: manager } : {}), ...(powers === 'inherit' ? {} : { powers }) }
-          })
-        },
         sections: setupSections({
           settings: createSettingsSection({ groups: this.groups }),
           access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),
-          reporting: createReportingSection({ reportingLines: this.reportingLines }),
           tools: createToolsSection({ tools: this.channelTools, catalogue: channelToolCatalogue }),
           checkins: createCheckinsSection({ schedules: this.channelSchedules })
         }),
@@ -4780,17 +4706,11 @@ export class MmsProfileServices {
   groupsMovedOn(node: NodeId): boolean {
     if (!this.groupsMark.shared(node)) return false
     this.managedHosted?.heard()
-    void this.reportingElsewhere?.refresh(node)
     this.events.emit({
       channel: 'protocol:event',
       data: { type: 'ui.notify', data: { kind: 'groups.bots', node, profileId: this.profileId } }
     })
     return true
-  }
-
-  /** The Groups can be reached: what their servers have to hold bots to is told or read, for each Group a bot runs in. */
-  private reportingWithServer(): void {
-    for (const groupId of new Set(this.groupResponders.here().map((bot) => bot.groupId))) void this.reportingOnServer.refresh(groupId)
   }
 
   /** This profile deleted or left that Group. */
@@ -4800,8 +4720,6 @@ export class MmsProfileServices {
     this.channelSchedules.left(groupId)
     this.groupSetups?.left(groupId)
     this.groupCreators.left(groupId)
-    this.reportingLines.left(groupId)
-    this.reportingOnServer.left(groupId)
     this.channelReads.left(groupId)
     this.channelTools.deleteGroup(groupId)
     this.managedHosted?.left(groupId)

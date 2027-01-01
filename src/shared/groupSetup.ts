@@ -3,7 +3,7 @@
  * Mousse then does exactly that plan as the owner. The bot never holds a right to change a Group: it can only propose.
  *
  * The plan names things by a `key` of its own (`lead`, `design`), because nothing it makes has an ID before the owner
- * agreed. `GroupSetupSection` is how each part of a setup (channels, reporting, schedules, ...) takes part.
+ * agreed. `GroupSetupSection` is how each part of a setup (channels, tools, schedules, ...) takes part.
  */
 
 /** A name inside one plan. Lower case, digits and dashes, at most 40. Never shown in place of a name. */

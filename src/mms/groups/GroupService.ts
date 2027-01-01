@@ -117,7 +117,7 @@ const PASSABLE: ReadonlySet<string> = new Set([
   'groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.history', 'groups.reactions', 'groups.audience',
   'groups.features', 'groups.watch', 'groups.approvals.list', 'groups.private.list', 'groups.private.channels', 'groups.owner.session',
   'groups.pending.list', 'groups.bots.list', 'groups.bots.pending', 'groups.personal.list', 'groups.requests.list',
-  'groups.roles.list', 'groups.rights.read', 'groups.receipts.list', 'groups.files.read', 'groups.bots.limits.read'
+  'groups.roles.list', 'groups.rights.read', 'groups.receipts.list', 'groups.files.read'
 ])
 /** So many go ahead in a row while others wait. Then the one that waits longest has its turn. */
 const AHEAD = 8
@@ -146,9 +146,6 @@ export type ManagedOp =
   | (typeof MANAGED_OPS)[number]
   | 'groups.account'
   | 'groups.issuers.set'
-  // Which other bots the owner's bots may start. The owner's own operations: no bot key and no window has them.
-  | 'groups.bots.limits.read'
-  | 'groups.bots.limits.set'
   | 'groups.hosted.sync'
   | 'groups.hosted.clear'
   | GroupFileOp

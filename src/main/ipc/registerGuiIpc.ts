@@ -30,7 +30,6 @@ import { ROLLUP_METHODS } from '../../shared/groupRollups'
 import { CHANNEL_SCHEDULE_METHODS } from '../../shared/groupSchedules'
 import { GROUP_CREATOR_METHODS } from '../../shared/groupCreator'
 import { GROUP_HANDOFF_METHODS } from '../../shared/groupHandoffs'
-import { GROUP_REPORTING_METHODS } from '../../shared/groupReporting'
 import { CHANNEL_TOOLS_METHODS } from '../../shared/groupTools'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { GROUPS_COMPUTER_LOCAL_METHODS } from '../../shared/groupsComputerPersonal'
@@ -354,7 +353,6 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...CHANNEL_READ_METHODS,
   ...ROLLUP_METHODS,
   ...CHANNEL_SCHEDULE_METHODS,
-  ...GROUP_REPORTING_METHODS,
   ...GROUP_CREATOR_METHODS,
   ...GROUP_SETUP_METHODS,
   ...CHANNEL_TOOLS_METHODS,

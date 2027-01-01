@@ -19,9 +19,7 @@ export const COMPUTER_GROUP_VERSIONS: Readonly<Record<string, number>> = Object.
 export const COMPUTER_RESPONDER_METHODS = [
   'groups.computer.responders.choices', 'groups.computer.responders.save',
   // A bot that this computer runs already: what it is set to, a change of that, and a pause.
-  'groups.computer.responders.read', 'groups.computer.responders.change', 'groups.computer.responders.pause',
-  // Who reports to whom, as set on this computer. The one that asks only holds its own bots back with it.
-  'groups.computer.responders.reporting'
+  'groups.computer.responders.read', 'groups.computer.responders.change', 'groups.computer.responders.pause'
 ] as const
 export type ComputerResponderMethod = (typeof COMPUTER_RESPONDER_METHODS)[number]
 export const COMPUTER_RESPONDER_VERSIONS: Readonly<Record<string, number>> = Object.freeze(
