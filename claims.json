@@ -55,6 +55,17 @@
       "expiresAt": "2026-12-31T08:09:33.938Z"
     },
     {
+      "task": "issue-4588-parallel-extension",
+      "session": "pc-0db3bc-edb847",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4588-parallel-extension",
+      "paths": [
+        "extensions/mousse.parallel"
+      ],
+      "claimedAt": "2027-01-01T05:41:19.028Z",
+      "expiresAt": "2027-01-01T07:41:19.028Z"
+    },
+    {
       "task": "tinyasr-all-languages",
       "session": "pc-0db3bc-051d51",
       "machine": "pc-0db3bc",
