@@ -536,6 +536,11 @@ export interface BotEngineHost {
    */
   stopThread?(threadId: string, starter: Starter, opts?: { onlyLaunched?: readonly string[]; launchedSince?: string }): Promise<unknown> | void
   /**
+   * Ends what a thread's runtime still runs there, as the end of `stopThread` does, and nothing else: no run is stopped,
+   * no queue held. Absent: nothing is ended.
+   */
+  endCommands?(threadId: string): Promise<unknown>
+  /**
    * Whether private work thread `threadId` of the bot may take other work now: nothing of `runId`, the last dispatch
    * there, still runs, waits, is unsaved or is being stopped, in Mousse or in the agent it ran on. Synchronous, so the
    * caller admits the work in the same step. False also when that can't be told. Absent: no thread takes other work.
@@ -1399,9 +1404,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly permissionSwitches = new Map<string, Map<string, number>>()
   /**
    * Turns this engine stopped because the owner switched "run commands" off for their bot while they held it, by
-   * activation: each goes on in a new turn without it (`advance`), told why.
+   * activation: each goes on in a new turn without it (`advance`), told why, once the cut turn's commands have ended.
    */
-  private readonly switchCuts = new Set<string>()
+  private readonly switchCuts = new Map<string, Promise<void>>()
   /** Activations whose live turn reached the end of its window (`endWindow`): its run's end carries the work on. */
   private readonly windowEnds = new Set<string>()
   /**
@@ -1849,14 +1854,34 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`setPermission`): a runtime opens commands once for the whole turn (Codex runs the commands it trusts without
    * asking, and a command already running runs on), so a refusal at the next call is not enough. The turn ends the way a
    * wall ends a dispatch (its turn and consults are aborted, and the run ends `bot_wall`), and the activation goes on in
-   * a new turn without it once the run has ended (`advance`). The chat line is `setPermission`'s.
+   * a new turn without it once the run has ended (`advance`). The chat line is `setPermission`'s. The abort alone leaves
+   * a command running on Codex, which keeps it in the background: `endCommands` ends those.
    */
   private cutForSwitch(activationId: string, live: LiveDispatch): void {
     const row = this.store.activation(activationId)
     if (!row || row.status !== 'running') return
-    this.switchCuts.add(activationId)
+    this.switchCuts.set(activationId, Promise.resolve())
     live.controller.abort(new BotWallAbort('bot_permission_off'))
     this.changed({ botId: row.botId, activationId })
+  }
+
+  /**
+   * Ends what the bot's turns left running in their runtimes, as a Stop does, when the owner switches commands off or
+   * tightens the sandbox: on every thread of its work (its consults' and subagents' too) whose turn was just cut, or
+   * where none runs now. A turn that holds no commands goes on untouched. The cut work carries on once this is done.
+   */
+  private endCommands(botId: string): void {
+    const runs = this.host.runs()
+    if (!runs || !this.host.endCommands) return
+    const ending: Promise<unknown>[] = []
+    for (const { threadId, role } of this.store.botThreads(botId)) {
+      if (role !== 'activation' && role !== 'subagent' && role !== 'context') continue
+      const running = runs.listRuns(threadId, { limit: 5 }).find((run) => run.status !== 'queued' && !TERMINAL_RUN_STATUSES.has(run.status))
+      if (running && !this.switchCuts.has(this.liveRuns.get(running.runId) ?? '')) continue
+      ending.push(this.host.endCommands(threadId).catch((error: unknown) => console.warn("a bot's commands could not be ended", { botId, threadId, error: error instanceof Error ? error.message : String(error) })))
+    }
+    const ended = Promise.all(ending).then(() => undefined)
+    for (const activationId of this.switchCuts.keys()) if (this.store.activation(activationId)?.botId === botId) this.switchCuts.set(activationId, ended)
   }
 
   // -- Definitions ------------------------------------------------------------------------------
@@ -5891,6 +5916,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
           if (live.powers.shell || [...live.consultPowers.values()].some((powers) => powers.shell)) this.cutForSwitch(activationId, live)
         }
+        this.endCommands(botId)
         // The runner's commands that started under the looser setting stop, and their wake says why (`revoked`); any
         // other stops as before.
         for (const id of fenced.stale) {
@@ -8377,6 +8403,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           stopped = true
         }
       }
+      if (which === 'shell' || full) this.endCommands(botId)
       if (which === 'threads') this.withdrawThreadMessages(botId)
     }
     // Switched on, it says it can again only when it does: one only Allow everything gave, switched on after Allow
@@ -8649,6 +8676,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * first: no result and no continuation passes an unacknowledged unknown call.
    */
   private async advance(activationId: string, text?: string, options: { expectText?: boolean } = {}): Promise<void> {
+    const ending = this.switchCuts.get(activationId)
+    if (ending) await ending
     const row = this.store.activation(activationId)
     if (!row) return
     // The executor hands over what a turn wrote a moment after its run ended. A chat turn moves on once it has: its words

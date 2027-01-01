@@ -136,6 +136,11 @@ export function commandScript(command: string): string {
   return command
 }
 
+/** Whether a process running `other` would be taken for one running `command` (`findCommandProcesses`). */
+export function commandsAlike(command: string, other: string): boolean {
+  return comparable(commandScript(other)).endsWith(comparable(commandScript(command)))
+}
+
 /**
  * The processes below `roots` that run one of `commands`: those whose command line ends with the
  * command's script. Only the topmost match of a branch is returned; killing its tree covers the rest.

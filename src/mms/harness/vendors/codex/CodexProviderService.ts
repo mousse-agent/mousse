@@ -91,7 +91,7 @@ import { normalizePermissionMode, permissionModeAllows, type PermissionMode } fr
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { CODEX_BOT_AGENTS_MD_TEXT, CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
-import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
+import { STOP_GRACE_MS, commandsAlike, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
 import {
   closeEvent,
@@ -106,7 +106,7 @@ import {
   type HelperEnd
 } from './codexActivity'
 import { NativeHelpers, type StrayThread } from './nativeHelpers'
-import { codexRulesFiles, readCodexUserSetup, type CodexUserSetup } from './userSetup'
+import { codexOptionalFeaturesOff, codexRulesFiles, codexSkillsOff, readCodexUserSetup, type CodexUserSetup } from './userSetup'
 import { isMousseTempEntry } from '../../../data/closedPlaces'
 import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './oneShot'
 import { CHATGPT_CODEX_BASE_URL, runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
@@ -722,7 +722,7 @@ export type CodexChatInput = {
    * tool at all while it can't start (or no sandbox is given). A sandbox that fails to start for real is reported to
    * `sandbox.startFailed`.
    */
-  bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox' | 'lane'>>
+  bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox' | 'lane' | 'allSkills'>>
   /** Codex writes no rollout of the thread, and it is not kept to be resumed (`TurnInput.unwritten`). */
   unwritten?: true
   onText: (text: string) => void
@@ -3829,8 +3829,9 @@ export class CodexProviderService {
    * background terminal runs on until the app-server closes, and the app-server serves every thread.
    * The process list is read at once. Once it is read, or once every command ended (at most
    * `STOP_GRACE_MS`), the commands still running are killed: Codex's own end of a command is not
-   * waited for on top of the list. Rejects, naming the command, when one is still running after
-   * that; the caller says so in the thread.
+   * waited for on top of the list. Codex is then told to end what it still runs for those threads
+   * (`cleanCommands`). Rejects, naming the command, when one is still running after that; the caller
+   * says so in the thread.
    */
   async stopThread(threadId: string): Promise<'stopped' | 'not_active'> {
     const mine = () => [...this.runningCommands].filter(([, entry]) => entry.owner === threadId)
@@ -3849,19 +3850,38 @@ export class CodexProviderService {
       if (proven) this.unproven.delete(threadId)
       return 'stopped'
     }
-    const commands = left.map(([, entry]) => entry.command)
+    // One Codex runs every thread's commands: one that another thread runs too can't be told apart in the list, so only
+    // Codex itself ends this thread's.
+    const others = [...this.runningCommands.values()]
+    const commands = left.map(([, entry]) => entry.command).filter((command) => !others.some((other) => commandsAlike(command, other.command)))
     let survivors: Array<{ pid: number; command: string }>
+    let cleaned = false
     try {
       ;({ survivors } = await (this.dependencies.stopCommands ?? stopCommandProcesses)(roots, commands, { list: () => listing }))
     } catch (error) {
       throw new Error(`Codex's ${commands.length === 1 ? 'command' : 'commands'} ${commands.join(', ')} may still be running: ${error instanceof Error ? error.message : String(error)}.`)
+    } finally {
+      cleaned = await this.cleanCommands(new Set(left.map(([key]) => key.slice(0, key.indexOf('\n')))))
     }
+    if (!cleaned && commands.length < left.length) throw new Error(`Codex's ${left.length === 1 ? 'command' : 'commands'} ${left.map(([, entry]) => entry.command).join(', ')} may still be running.`)
     if (survivors.length) {
       const names = survivors.map((entry) => `${entry.command} (process ${entry.pid})`).join(', ')
       throw new Error(`Codex's ${survivors.length === 1 ? 'command' : 'commands'} ${names} could not be stopped and may still be running.`)
     }
-    if (proven) this.unproven.delete(threadId)
+    if (proven && cleaned) this.unproven.delete(threadId)
     return 'stopped'
+  }
+
+  /**
+   * Codex's own end of every command these threads of its still run: it knows each by its process, where the list only
+   * matches by text. It ends the command's process group only, so the trees found in the list are killed first. False
+   * when Codex could not be asked.
+   */
+  private async cleanCommands(codexThreadIds: ReadonlySet<string>): Promise<boolean> {
+    const conn = this.app?.conn
+    if (!conn || conn.signal.aborted) return false
+    const asked = await Promise.allSettled([...codexThreadIds].map((threadId) => conn.request('thread/backgroundTerminals/clean', { threadId }, { timeoutMs: INTERRUPT_TIMEOUT_MS })))
+    return asked.every((answer) => answer.status === 'fulfilled')
   }
 
   /**
@@ -4387,6 +4407,8 @@ export class CodexProviderService {
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
     let botEnvironment: Record<string, unknown> | undefined
+    let botFeaturesOff: Record<string, false> | undefined
+    let botSkillsOff: Record<string, unknown> | undefined
     let botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn), platform: this.dependencies.platform }) : undefined
     if (input.bot) {
       const refuse = (message: string): AppError => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
@@ -4408,6 +4430,17 @@ export class CodexProviderService {
       const features = setup.features
       const processWide = CODEX_BOT_FEATURES_REFUSED.filter((name) => features[name] === true)
       if (processWide.length) throw refuse(codexBotSettingText(processWide))
+      botFeaturesOff = await codexOptionalFeaturesOff(conn, features) ?? undefined
+      signal.throwIfAborted()
+      if (!botFeaturesOff) throw refuse(CODEX_BOT_SETUP_UNREADABLE_TEXT)
+      // Codex names the owner's skills to the model and reads one into the turn, without asking: none of it for a bot
+      // that doesn't hold every skill. Those it was given one by one still come from Mousse's own `skill_load`.
+      if (!input.bot.allSkills) {
+        const off = await codexSkillsOff(conn, cwd)
+        signal.throwIfAborted()
+        if (!off) throw refuse(CODEX_BOT_SETUP_UNREADABLE_TEXT)
+        botSkillsOff = off
+      }
       // The owner's Codex rules decide before any approval, and the app-server can't leave them out of one thread: with
       // the sandbox on, a rule could run a command outside it, so the sandbox is unavailable and the owner gets the card
       // (`codexBotSandboxUnderRules`); with it off they apply as in the owner's own threads. About and the probe read the
@@ -4437,8 +4470,10 @@ export class CodexProviderService {
     }
     const overrides = {
       ...botOverrides,
+      ...botFeaturesOff,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
       ...botEnvironment,
+      ...botSkillsOff,
       // Key by key: the owner's own variables stay, but for a trace of Git set in Codex's settings, which this replaces.
       // A bot gets no trace, and no AGENTS.md of its folders (`CODEX_BOT_AGENTS_MD_TEXT` is for the global one).
       ...(input.bot ? { project_doc_max_bytes: 0 } : Object.fromEntries(Object.entries(threadGitEnv(input.threadId)).map(([name, value]) => [`shell_environment_policy.set.${name}`, value]))),
@@ -4453,9 +4488,9 @@ export class CodexProviderService {
     // Mousse's short-lived folders in the temporary folder are left out of it: one that comes and goes doesn't reopen the
     // thread, and one made after the thread opened stays open to its commands until it reopens (docs/bots.md).
     // The policy a loaded thread was opened with: a change of child policy, permission mode, compaction
-    // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision) or its writable
-    // folders reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
-    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${sha256Hex(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
+    // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision), its writable
+    // folders or the skills kept from it reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
+    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${sha256Hex(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}${botSkillsOff ? `|skills:${sha256Hex(JSON.stringify(botSkillsOff)).slice(0, 16)}` : ''}`
     const params = {
       cwd,
       approvalPolicy: policy.approvalPolicy,
