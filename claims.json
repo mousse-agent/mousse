@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "applet-click-stays-put",
-      "session": "pc-0db3bc-dd13d9",
-      "machine": "pc-0db3bc",
-      "branch": "applet-click-stays-put",
-      "paths": [
-        "src/renderer/components/applets",
-        "src/renderer/components/bots/useBotTranscriptScroll.ts",
-        "src/main/applets",
-        "src/shared/appletDocument.ts",
-        "src/shared/appletRuntime.ts"
-      ],
-      "claimedAt": "2027-01-01T11:44:36.470Z",
-      "expiresAt": "2027-01-01T13:44:36.470Z"
-    },
-    {
       "task": "group-details-and-own-bots",
       "session": "pc-0db3bc-9ebeb6",
       "machine": "pc-0db3bc",
