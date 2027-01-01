@@ -44,7 +44,7 @@ function Details({ person, view, chat, show }: { person: Person; view: GroupView
           <PersonFace person={person} group={group} />
           <div className="bot-about-id">
             <h2 dir="auto" title={name}>{name}</h2>
-            <p className="bot-about-doing">{[OFFICES[role], ...roles, mark && 'ID ' + mark].filter(Boolean).join(' · ')}</p>
+            <p className="bot-about-doing">{[memberId === group.myMemberId && 'You', OFFICES[role], ...roles, mark && 'ID ' + mark].filter(Boolean).join(' · ')}</p>
           </div>
         </header>
         {message && (

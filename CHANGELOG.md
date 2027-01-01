@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Press a name or a picture in a Group and its details open on the right: a person with their role and bots, or a bot with its settings. For your own bot, All settings there opens everything else.
+- Press a name or a picture in a Group and its details open on the right: a person with their role and bots, or a bot with its settings. For your own bot, Open its settings there has everything else.
 - Type @ in a Group to find your own bots that are not in it yet. Pick one and choose who can use it, and it is added and tagged. A bot's whole name typed out now tags it too.
 - When you ask agents to discuss something, each now answers alone first and then reads the others' full answers instead of a summary. Ask for separate answers and they stay separate.
 - The agent you talk to now gets its helpers' answers whole, up to 20,000 characters. Before, it saw only the start of a long one.

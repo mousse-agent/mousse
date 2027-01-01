@@ -1079,6 +1079,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
         setRemoteSent(undefined)
         void useGroupsStore.getState().reread()
         permissionsChanged({ groupId, what: 'audience' })
+        at.added?.(answer.botId)
         onClose()
         return
       }

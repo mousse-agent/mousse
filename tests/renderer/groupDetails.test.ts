@@ -4,8 +4,9 @@
  * and components, with the sample service that gives each person only what is theirs.
  * Inputs: everyone's own and other people's, somebody who left, a bot seen by its owner and by others, one that is in the
  * Group no more, rights given to nobody, a person, a role and everyone, a Group without private conversations, a channel
- * only admins write in, words already in the box, and the panels they take the place of. Then a bot of my own that is not in
- * the Group yet, which the `@` list offers: added, not added after all, and where I can't add one.
+ * only admins write in, words already in the box, a narrow window, and the panels they take the place of with something
+ * changed in them. Then a bot of my own that is not in the Group yet, which the `@` list offers: added, not added after all,
+ * another one added in its place, words written on meanwhile, and where I can't add one.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -32,6 +33,8 @@ let api: ReturnType<typeof atlas>, service: ReturnType<typeof permissions>
 let profile = 0
 const until = (check: () => void) => act(() => vi.waitFor(check))
 const details = () => host.querySelector<HTMLElement>('.group-agent')
+/** A panel, unless it waits under somebody's details. */
+const panel = (selector: string) => host.querySelector<HTMLElement>(`:is(${selector}):not([hidden])`)
 /** What the details say, a line for each part, and the buttons below it in brackets. */
 const says = () => {
   const buttons = [...details()!.querySelectorAll<HTMLElement>('.bot-about-scroll button')].filter((b) => !b.closest('.bot-about-head'))
@@ -112,7 +115,7 @@ it('open from a picture, a name and a chip, and say who that is', async () => {
   await until(() => expect(says()).toEqual(['Leo', 'Member · Finance', '[Message]']))
   // My own: nobody to write to.
   await press(nameOf(LEDGER))
-  expect(says()).toEqual(['Priya', 'Member · Design · Finance'])
+  expect(says()).toEqual(['Priya', 'You · Member · Design · Finance'])
   await press(chip(PRIYA))
   await until(() => expect(says()).toEqual(['Scout', 'Sam’s bot', 'You can use it', '[Can use]']))
   await press(chip(LEDGER))
@@ -122,7 +125,7 @@ it('open from a picture, a name and a chip, and say who that is', async () => {
 it('take the place of Channel info and give it back, and go on from a person to a bot of theirs and to its owner', async () => {
   await start('priya')
   await press(named('Channel info'))
-  const info = () => host.querySelector('aside[aria-label="Channel info"]')
+  const info = () => panel('aside[aria-label="Channel info"]')
   await until(() => expect(named('Ana', info()!)).toBeTruthy())
   await press(named('Ana', info()!))
   expect([says(), info()]).toEqual([['Ana', 'Owner', '[Message]', '[Ledger]'], null])
@@ -140,18 +143,73 @@ it('take the place of Channel info and give it back, and go on from a person to 
 
 it('lie over the replies they were opened from, which are there again after', async () => {
   await start('priya')
-  const replies = () => host.querySelector<HTMLElement>('.group-replies-panel')
+  const replies = () => panel('.group-replies-panel')
+  const also = () => replies()!.querySelector<HTMLInputElement>('.group-also input')!
   await press(named('Reply', row(KIM)))
   await until(() => expect(replies()).toBeTruthy())
+  await press(also())
   await press(replies()!.querySelector<HTMLElement>('.group-row-side button'))
   expect([says()[0], replies()]).toEqual(['Kim', null])
   // Escape is for what can be seen.
   await escape()
+  expect([details(), also().checked]).toEqual([null, true])
+  // The line under the message opens them again from there, and only then closes them.
+  await press(picture(LEO))
+  await press(named('Reply', row(KIM)))
   expect([details(), !!replies()]).toEqual([null, true])
   // Other replies than those that are open take the place of the details.
   await press(picture(LEO))
   await press(named('Reply', row(LEO)))
   await until(() => expect([details(), replies()!.textContent!.includes(LEO)]).toEqual([null, true]))
+})
+
+it('keep what was being changed under them', async () => {
+  await start('ana')
+  await act(async () => useGroupsStore.setState({ edits: new Set(['groups.rename']) }))
+  const change = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const settings = () => panel('.group-settings')
+  await press(named('Group settings'))
+  const name = () => settings()!.querySelector<HTMLInputElement>('[aria-label="Group name"]')!
+  await change(name(), 'Atlas north')
+  await press(named('People & requests', settings()!))
+  await press(named('Leo', settings()!))
+  expect([says()[0], settings(), !!row(KIM)]).toEqual(['Leo', null, true])
+  await press(named('Close Profile', details()!))
+  expect([name().value, host.querySelector('article')]).toEqual(['Atlas north', null])
+})
+
+it('lie over the channel in a narrow window, name the way back, and count nothing there as read', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(560)
+  try {
+    await start('priya')
+    const covered = () => host.querySelector('.group-workspace')!.hasAttribute('data-covered')
+    expect(covered()).toBe(false)
+    const shown = vi.spyOn(useGroupsStore.getState().chat!.history, 'show')
+    await press(picture(KIM))
+    expect([covered(), named('Close Profile', details()!)]).toEqual([true, undefined])
+    expect(shown).not.toHaveBeenCalled()
+    await press(named('Back to #design', details()!))
+    expect([covered(), details()]).toEqual([false, null])
+    // The messages are on screen again only now.
+    expect(shown).toHaveBeenCalledTimes(1)
+  } finally {
+    width.mockRestore()
+  }
+})
+
+it('closes the replies that lie over the box a private message is written in', async () => {
+  await start('priya')
+  await press(named('Reply', row(KIM)))
+  await until(() => expect(panel('.group-replies-panel')).toBeTruthy())
+  await press(picture(LEO))
+  await until(() => expect(says()).toContain('[Message]'))
+  await press(named('Message', details()!))
+  await until(() => expect(document.activeElement).toBe(host.querySelector('textarea[aria-label="Ask privately"]')))
+  expect(host.querySelector('.group-replies-panel')).toBeNull()
 })
 
 it('are not there for somebody who left, and close when somebody leaves or another channel opens', async () => {
@@ -322,9 +380,9 @@ it('open the own settings of a bot of mine on this computer, and say where they 
   personal = [{ botId: 'scout', mousseBotId: 'mine' }]
   await start('sam')
   await press(chip(PRIYA))
-  await until(() => expect(says()).toContain('[All settings]'))
+  await until(() => expect(says()).toContain('[Open its settings]'))
   expect(details()!.textContent).not.toContain('This is your own bot')
-  await press([...details()!.querySelectorAll('button')].find((b) => b.textContent!.startsWith('All settings')))
+  await press([...details()!.querySelectorAll('button')].find((b) => b.textContent!.startsWith('Open its settings')))
   await until(() => expect([useChatsStore.getState().activeBotId, useBotsStore.getState().aboutOpen, details()]).toEqual(['mine', true, null]))
   await act(async () => root.unmount())
   root = createRoot(host)
@@ -332,7 +390,7 @@ it('open the own settings of a bot of mine on this computer, and say where they 
   await start('sam')
   await press(chip(PRIYA))
   await until(() => expect(details()!.textContent).toContain('This is your own bot'))
-  expect(says()).not.toContain('[All settings]')
+  expect(says()).not.toContain('[Open its settings]')
 })
 
 it('say of a bot of the Group that nobody can use it, and to somebody else only that they can’t', async () => {
@@ -375,7 +433,7 @@ it('offer my own bots in the `@` list after those of the Group, and add the one 
   await act(() => useGroupsStore.getState().open('atlas', 'general'))
   await until(() => expect(textbox('Message #general')).toBeTruthy())
   const asked = () => service.calls.filter((c) => c.method === 'groups.personal.list').length
-  await write(textbox('Message #general'), 'Hey')
+  await write(textbox('Message #general'), 'To me@mail.com')
   expect(asked()).toBe(0)
   await write(textbox('Message #general'), ' @')
   const NEW = 'Your bot · not in this Group yet'
@@ -387,14 +445,14 @@ it('offer my own bots in the `@` list after those of the Group, and add the one 
   const enter = () => act(async () => void textbox('Message #general').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
   const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]')
   await enter()
-  // Chosen there already, and not added by the pick alone. What is not added is no more than words.
+  // Chosen there already, and not added by the pick alone. What was typed stays as it is until it is.
   await until(() => expect(named('Add Travel planner', sheet()!)).toHaveProperty('disabled', false))
   expect(sheet()!.textContent).toContain('Finding trips and times that suit me.')
   expect(service.calls.some((c) => c.method === 'groups.personal.add')).toBe(false)
   await press(named('Close', sheet()!))
-  expect([sheet(), textbox('Message #general').value, chips()]).toEqual([null, 'Hey @Travel planner ', []])
+  expect([sheet(), textbox('Message #general').value, chips()]).toEqual([null, 'To me@mail.com @travel p', []])
 
-  await write(textbox('Message #general'), 'or @travel')
+  await write(textbox('Message #general'), ', or @travel')
   await enter()
   await until(() => expect(named('Add Travel planner', sheet()!)).toHaveProperty('disabled', false))
   hold = (method) => {
@@ -406,7 +464,31 @@ it('offer my own bots in the `@` list after those of the Group, and add the one 
   }
   await press(named('Add Travel planner', sheet()!))
   await until(() => expect([sheet(), chips()]).toEqual([null, ['Travel planner']]))
-  expect(textbox('Message #general').value).toBe('Hey @Travel planner or @Travel planner ')
+  // It is named where it was asked for the second time, and nowhere before.
+  expect(textbox('Message #general').value).toBe('To me@mail.com @travel p, or @Travel planner ')
+})
+
+it('name the bot that was added, where it was asked for, also when it is another one or I wrote on', async () => {
+  await start('sam')
+  await act(() => useGroupsStore.getState().open('atlas', 'general'))
+  const box = () => textbox('Message #general')
+  await until(() => expect(box()).toBeTruthy())
+  await write(box(), 'Ask @trav')
+  await until(() => expect(offered()).toHaveLength(1))
+  await act(async () => void box().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]')
+  await until(() => expect(named('Add Travel planner', sheet()!)).toHaveProperty('disabled', false))
+  await press(sheet()!.querySelector<HTMLElement>('[aria-label="Your bot"]'))
+  await press([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent === 'Study notes'))
+  await until(() => expect(named('Add Study notes', sheet()!)).toHaveProperty('disabled', false))
+  const added = api.group.bots
+  await press(named('Add Study notes', sheet()!))
+  await until(() => expect(sheet()).toBeNull())
+  await write(box(), ' about it')
+  expect([box().value, chips()]).toEqual(['Ask @trav about it', []])
+  const { view } = useGroupsStore.getState()
+  await act(async () => useGroupsStore.setState({ view: { ...view!, group: { ...view!.group, bots: [...added, { botId: 'own', name: 'Study notes', ownerMemberId: 'sam', online: true }] }, channel: { ...view!.channel, botIds: [...view!.channel.botIds, 'own'] } } }))
+  await until(() => expect([box().value, chips()]).toEqual(['Ask @Study notes about it', ['Study notes']]))
 })
 
 it('offer none of my bots where I can’t add one', async () => {

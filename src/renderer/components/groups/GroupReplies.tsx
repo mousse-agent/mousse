@@ -25,13 +25,13 @@ import { useSeen } from './useSeen'
 import { useShownChannel } from './useShownChannel'
 
 /** The replies to one message, beside its channel or `over` it. Another channel closes them. What was written stays in their box. */
-export function RepliesPanel({ chat, view, over }: { chat: ProfileChat; view: GroupView; over: boolean }) {
+export function RepliesPanel({ chat, view, over, hidden }: { chat: ProfileChat; view: GroupView; over: boolean; hidden: boolean }) {
   const at = useReplies((s) => s.at)
   const here = at && at.groupId === view.group.groupId && at.channelId === view.channel.channelId
   useEffect(() => {
     if (at && !here) openReplies(undefined)
   }, [at, here])
-  return here ? <Replies key={at.messageId} chat={chat} view={view} at={at} over={over} /> : null
+  return here ? <Replies key={at.messageId} chat={chat} view={view} at={at} over={over} hidden={hidden} /> : null
 }
 
 const NO_PLACE = { place: () => undefined, keepPlace: () => {} }
@@ -48,7 +48,7 @@ function boxLabel(parent: GroupMessage | undefined, { group, channel }: GroupVie
   return 'Reply in #' + channel.name
 }
 
-function Replies({ chat, view, at, over }: { chat: ProfileChat; view: GroupView; at: RepliesAt; over: boolean }) {
+function Replies({ chat, view, at, over, hidden }: { chat: ProfileChat; view: GroupView; at: RepliesAt; over: boolean; hidden: boolean }) {
   const { group, channel } = view
   const { groupId, myMemberId } = group
   const { channelId } = channel
@@ -139,7 +139,7 @@ function Replies({ chat, view, at, over }: { chat: ProfileChat; view: GroupView;
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const count = Math.max(parent?.replies?.count ?? 0, messages?.filter((m) => !m.removed).length ?? 0) + waiting
   return (
-    <aside className="group-details group-replies-panel" aria-label="Replies" onKeyDown={(event) => onPanelEscape(event, () => openReplies(undefined))}>
+    <aside hidden={hidden} className="group-details group-replies-panel" aria-label="Replies" onKeyDown={(event) => onPanelEscape(event, () => openReplies(undefined))}>
       <header>
         <div>
           <h2>Replies</h2>

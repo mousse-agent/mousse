@@ -311,7 +311,7 @@ const SECTIONS: { id: GroupSection; label: string }[] = [
  * Everything about a Group, in place of its messages. Each part only where this person and this connection may (Rule 7).
  * A part that is not shown stays as it is, so what is being changed there is not lost.
  */
-export function GroupSettings({ view }: { view: GroupView }) {
+export function GroupSettings({ view, hidden }: { view: GroupView; hidden: boolean }) {
   const { group, channel } = view
   const state = useGroupsStore()
   const { show, save, online, busy, error, channelError, invitations, requests, transfer, devices } = state
@@ -349,6 +349,7 @@ export function GroupSettings({ view }: { view: GroupView }) {
   return (
     <>
       <aside
+        hidden={hidden}
         className="group-settings"
         aria-label="Group settings"
         onKeyDown={(event) => onPanelEscape(event, () => show(null))}

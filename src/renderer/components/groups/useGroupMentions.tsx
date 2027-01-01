@@ -9,7 +9,7 @@ import { namedLook } from './GroupFace'
 import type { GroupPeople } from './GroupWho'
 import { openBotSheet } from './groupDetails'
 import { parseWireBotLook } from './groupBotLooks'
-import { channelNames, draftMentions, draftNames, draftText, namedId, standingPicks, wordsDraft, type GroupDraft, type GroupEdit, type GroupName } from './groupMentions'
+import { channelNames, draftMentions, draftNames, draftText, namedId, standingPicks, type GroupDraft, type GroupEdit, type GroupName } from './groupMentions'
 import { sameNames } from './sameNames'
 import { canAddBot } from './useGroupResponders'
 
@@ -43,7 +43,7 @@ function likeliest(names: readonly GroupName[], query: string, said: Said): Grou
     .map((row) => row.one)
 }
 
-/** This person's own bots that are not in the Group, for whoever can add one. Asked for once there is an `@` to offer them to. */
+/** This person's own bots that are not in the Group, for whoever can add one. Asked for once somebody is being named. */
 function useBotsToAdd(view: GroupView, wanted: boolean) {
   const { groupId } = view.group
   const can = useOffered(groupId)('groups.personal.add') && canAddBot(view)
@@ -54,12 +54,13 @@ function useBotsToAdd(view: GroupView, wanted: boolean) {
 /**
  * The names of one message box: whom `@` offers there, how a picked name is drawn, and whom the message names. `onlyBots`:
  * a private one, whose readers are named above it. `everyone`: where all of the channel can be called at once. `adds`: where
- * `@` also offers this person's bots that are not in the Group yet. A pick adds one first, and then it is named.
+ * `@` also offers this person's bots that are not in the Group yet. A pick opens the sheet that adds one, and then it is named.
  */
 export function useGroupMentions(view: GroupView, draft: GroupDraft, edit: (text: string, edit: GroupEdit) => void, { onlyBots, everyone, adds, said }: { onlyBots: boolean; everyone: boolean; adds: boolean; said: Said }) {
   const { group } = view
   const text = draftText(draft)
-  const toAdd = useBotsToAdd(view, adds && text.includes('@'))
+  const naming = [...text.matchAll(/(?<![^\s([{"'])@/gu)].some(({ index }) => !draftMentions(draft).some((m) => m.start === index))
+  const toAdd = useBotsToAdd(view, adds && naming)
   const known = useMemo(() => (onlyBots ? new Map([...channelNames(view)].filter(([, one]) => 'botId' in one)) : channelNames(view)), [view, onlyBots])
   const offered = useMemo(
     () => [...known.values()].filter((one) => ('everyone' in one ? everyone && one.everyone === 'channel' : namedId(one) !== group.myMemberId)),
@@ -70,16 +71,24 @@ export function useGroupMentions(view: GroupView, draft: GroupDraft, edit: (text
     () => standingPicks(draft, known).map((pick) => ({ start: pick.start, end: pick.end, draw: (words: string) => <BoxName id={namedId(pick)} group={group} words={words} /> })),
     [draft, known, group]
   )
-  /** Added from this box, and named in it as soon as it is in the channel, where its name still stands. */
-  const [added, setAdded] = useState<string>()
+  /** Added from this box: named in it once it is in the channel, in place of what was typed for it (`words`, at `start`). */
+  const [added, setAdded] = useState<{ id: string; start: number; words: string }>()
+  const there = added && known.get(added.id)
+  const arrived = useMemo(() => {
+    if (!added || !there) return undefined
+    const { id, start } = added
+    // Its name may have been typed out meanwhile. Words that are gone name nobody.
+    const end = ['@' + there.name, added.words]
+      .filter((words) => text.slice(start, start + words.length).toLowerCase() === words.toLowerCase())
+      .map((words) => start + words.length)
+      .find((end) => !/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(end)))
+    return end === undefined ? undefined : { start, end, id, name: there.name }
+  }, [added, there, text])
   useEffect(() => {
-    if (!added || !known.has(added)) return
-    setAdded(undefined)
-    const [pick] = draftMentions(wordsDraft({ text, mentions: [added] }, known.values()))
-    if (pick) edit(text, pick)
-  }, [added, known, text, edit])
+    if (there && !arrived) setAdded(undefined)
+  }, [there, arrived])
   const composer: ComposerNames = {
-    more: toAdd.length,
+    arrived,
     further(text, caret) {
       const index = text.lastIndexOf('@', caret - 1)
       if (index < 0 || caret - index > LONGEST_QUERY || !begins(text, index)) return null
@@ -87,18 +96,20 @@ export function useGroupMentions(view: GroupView, draft: GroupDraft, edit: (text
       const wanted = plain(query)
       return query.includes(' ') && [...offered, ...toAdd].some((one) => plain(one.name).startsWith(wanted)) ? { index, query } : null
     },
-    offer: (query) => [
-      ...likeliest(offered, query, said).map((one): NameRow => {
+    offer: (query) =>
+      likeliest(offered, query, said).map((one): NameRow => {
         const id = namedId(one)
         return { id, name: one.name, description: [about(one, view), marks.get(id)].filter(Boolean).join(' · '), face: 'everyone' in one ? <Users size={14} /> : namedLook(id, group)?.face?.(18) }
       }),
-      ...toAdd.filter((b) => fitOf(b.name, plain(query)) >= 0).map((b): NameRow => ({
+    toAdd: (query) =>
+      toAdd.filter((b) => fitOf(b.name, plain(query)) >= 0).map((b): NameRow => ({
         id: b.mousseBotId,
         name: b.name,
         description: 'Your bot · not in this Group yet',
-        face: <BotFace look={parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK} state="idle" size={18} view="head" still />
-      }))
-    ],
+        face: <BotFace look={parseWireBotLook(b.look) ?? DEFAULT_BOT_LOOK} state="idle" size={18} view="head" still />,
+        adds: ({ start, end }) =>
+          openBotSheet({ groupId: group.groupId, add: true, bot: b.mousseBotId, added: (id) => setAdded({ id, start, words: text.slice(start, end) }) })
+      })),
     typed(text, end) {
       // Whoever writes a whole name thinks that they are told, and that a bot is asked.
       const fits = offered.filter((one) => text.slice(0, end).toLowerCase().endsWith('@' + one.name.toLowerCase()))
@@ -109,8 +120,8 @@ export function useGroupMentions(view: GroupView, draft: GroupDraft, edit: (text
     },
     picked,
     pick(text, { start, end }, id) {
+      setAdded(undefined)
       edit(text, { ...known.get(id), start, end })
-      if (!known.has(id)) openBotSheet({ groupId: group.groupId, add: true, bot: id, added: setAdded })
     }
   }
   return { composer, names: draftNames(draft, known) }

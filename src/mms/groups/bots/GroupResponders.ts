@@ -809,8 +809,9 @@ export class GroupResponders {
     queueMicrotask(() => {
       this.telling = false
       const models = JSON.stringify(this.deps.models.list())
-      const now = new Map([...this.runs.values()].filter(({ kept }) => !kept.personal).map((run) =>
-        [run.kept.botId, { groupId: run.kept.groupId, as: JSON.stringify([this.stateOf(run), run.kept.saves.at(-1)?.opId, models]) }]))
+      // Of a personal one only which bot it is can be read here.
+      const now = new Map([...this.runs.values()].map((run) =>
+        [run.kept.botId, { groupId: run.kept.groupId, as: run.kept.personal?.mousseBotId ?? JSON.stringify([this.stateOf(run), run.kept.saves.at(-1)?.opId, models]) }]))
       const before = this.told
       this.told = now
       const groups = new Set([...before, ...now].flatMap(([botId, { groupId }]) =>

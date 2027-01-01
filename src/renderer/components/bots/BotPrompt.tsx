@@ -19,6 +19,9 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
   />
 }
 
+/** Prompts being written, by `keep`. */
+const unsaved = new Map<string, string>()
+
 /**
  * A bot's prompt, for a personal bot and a Group's: the owner's words on what it does and how it talks, read as a profile
  * section: line breaks kept, a long prompt folded to a few lines with Show more. Edit opens it in place, in the same card:
@@ -26,7 +29,7 @@ export function BotPrompt({ bot }: { bot: BotSummary }) {
  * before the owner's first edit (offered where there is a default, once they edited it). A failed save keeps the editor
  * open with why.
  */
-export function PromptEditor({ name, text: saved, max, empty, edited, locked = false, saveLabel = 'Save', onSave, onReset }: {
+export function PromptEditor({ name, text: saved, max, empty, edited, locked = false, saveLabel = 'Save', keep, onSave, onReset }: {
   name: string
   text: string
   max: number
@@ -36,11 +39,19 @@ export function PromptEditor({ name, text: saved, max, empty, edited, locked = f
   /** Nothing can be changed now: Edit and Save wait. What is being written stays. */
   locked?: boolean
   saveLabel?: string
+  /** What is being written is kept under this while something else takes the editor's place, and is there again after. */
+  keep?: string
   /** Why it was not saved, or nothing. */
   onSave: (text: string) => Promise<string | null | undefined>
   onReset?: () => Promise<string | null | undefined>
 }) {
-  const [draft, setDraft] = useState<string | null>(null)
+  const [draft, write] = useState(() => (keep === undefined ? undefined : unsaved.get(keep)) ?? null)
+  const setDraft = (text: string | null) => {
+    write(text)
+    if (keep === undefined) return
+    if (text === null) unsaved.delete(keep)
+    else unsaved.set(keep, text)
+  }
   const [busy, setBusy] = useState<'save' | 'reset' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState(false)

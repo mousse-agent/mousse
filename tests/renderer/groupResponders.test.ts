@@ -594,6 +594,25 @@ it('keeps a change that was saved when another follows before the bots are read 
   expect(talk().value).toBe('openai/mini')
 })
 
+it('keeps the instructions being written while a person’s details take their place', async () => {
+  notes()
+  await open()
+  await click('Agent settings of Notes')
+  await editInstructions('Half a sentence')
+  const details = (at: Parameters<typeof openBotSheet>[0]) => act(async () => openBotSheet(at))
+  await details({ groupId: 'atlas', memberId: 'jo' })
+  expect(agent()?.querySelector('textarea') ?? null).toBeNull()
+  await details({ groupId: 'atlas', botId: 'notes', page: 'prompt' })
+  await settle()
+  expect(agent()!.querySelector('textarea')!.value).toBe('Half a sentence')
+  await click('Cancel')
+  expect(agent()!.querySelector('textarea')).toBeNull()
+  await details(undefined)
+  await details({ groupId: 'atlas', botId: 'notes', page: 'prompt' })
+  await settle()
+  expect([agent()!.querySelector('textarea'), agent()!.textContent!.includes('Old')]).toEqual([null, true])
+})
+
 /** Notes runs on Studio, which has a model that this computer doesn't. */
 const onStudio = (state: 'ready' | 'paused' = 'ready') => {
   service.state.computers = [{ node: 'studio', name: 'Studio' }]

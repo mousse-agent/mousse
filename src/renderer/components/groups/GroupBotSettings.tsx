@@ -22,6 +22,7 @@ import { useBotElsewhere } from './useBotElsewhere'
 import { RIGHTS_STATUS, STATES } from './GroupResponders'
 import { RemoveFromGroup } from './GroupSettings'
 import { groupBotLook } from './groupBotLooks'
+import { sameNames } from './sameNames'
 import { Who } from './GroupWho'
 import { useBotSettings } from './useBotSettings'
 import { INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
@@ -148,6 +149,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
   const { shown, locked, save } = settings
   const access = useOffered(groupId)('groups.rights.read')
   const use = useWhoCanUse(view, bot.botId)
+  const mark = sameNames(group.bots.map((b) => ({ id: b.botId, name: b.name }))).get(bot.botId)
   /** Picked for a paused bot: saving turns it on again, so that is asked first. */
   const [picked, setPicked] = useState<ResponderModel>()
   const [refused, setRefused] = useState<string>()
@@ -205,6 +207,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
           empty="No instructions yet."
           locked={locked || !shown.model}
           saveLabel={saveLabel}
+          keep={JSON.stringify([groupId, bot.botId])}
           onSave={(instructions) => save({ instructions })}
         />
         <p className="group-agent-note">
@@ -221,6 +224,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
             <h2 title={bot.name}>{bot.name}</h2>
             <p className="bot-about-doing" role="status">
               {settings.saving ? 'Saving…' : mine ? STATES[mine.state].text : <OwnerLine view={view} bot={bot} />}
+              {mark && ` · ID ${mark}`}
             </p>
             {use && <p className="bot-about-doing" role="status">{use}</p>}
           </div>
@@ -312,7 +316,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
         {listed && own && !mine && !itself && <SetElsewhere groupId={groupId} botId={bot.botId} offered={access} elsewhere={elsewhere} />}
         <nav className="bot-about-group bot-about-nav" aria-label={`${bot.name}'s settings`}>
           {shown && <NavRow icon={BookOpen} hue={5} title="Instructions" page="prompt" summary={shown.instructions ? undefined : 'None'} onOpen={() => go('prompt')} />}
-          {itself && <NavRow icon={Settings} hue={4} title="All settings" page="all" summary="Model, instructions, memory" onOpen={() => void openBotSettings(itself)} />}
+          {itself && <NavRow icon={Settings} hue={4} title="Open its settings" leaves summary="Model, instructions, memory" onOpen={() => void openBotSettings(itself)} />}
           {access && <AccessRow groupId={groupId} botId={bot.botId} onOpen={() => go('use')} />}
           {shown?.model && <NavRow icon={Palette} hue={1} title="Appearance" onOpen={() => setLooking(true)} />}
         </nav>
@@ -328,7 +332,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
         <LookDialog look={look} saveLabel={saveLabel} locked={locked} onSave={(next) => save({ look: next })} onClose={() => setLooking(false)} />
       )}
       {removing && (
-        <RemoveFromGroup view={view} removal={{ kind: 'bot.remove', botId: bot.botId }} called={bot.name} onClose={() => setRemoving(false)} />
+        <RemoveFromGroup view={view} removal={{ kind: 'bot.remove', botId: bot.botId }} called={mark ? `${bot.name}, ID ${mark}` : bot.name} onClose={() => setRemoving(false)} />
       )}
     </>
   )

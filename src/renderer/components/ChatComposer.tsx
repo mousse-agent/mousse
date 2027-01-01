@@ -2,7 +2,7 @@ import { searchedFolders, useFilesChanged } from '../lib/filesChanged'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
-import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
+import { File as FileIcon, IconPhoto, MessageSquare, Mic, Plus, RefreshCw, Reply, X } from '../lib/icons'
 import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar'
 import { ComposerLinkPreview } from './LinkPreview'
 import { useLinkPreview, useSettledLink } from '../lib/linkPreviews'
@@ -917,6 +917,8 @@ export function ChatComposer({
   // The text box's value as its own typing last left it; any other `input` was set from outside (a draft, Up, a
   // queued message given back), and its links become chips.
   const nativeValueRef = useRef<string | null>(null)
+  // How often something was typed (or pasted) into the box.
+  const typedRef = useRef(0)
   // A link the last typing may have finished (a space or new line after it), or a drop, to turn into a chip.
   const pendingChipRef = useRef<{ start: number; end: number } | null>(null)
   // True while the composer edits the text box itself, so that edit is not looked at again.
@@ -956,8 +958,9 @@ export function ChatComposer({
     () => (mentionQuery && !picked && groupMentions?.offer(mentionQuery.query)) || [],
     // Only for what is typed: the row under the hand stays that row.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mentionQuery?.index, mentionQuery?.query, picked, groupMentions?.more]
+    [mentionQuery?.index, mentionQuery?.query, picked]
   )
+  const namesToAdd = (mentionQuery && !picked && groupMentions?.toAdd(mentionQuery.query)) || []
   // Models to review with come first, where the thread offers reviews (Favorites and Recent ones before the rest); a
   // model with several accounts opens to them with Right or its chevron, or when the query names one.
   const [modelMentionsOpen, setModelMentionsOpen] = useState<ReadonlySet<string>>(() => new Set())
@@ -971,7 +974,7 @@ export function ChatComposer({
   const mentionItems: ComposerMention[] = [
     ...modelMentions,
     ...botMentions.map((bot) => ({ kind: 'bot' as const, bot })),
-    ...nameMentions.map((row) => ({ kind: 'name' as const, row })),
+    ...[...nameMentions, ...namesToAdd].map((row) => ({ kind: 'name' as const, row })),
     ...fileMentions
   ]
   const mentionFooter = mentionResult?.failed
@@ -1540,9 +1543,11 @@ export function ChatComposer({
   const commitEdit = (edit: { value: string; caret: number }, change = onInputChange) => {
     change(edit.value)
     setCaret(edit.caret, edit.value)
+    const typed = typedRef.current
     requestAnimationFrame(() => {
       const target = composerInputRef.current
-      if (!target) return
+      // Typed on by then: the caret is where that left it.
+      if (!target || typedRef.current !== typed) return
       target.focus()
       target.setSelectionRange(edit.caret, edit.caret)
     })
@@ -1765,11 +1770,41 @@ export function ChatComposer({
   }
 
   // A whole name typed to its end, which the character after it says, is picked as from the list.
-  const nameTyped = ({ inputType, data }: InputEvent, { value, selectionStart }: HTMLTextAreaElement) => {
+  const nameTyped = ({ inputType, data }: InputEvent, node: HTMLTextAreaElement) => {
     if (!groupMentions || !/^insert(Text|LineBreak)$/.test(inputType) || !/^[\s.,;:!?)\]}]$/.test(data ?? '\n')) return
-    const named = groupMentions.typed(value, selectionStart - 1)
-    if (named) commitEdit({ value: `${value.slice(0, named.start)}@${named.name}${value.slice(named.end)}`, caret: selectionStart }, (text) => groupMentions.pick(text, named, named.id))
+    const named = groupMentions.typed(node.value, node.selectionStart - 1)
+    if (!named) return
+    const words = `@${named.name}`
+    // In the box itself, at once: the next letter may be on its way already, and goes where the caret is.
+    if (node.value.slice(named.start, named.end) !== words) {
+      node.setRangeText(words, named.start, named.end, 'preserve')
+      nativeValueRef.current = node.value
+    }
+    groupMentions.pick(node.value, named, named.id)
   }
+
+  // Puts a name in place of `range`, and a space after it unless the text goes on with one.
+  const nameEdit = (range: { start: number; end: number }, name: string) => {
+    const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
+    const next = applyMentionPick(input, { index: range.start, end: range.end }, `@${name}${gap}`)
+    if (input[range.end] === ' ') next.caret++
+    return next
+  }
+
+  // Somebody added from the `@` list is named where that was asked for, as soon as they are there.
+  const arrived = groupMentions?.arrived
+  useEffect(() => {
+    const node = composerInputRef.current
+    if (!arrived || !node) return
+    const next = nameEdit(arrived, arrived.name)
+    const pick = (value: string) => groupMentions?.pick(value, arrived, arrived.id)
+    // Only the box that has the keyboard takes a caret: whoever went on elsewhere stays there.
+    if (document.activeElement !== node) pick(next.value)
+    else commitEdit({ value: next.value, caret: node.selectionStart > arrived.end ? node.selectionStart + next.value.length - input.length : next.caret }, pick)
+    setSuggestionsDismissed(true)
+    // Once for each.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arrived])
 
   // Picks a row of the `@` list. Text from an input method that is still composing is never replaced.
   const pickMention = (item: ComposerMention | undefined) => {
@@ -1810,10 +1845,10 @@ export function ChatComposer({
       return
     }
     if (item.kind === 'name') {
-      const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
-      const next = applyMentionPick(input, range, `@${item.row.name}${gap}`)
-      if (input[range.end] === ' ') next.caret++
-      commitEdit(next, (value) => groupMentions?.pick(value, { start: range.index, end: range.end }, item.row.id))
+      const { row } = item
+      const at = { start: range.index, end: range.end }
+      if (row.adds) row.adds(at)
+      else commitEdit(nameEdit(at, row.name), (value) => groupMentions?.pick(value, at, row.id))
       setSuggestionsDismissed(true)
       setSelectedSuggestion(0)
       return
@@ -2558,6 +2593,7 @@ export function ChatComposer({
             setSelectedSuggestion(0)
             setCaret(readCaret(e.target), e.target.value)
             nativeValueRef.current = e.target.value
+            typedRef.current += 1
             // A space or new line typed after a thread link, or a drop, may make a chip (see the effect above).
             if (!selfEditRef.current) {
               const at = e.target.selectionStart - (typed.data?.length ?? 1)
@@ -2665,7 +2701,7 @@ export function ChatComposer({
               : item.kind === 'bot'
               ? { key: `bot:${item.bot.id}`, content: <BotMentionRow bot={item.bot} query={mentionQuery?.query} /> }
               : item.kind === 'name'
-              ? { key: `name:${item.row.id}`, content: <NamedRow {...item.row} oneLine query={mentionQuery?.query} /> }
+              ? { key: `name:${item.row.id}`, content: <NamedRow {...item.row} adds={!!item.row.adds} oneLine query={mentionQuery?.query} /> }
               : { key: `${item.kind}:${item.path}`, content: <MentionRowContent item={item} /> }
           )}
           selected={selectedSuggestion}
@@ -3033,7 +3069,7 @@ function BotMentionRow({ bot, query = '' }: { bot: TaggableBot; query?: string }
 }
 
 /** A bot, a person or everyone in the `@` list. */
-function NamedRow({ face, name, description, query = '', offline, oneLine }: { face: ReactNode; name: string; description?: string; query?: string; offline?: boolean; oneLine?: boolean }) {
+function NamedRow({ face, name, description, query = '', offline, oneLine, adds }: { face: ReactNode; name: string; description?: string; query?: string; offline?: boolean; oneLine?: boolean; adds?: boolean }) {
   return (
     <span className="composer-suggestion-row" data-offline={offline ? '' : undefined} data-one-line={oneLine ? '' : undefined}>
       <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">{face}</span>
@@ -3041,6 +3077,7 @@ function NamedRow({ face, name, description, query = '', offline, oneLine }: { f
         <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(name, query)} /></span>
         {description ? <span className="composer-command-suggestion-description">{description}</span> : null}
       </span>
+      {adds ? <Plus size={14} strokeWidth={1.8} aria-hidden="true" className="composer-suggestion-adds" /> : null}
     </span>
   )
 }

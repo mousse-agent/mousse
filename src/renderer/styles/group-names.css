@@ -62,11 +62,21 @@
   display: flex;
   transform: translate(-50%, -50%);
 }
+/* A mouse is drawn no smaller than 16px, and the @ it lies over is narrower. */
+.composer-name-face > span:has(> .bot-face) {
+  scale: 0.75;
+}
 .composer-name-face .chat-avatar {
   width: 12px;
   height: 12px;
   font-size: 7.5px;
   line-height: 1;
+}
+/* A pick of this one asks to add it. */
+.composer-suggestion-adds {
+  flex: none;
+  align-self: center;
+  color: var(--text-secondary);
 }
 /* A person has nothing to say beside their name, so every row is one line. */
 .composer-suggestion-row[data-one-line] > .composer-suggestion-text {
