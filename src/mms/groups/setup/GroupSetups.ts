@@ -432,7 +432,7 @@ export class GroupSetups {
     const shown = { ...plan, channels: plan.channels.map((c) => ({ ...c, name: names.channel(c.key) })) }
     // Only the bot that proposed it, when it is in the Group it makes: never one that the plan names for it.
     const creator = this.deps.creators && 'name' in plan.group ? plan.bots.find((bot) => bot.mousseBotId === kept.mousseBotId)?.key : undefined
-    const lines = planLines(shown, kept.groupName, names, sections, kept.there, creator && { key: creator, reads: gave.reads, work: gave.work }, ({ instanceId, model }) => {
+    const lines = planLines(shown, kept.groupName, names, sections, kept.there, creator ? { key: creator, reads: gave.reads, work: gave.work } : undefined, ({ instanceId, model }) => {
       const known = this.deps.models().find((one) => one.instanceId === instanceId && one.model === model)
       if (!known) throw new SetupPlanError(`The model ${model} can't be used for a Group bot here now. group_setup_read lists those that can.`)
       return known.label
