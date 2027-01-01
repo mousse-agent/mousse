@@ -925,7 +925,9 @@ export class MmsProfileServices {
       profileId: this.profileId,
       computerOf: (pairing) => this.netEngine?.computers()?.computerOf(pairing as NodeId)
     })
-    this.applets = new AppletStore(homeDir, id => this.threads.getThreadDir(id))
+    this.applets = new AppletStore(homeDir, id => this.threads.getThreadDir(id), applet => {
+      this.events.emit({ channel: 'protocol:event', data: { type: 'applets.stateSaved', data: applet, threadId: applet.threadId } })
+    })
     this.meetings = new MeetingStore(homeDir, active => {
       this.events.emit({ channel: 'protocol:event', data: { type: 'meetings.activeChanged', data: { active } } })
     })

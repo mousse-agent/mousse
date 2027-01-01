@@ -1,3 +1,4 @@
+import type { ShownApplet } from '../../../shared/applets'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import type { BindPolicy, ProviderSelection } from '../../../shared/harness/types'
@@ -103,6 +104,8 @@ export interface PreparedBotTurn {
   unwritten?: true
   /** The activation's lane: the owner's chat on the home thread, or a run. */
   lane?: BotLane
+  /** A chat turn: the applets its chat shows, oldest first, whichever thread of the bot published them. */
+  chatApplets?(): ShownApplet[]
   /** A chat turn the owner's message (or tapped answer) started: when it was taken. The turn's logged wait counts from it. */
   askedAt?: string
   /** The context pack for this dispatch (bot-context.md §5), placed in the turn's preamble. */

@@ -11,7 +11,7 @@ describe('appletPreviewLaunch', () => {
     ['a packaged daemon', {}, ['--applet-preview-host']],
     ['a development daemon (electron out/cli/index.js service run), with the app\'s script beside its own', { defaultApp: true, argv: ['/dev/electron', '/repo/out/cli/index.js', 'service', 'run'], exists: () => true }, [join('/repo/out', 'main', 'index.js'), '--applet-preview-host']],
     ['a daemon started from the app\'s script (electron out/main/index.js --cli)', { defaultApp: true, argv: ['/dev/electron', '/repo/out/main/index.js', '--cli'] }, ['/repo/out/main/index.js', '--applet-preview-host']],
-    ['a daemon on Linux, display or not', { platform: 'linux' as NodeJS.Platform }, ['--applet-preview-host', '--ozone-platform=headless', '--disable-gpu']]
+    ['a daemon on Linux, display or not', { platform: 'linux' as NodeJS.Platform }, ['--applet-preview-host', '--ozone-platform=headless', '--disable-gpu', '--ozone-override-screen-size=1920,4400']]
   ])('starts %s\'s own binary in preview mode', (_name, overrides, args) => {
     const launch = appletPreviewLaunch({ ...host, ...overrides })
     expect(launch).toMatchObject({ command: '/app/Mousse', args })

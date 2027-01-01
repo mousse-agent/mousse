@@ -2,7 +2,7 @@ import { exportAppletHtml } from '../../shared/appletExport'
 import { appletWebPictures } from '../../shared/appletPictures'
 import type { AppletAppearance } from '../../shared/appletAppearance'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { withFileLock } from '../scheduled/fileLock'
@@ -33,7 +33,9 @@ export class AppletStore {
   private readonly shownPictures = new Map<string, readonly string[]>()
   constructor(
     readonly profileHome: string,
-    private readonly resolveThreadDirectory: (threadId: string) => string
+    private readonly resolveThreadDirectory: (threadId: string) => string,
+    /** Something was saved in an applet, from whichever device. */
+    private readonly onSaved?: (applet: { threadId: string; appletId: string; revisionId: string }) => void
   ) {}
   private directory(threadId: string): string {
     return join(this.resolveThreadDirectory(threadId), 'applets')
@@ -230,14 +232,34 @@ export class AppletStore {
         { mode: 0o600 }
       )
     })
+    this.onSaved?.({ threadId, appletId, revisionId })
   }
   loadState(threadId: string, appletId: string, revisionId: string): unknown {
+    return this.savedState(threadId, appletId, revisionId)?.state ?? null
+  }
+  /** Whether this thread still has that revision of the applet. */
+  holds(threadId: string, reference: Pick<AppletReference, 'appletId' | 'revisionId'>): boolean {
+    try {
+      return existsSync(join(this.directory(threadId), safeId(reference.appletId), `${safeId(reference.revisionId)}.json`))
+    } catch {
+      return false
+    }
+  }
+  /** When something was last saved in the applet, in any of its revisions; undefined when nothing was. */
+  lastSaved(threadId: string, appletId: string): string | undefined {
+    const directory = join(this.directory(threadId), safeId(appletId))
+    if (!existsSync(directory)) return undefined
+    const times = readdirSync(directory).filter((name) => name.endsWith('.state.json')).map((name) => statSync(join(directory, name)).mtimeMs)
+    return times.length ? new Date(Math.max(...times)).toISOString() : undefined
+  }
+  /** What a page of this revision starts from: what was saved in it, or else in the revision before it, and when. */
+  savedState(threadId: string, appletId: string, revisionId: string): { state: unknown; at: string } | undefined {
     let bundle = this.load(threadId, appletId, revisionId)
     const stateVersion = bundle.source.stateVersion
     const visited = new Set<string>()
     while (!visited.has(bundle.revisionId)) {
       visited.add(bundle.revisionId)
-      if (bundle.source.stateVersion !== stateVersion) return null
+      if (bundle.source.stateVersion !== stateVersion) return undefined
       const path = join(
         this.directory(threadId),
         safeId(appletId),
@@ -254,13 +276,13 @@ export class AppletStore {
           saved.stateVersion !== stateVersion ||
           appletJsonBytes(saved.state) > APPLET_STATE_LIMIT
         )
-          return null
-        return saved.state
+          return undefined
+        return { state: saved.state, at: statSync(path).mtime.toISOString() }
       }
-      if (!bundle.previousRevisionId) return null
+      if (!bundle.previousRevisionId) return undefined
       bundle = this.load(threadId, appletId, bundle.previousRevisionId)
     }
-    return null
+    return undefined
   }
 
   /**

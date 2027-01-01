@@ -134,10 +134,10 @@ export function readAppletSource(
       parts: Object.fromEntries(APPLET_PARTS.map((part) => [part, { chars: source[part].length, lines: lineCount(source[part]) }])),
       ...(source.data !== undefined ? { dataChars: JSON.stringify(source.data, null, 2).length } : {}),
       stateVersion: source.stateVersion,
-      hint: 'Read a part with part (and offset/limit for long ones), or find text in it with search.'
+      hint: 'part "screen" shows it as the person left it. For its source, name a part (with offset/limit for long ones), or find text in it with search.'
     }
   }
-  if (!isPart(args.part) && args.part !== 'data') throw new AppletValidationError('part must be html, css, js or data.')
+  if (!isPart(args.part) && args.part !== 'data') throw new AppletValidationError('part must be screen, html, css, js or data.')
   const text = args.part === 'data' ? (source.data === undefined ? '' : JSON.stringify(source.data, null, 2)) : source[args.part]
   if (args.search !== undefined) {
     if (typeof args.search !== 'string' || !args.search) throw new AppletValidationError('search must be non-empty text.')

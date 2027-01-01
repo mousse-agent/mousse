@@ -44,6 +44,10 @@ export interface AppletPreviewRequest {
   frames: AppletPreviewFrameName[]
   /** One of `frames`: return a PNG of the page in that frame too. */
   screenshot?: AppletPreviewFrameName
+  /** What was saved in the applet: the page starts from it, as its card does. */
+  state?: unknown
+  /** Also read each page's visible text and what its fields hold. */
+  text?: true
   /** The pictures from the web the source shows that the daemon read: each address and the file that holds its bytes. */
   pictures?: AppletPreviewPicture[]
 }
@@ -92,6 +96,8 @@ export interface AppletPreviewFrameResult {
   console: string[]
   stopped?: string
   scan?: AppletPreviewScan
+  /** The page's visible text, when the request asked for it. */
+  text?: { text: string; truncated: boolean }
 }
 
 export interface AppletPreviewHostResult {
@@ -290,4 +296,58 @@ export function formatAppletPreview(result: AppletPreviewHostResult, context: { 
   if (text.length <= APPLET_PREVIEW_REPORT_LIMIT) return text
   const kept = text.slice(0, APPLET_PREVIEW_REPORT_LIMIT)
   return `${kept.slice(0, kept.lastIndexOf('\n'))}\n… the rest of the report was cut`
+}
+
+/** Characters of an applet's page text a look returns at most, and of what was saved in it. */
+export const APPLET_LOOK_TEXT_CHARS = 4000
+const LOOK_SAVED_CHARS = 4000
+
+/** An applet as its chat shows it, for a look (`read_applet` with part `screen`). */
+export interface AppletLook {
+  appletId: string
+  title: string
+  /** What was last saved in it, and when; absent when nothing was. */
+  saved?: { state: unknown; at: string }
+  /** Its script calls `saveState`. */
+  saves: boolean
+  /** The other applets the conversation shows, when none was named and the one used last was taken. */
+  others?: ReadonlyArray<{ appletId: string; title: string }>
+}
+
+const APPLET_NAMES = 10
+
+/** Applets by title and id, so a call can name one of them. */
+export function appletNames(applets: ReadonlyArray<{ appletId: string; title: string }>): string {
+  const names = applets.slice(0, APPLET_NAMES).map(({ appletId, title }) => `${JSON.stringify(title)} (${appletId})`)
+  return [...names, ...(applets.length > APPLET_NAMES ? [`${applets.length - APPLET_NAMES} more (read_applet without arguments)`] : [])].join(', ')
+}
+
+/**
+ * What an agent reads when it looks at an applet: whether this is how the person left it, the page's text, what was
+ * saved in it, and what broke. `unavailable`: why this computer could not draw it; what was saved is still there.
+ * `missing`: how many of its pictures from the web are not drawn.
+ */
+export function formatAppletLook(look: AppletLook, seen: { result: AppletPreviewHostResult } | { unavailable: string }, picture: 'asked' | 'unreadable', missing = 0): string {
+  const lines = [`applet ${appletNames([look])}${look.others ? `, the one used last. If they mean another, look at that one by its appletId: ${appletNames(look.others)}` : ''}`]
+  if (look.saved) lines.push(`as the person left it (last saved ${look.saved.at}); anything done since and not saved is not in it`)
+  else if (look.saves) lines.push('as it starts: nothing has been saved in it yet, so nobody has used it, or not far enough to save')
+  else lines.push("as it starts, NOT as the person sees it: this applet never saves what is done in it. Ask them what they see; to be able to see it later, revise it to call saveState after each change and to start from .state")
+  if ('unavailable' in seen) lines.push(`picture: none. ${seen.unavailable}`)
+  else {
+    const frame = seen.result.frames[0]
+    if (frame?.stopped) lines.push(`! ${frame.stopped}`)
+    else if (frame && !frame.ready) lines.push('! the page never reported it was ready')
+    for (const error of frame?.errors ?? []) lines.push(`! error: ${error}`)
+    const text = frame?.text
+    if (text?.text) lines.push('text:', text.text, ...(text.truncated ? ['… the rest of the text was cut'] : []))
+    if (missing) lines.push(`! ${missing} of its pictures from the web could not be read here and are left out; the person may see them`)
+    const image = seen.result.image
+    if (picture === 'unreadable') lines.push('picture: none, this model cannot read images in tool results')
+    else lines.push(image ? `picture: ${image.width}×${image.height}${image.cropped ? `, cut at ${APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT}px` : ''}` : 'picture: none, it could not be taken')
+  }
+  if (look.saved) {
+    const saved = JSON.stringify(look.saved.state) ?? 'null'
+    lines.push(`saved: ${saved.length > LOOK_SAVED_CHARS ? `${saved.slice(0, LOOK_SAVED_CHARS)}… (${saved.length} characters in all)` : saved}`)
+  }
+  return lines.join('\n')
 }

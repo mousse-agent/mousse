@@ -21,6 +21,8 @@ export interface AppletReference {
   title: string
   description: string
 }
+/** An applet a conversation shows, and the thread it was published in, which has its source and what was saved in it. */
+export interface ShownApplet { threadId: string; reference: AppletReference }
 export interface AppletBundle extends AppletReference {
   schemaVersion: 1
   source: AppletSubmission

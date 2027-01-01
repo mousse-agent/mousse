@@ -6,6 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents and bots can now see an applet they made as you left it. Play the sudoku, ask for help, and they look at your board first.
+- An applet you use on your phone goes on where you left it on the computer, and the other way round.
+- When an agent checks how its applet looks before giving it to you, it now gets the picture. On some Linux computers none came.
+- An applet that was open while Mousse's background service restarted saves what you do in it again.
 - Press a name or a picture in a Group and its details open on the right: a person with their role and bots, or a bot with its settings. For your own bot, Open its settings there has everything else.
 - Type @ in a Group to find your own bots that are not in it yet. Pick one and choose who can use it, and it is added and tagged. A bot's whole name typed out now tags it too.
 - When you open or close something in an applet at the end of a chat, what you clicked stays under your pointer, and the applet grows along with it. Before, the whole chat jumped.

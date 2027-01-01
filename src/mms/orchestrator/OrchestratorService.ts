@@ -27,7 +27,8 @@ import { checkHandedFiles } from '../handedFiles/attach'
 import type { HandedFile } from '../../shared/handedFiles'
 import { keepShownPicture } from '../threadFiles/shownPictures'
 import { replyPictureFiles } from '../webPictures/replyWebImage'
-import { APPLETS_PER_MESSAGE, AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
+import { APPLETS_PER_MESSAGE, AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletBundle, type AppletReference, type AppletSubmission, type ShownApplet } from '../../shared/applets'
+import { appletNames } from '../../shared/appletPreview'
 import { appletRevisionFromEdits, readAppletSource } from '../applets/appletSource'
 import { logDebug, logInfo, logWarn } from '../log/diag'
 import { ConversationActionService, assertConversationBoundary } from '../actions/ConversationActionService'
@@ -161,6 +162,7 @@ import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { mousseCallAsksPerson } from '../run/mcp/attachment'
 import { APPLET_GENERATION_GUIDANCE } from '../../shared/appletGuidance'
+import type { SeenApplet } from '../run/mcp/appTools/types'
 import { defaultIntegrationActor } from '../../shared/integrations/actor'
 import { DevGuiTools } from '../devgui/DevGuiTools'
 import { appletPreviewService } from '../applets/preview/AppletPreviewService'
@@ -6247,7 +6249,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: SpokenOn; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; botReplaced?: () => { preamble: string; history: string }; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string>; unheard?: string }
+    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onSeeApplet?: AppToolTurn['onSeeApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: SpokenOn; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; botReplaced?: () => { preamble: string; history: string }; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string>; unheard?: string }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -6279,6 +6281,7 @@ export class OrchestratorService extends EventEmitter {
     const turn = this.appToolTurns.update(registered.runId, {
       ...(input.onPublishApplet ? { onPublishApplet: input.onPublishApplet } : {}),
       ...(input.onReadApplet ? { onReadApplet: input.onReadApplet } : {}),
+      ...(input.onSeeApplet ? { onSeeApplet: input.onSeeApplet } : {}),
       ...(input.onPrepareApplet ? { onPrepareApplet: input.onPrepareApplet } : {}),
       ...(input.onAttachFiles ? { onAttachFiles: input.onAttachFiles } : {}),
       // A spoken turn offers the voice settings tools (`voice_settings_read`, `voice_settings_set`).
@@ -16389,21 +16392,78 @@ export class OrchestratorService extends EventEmitter {
     return validateAppletSubmission(value, { publishing: true })
   }
 
-  /** `read_applet`: a page of a revision this thread shows, by default the newest one it shows. */
-  private readShownApplet(threadId: string, messages: readonly ChatMessage[], args: Record<string, unknown>): Record<string, unknown> {
-    const store = this.appletStore
-    if (!store) throw new Error('Applets are off.')
+  /**
+   * The applets a turn may read, oldest first: those its thread shows, and, when a bot answers in its own chat (`chat`),
+   * those the chat shows from the bot's other threads (its work publishes in threads of its own).
+   */
+  private readableApplets(threadId: string, messages: readonly ChatMessage[], chat?: () => readonly ShownApplet[]): ShownApplet[] {
+    const own = this.shownAppletReferences(messages).map((reference) => ({ threadId, reference }))
+    // One whose thread is gone has no source left.
+    const shown = (chat?.() ?? []).filter((item) => this.appletStore?.holds(item.threadId, item.reference))
+    const inChat = new Set(shown.map((item) => `${item.threadId}/${item.reference.revisionId}`))
+    return [...own.filter((item) => !inChat.has(`${threadId}/${item.reference.revisionId}`)), ...shown]
+  }
+
+  /** The applet of `applets` that `args` names, by default at the newest revision shown. */
+  private namedApplet(applets: readonly ShownApplet[], args: Record<string, unknown>): ShownApplet & { bundle: AppletBundle } {
     const { appletId, revisionId } = args
-    if (typeof appletId !== 'string' || !appletId) throw new AppletValidationError('appletId must name an applet.')
+    if (typeof appletId !== 'string' || !appletId) throw new AppletValidationError('appletId must name an applet. Call read_applet without arguments to list them.')
     if (revisionId !== undefined && typeof revisionId !== 'string') throw new AppletValidationError('revisionId must be text.')
-    const shown = this.shownAppletReferences(messages).filter(reference => reference.appletId === appletId)
-    const reference = revisionId === undefined ? shown.at(-1) : shown.find(candidate => candidate.revisionId === revisionId)
-    if (!reference)
+    const shown = applets.filter(({ reference }) => reference.appletId === appletId)
+    const found = revisionId === undefined ? shown.at(-1) : shown.find(({ reference }) => reference.revisionId === revisionId)
+    const here = found ? '' : appletNames(this.appletsByUse(applets).map((item) => item.reference))
+    if (!found)
       throw new AppletValidationError(revisionId === undefined
-        ? `No applet ${appletId} is shown in this conversation. An applet published in this response can be read once the response completes.`
+        ? `No applet ${appletId} is shown in this conversation.${here ? ` Here: ${here}.` : ''} One published in this response can be read once the response completes.`
         : `Revision ${revisionId} of applet ${appletId} is not shown in this conversation.`)
-    const bundle = store.load(threadId, appletId, reference.revisionId)
-    return { appletId, revisionId: reference.revisionId, title: bundle.title, ...readAppletSource(bundle.source, args) }
+    return { ...found, bundle: this.appletStore!.load(found.threadId, appletId, found.reference.revisionId) }
+  }
+
+  /** `read_applet`: the applets the conversation shows, or a page of one's stored source. */
+  private readShownApplet(threadId: string, applets: readonly ShownApplet[], args: Record<string, unknown>): Record<string, unknown> {
+    if (args.appletId === undefined) return this.listShownApplets(threadId, applets)
+    const { reference, bundle } = this.namedApplet(applets, args)
+    return { appletId: reference.appletId, revisionId: reference.revisionId, title: bundle.title, ...readAppletSource(bundle.source, args) }
+  }
+
+  /** The newest revision shown of each applet: what was saved in last comes first, then the newest. */
+  private appletsByUse(applets: readonly ShownApplet[]): Array<ShownApplet & { lastSaved?: string }> {
+    const latest = new Map<string, ShownApplet>()
+    for (const item of applets) {
+      const key = `${item.threadId}/${item.reference.appletId}`
+      latest.delete(key)
+      latest.set(key, item)
+    }
+    return [...latest.values()].reverse().map((item) => {
+      const lastSaved = this.appletStore!.lastSaved(item.threadId, item.reference.appletId)
+      return { ...item, ...(lastSaved ? { lastSaved } : {}) }
+    }).sort((a, b) => (b.lastSaved ?? '').localeCompare(a.lastSaved ?? ''))
+  }
+
+  private listShownApplets(threadId: string, applets: readonly ShownApplet[]): Record<string, unknown> {
+    const rows = this.appletsByUse(applets).map(({ threadId: from, reference, lastSaved }) => ({
+      appletId: reference.appletId, revisionId: reference.revisionId, title: reference.title, description: reference.description,
+      ...(lastSaved ? { lastSaved } : {}),
+      // Published by other work of the bot: only the thread that published an applet revises it.
+      ...(from === threadId ? {} : { canRevise: false })
+    }))
+    return {
+      applets: rows.slice(0, 20),
+      ...(rows.length > 20 ? { more: rows.length - 20 } : {}),
+      ...(rows.length ? { hint: 'To see one as the person left it, call read_applet with part "screen" and its appletId.' } : {})
+    }
+  }
+
+  /** `read_applet` with part `screen`: the applet and what was saved in it, for the tool to draw. Without an appletId, the one used last. */
+  private seenApplet(applets: readonly ShownApplet[], args: Record<string, unknown>): SeenApplet {
+    const byUse = args.appletId === undefined ? this.appletsByUse(applets) : []
+    if (args.appletId === undefined && !byUse.length) throw new AppletValidationError('No applet is shown in this conversation yet.')
+    const { threadId, reference, bundle } = this.namedApplet(applets, byUse.length ? { appletId: byUse[0]!.reference.appletId } : args)
+    const saved = this.appletStore!.savedState(threadId, reference.appletId, reference.revisionId)
+    return {
+      threadId, source: bundle.source,
+      look: { appletId: reference.appletId, title: bundle.title, saves: bundle.source.js.includes('saveState'), ...(saved ? { saved } : {}), ...(byUse.length > 1 ? { others: byUse.slice(1).map((item) => item.reference) } : {}) }
+    }
   }
 
   private appletCatalogue(): string {
@@ -19490,8 +19550,13 @@ export class OrchestratorService extends EventEmitter {
       }
       const onPublishApplet = this.appletStore ? (value: unknown) => {
         if (stagedApplets.length >= APPLETS_PER_MESSAGE) throw new Error(`A response holds at most ${APPLETS_PER_MESSAGE} applets.`)
-        stagedApplets.push(this.stageableApplet(session.threadId, session.messages, value, stagedApplets))
-        return { title: stagedApplets[stagedApplets.length - 1].title, shows: 'right under this reply' }
+        const applet = this.stageableApplet(session.threadId, session.messages, value, stagedApplets)
+        stagedApplets.push(applet)
+        return {
+          title: applet.title, shows: 'right under this reply',
+          // Told here as well: this is what the model still has before it when the person asks for help with it later.
+          ...(applet.js.includes('saveState') ? { later: 'To see it as the person left it, before you answer about it or help with it: read_applet {"part":"screen"}.' } : {})
+        }
       } : undefined
       // `preview_applet`: the same checks against what this response staged so far, staging nothing.
       const onPrepareApplet = this.appletStore ? (value: unknown) => {
@@ -19512,10 +19577,10 @@ export class OrchestratorService extends EventEmitter {
         attaching = checked.catch(() => undefined)
         return checked
       }
-      // The applets this thread shows, a bot's thread's included.
-      const onReadApplet = this.appletStore
-        ? (args: Record<string, unknown>) => this.readShownApplet(session.threadId, session.messages, args)
-        : undefined
+      // The applets this thread shows, and those of its whole chat for a bot answering there.
+      const readable = () => this.readableApplets(session.threadId, session.messages, opts?.bot?.chatApplets)
+      const onReadApplet = this.appletStore ? (args: Record<string, unknown>) => this.readShownApplet(session.threadId, readable(), args) : undefined
+      const onSeeApplet = this.appletStore ? (args: Record<string, unknown>) => this.seenApplet(readable(), args) : undefined
       const answeredAs = this.answeredAsPreamble && !opts?.bot ? this.threadStore?.getThread(session.threadId)?.answeredAs : undefined
       // Source describes how a message runs and can change on requeue. Only a trusted sender can use kept memory.
       const botPack = answeredAs && displayUserMessage && !reuseLastUser && !turnInput.continuation &&
@@ -19529,7 +19594,7 @@ export class OrchestratorService extends EventEmitter {
       const botPreamble = opts?.bot?.preamble ?? botPack
       // The turn a provider started by itself takes no word of the person's, nor what goes with it.
       const unheard = turnInput.continuation ? '' : this.heardReplies.claim(session.threadId, engineRunId)
-      const app = await this.completeAppTurn(appTurn.turn, { onPublishApplet, onReadApplet, onPrepareApplet, onAttachFiles,
+      const app = await this.completeAppTurn(appTurn.turn, { onPublishApplet, onReadApplet, onSeeApplet, onPrepareApplet, onAttachFiles,
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,

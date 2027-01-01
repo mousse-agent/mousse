@@ -5,9 +5,8 @@ import { inflateSync } from 'node:zlib'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { AppletPreviewService } from '../src/mms/applets/preview/AppletPreviewService'
-import { appletPreviewFlags, formatAppletPreview, type AppletPreviewFrameName, type AppletPreviewHostResult } from '../src/shared/appletPreview'
-import { OFF_THE_DESKTOP } from './support/offTheDesktop'
+import { AppletPreviewService, appletPreviewSwitches } from '../src/mms/applets/preview/AppletPreviewService'
+import { appletPreviewFlags, formatAppletLook, formatAppletPreview, type AppletPreviewFrameName, type AppletPreviewHostResult } from '../src/shared/appletPreview'
 
 /**
  * `preview_applet` end to end below the tool: the daemon's preview service starts the production preview host (the
@@ -23,9 +22,10 @@ beforeAll(async () => {
   await build({ entryPoints: [resolve('tests/fixtures/applet-preview/main.ts')], outfile: entry, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
   const env: NodeJS.ProcessEnv = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
-  // The service starts the binary with this entry for each preview, as the daemon starts `Mousse --applet-preview-host`.
+  // The service starts the binary with this entry for each preview, as the daemon starts `Mousse --applet-preview-host`,
+  // and with the daemon's own switches alone: a screen size only the tests added once hid that no picture could be taken.
   const launch = (command: string, args: string[]) => () => ({ command, args, env })
-  service = new AppletPreviewService(launch(electron as unknown as string, [entry, ...OFF_THE_DESKTOP]), { queueMs: 60_000, deadlineMs: 40_000 })
+  service = new AppletPreviewService(launch(electron as unknown as string, [entry, ...appletPreviewSwitches(process.platform)]), { queueMs: 60_000, deadlineMs: 40_000 })
 }, 60_000)
 
 afterAll(() => {
@@ -111,6 +111,25 @@ it('returns a screenshot of one frame only when asked, and a panel frame keeps i
   // The picture paints the theme's surface behind the page, as the chat shows behind it in the app: no see-through pixel.
   expect(opaque(png)).toBe(true)
   expect(formatAppletPreview(result, { theme: 'dark' })).toContain('panel 440×600: content 940, scrolls inside')
+}, 60_000)
+
+it('draws an applet from what was saved in it, and reads what it shows', async () => {
+  const outcome = await service.preview({
+    source: {
+      html: '<p id="turn"></p><input id="name"><label><input type="checkbox" id="done"> Done</label><svg width="40" height="40"><rect id="piece" width="40" height="40"/></svg>',
+      css: '',
+      js: 'const s=window.mousseApplet.state||{turn:0,name:"",done:false};turn.textContent="Turn "+s.turn;document.getElementById("name").value=s.name;done.checked=s.done;piece.setAttribute("fill",s.turn?"#ff0000":"#0000ff")'
+    },
+    frames: ['chat'], screenshot: 'chat', text: true,
+    state: { turn: 7, name: 'Ada', done: true }
+  })
+  if ('unavailable' in outcome) throw new Error(outcome.unavailable)
+  const report = formatAppletLook({ appletId: 'a1', title: 'Game', saves: true, saved: { state: { turn: 7 }, at: '2027-01-01T10:00:00.000Z' } }, outcome, 'asked')
+  expect(report).toContain('Turn 7')
+  expect(report).toContain('[Ada]')
+  expect(report).toMatch(/\[x\] Done/)
+  expect(outcome.result.image).toMatchObject({ width: 736 })
+  expect(Buffer.from(outcome.result.image!.png, 'base64').length).toBeGreaterThan(1000)
 }, 60_000)
 
 it('stops a page that eats memory, and says the page did it', async () => {

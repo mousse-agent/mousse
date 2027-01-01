@@ -4945,6 +4945,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!this.holdsWorkerTurn(row, dispatch.n)) return refuse('bot_dispatch_unknown', 'This run no longer owns the work thread.')
         return { policy: compiled.policy }
       } } : {}),
+      ...(row.lane === 'chat' && !inGroup ? { chatApplets: () => this.store.chatApplets(row.botId) } : {}),
       ...(ownerMessageKey ? { askedAt: row.createdAt } : {}),
       ...(preamble ? { preamble } : {}),
       ...(spoken ? { spoken: chatSpokenOn(row) } : {}),
