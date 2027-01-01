@@ -403,7 +403,7 @@ says why, and a setup can't have such a summary:
   read, so what the lowest channel reports reaches the highest. Schedules of yours that would sum each other up in
   a circle are refused. Those of another member are not seen, so a circle through theirs is not noticed.
 
-A Group setup can make check-ins and these summaries with the rest of the plan (`src/mms/groups/checkins/section.ts`). They
+A Group setup can make check-ins, and these summaries once they are on, with the rest of the plan (`src/mms/groups/checkins/section.ts`). They
 are ordinary schedules of yours then.
 
 Your right to read and post is checked when it
