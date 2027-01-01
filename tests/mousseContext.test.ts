@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defuse, isMousseContext, message, notice, quoted, relayed, withoutContextTags } from '../src/shared/mousseContext'
+import { defuse, isMousseContext, message, notice, quoted, relayed, withoutAnswerTags } from '../src/shared/mousseContext'
 
 /** Every opening or closing tag of the family a reader could take as real, in any case or spacing. */
 function familyTags(text: string): string[] {
@@ -90,7 +90,9 @@ describe('isMousseContext', () => {
   })
 })
 
-it('the app shows the words of an added answer without the tags around it, and leaves other tags alone', () => {
-  const answer = notice({ kind: 'subagent_result', ref: 'delegation:1' }, ['The last answer of "Neon", word for word.', quoted('Neon', 'Use <div>, not </quoted>.')])
-  expect(withoutContextTags(`Reply to it.\n\n${answer}`)).toBe('Reply to it.\n\nThe last answer of "Neon", word for word.\n\nUse <div>, not ‹/quoted>.\n')
+it('the app shows an added answer without the tags around it, and keeps every tag an agent wrote itself', () => {
+  const own = 'Reply to it. Quote like this:\n\n```\n<quoted from="you">\nhi\n</quoted>\n```'
+  const answer = (name: string) => notice({ kind: 'subagent_result', ref: 'delegation:1' }, [`The last answer of "${name}", word for word.`, quoted(name, 'Use <div>, not </quoted>.')])
+  const shown = (name: string) => `The last answer of "${name}", word for word.\n\nUse <div>, not ‹/quoted>.`
+  expect(withoutAnswerTags([own, answer('Neon'), answer('Astra')].join('\n\n'))).toBe([own, shown('Neon'), shown('Astra')].join('\n\n'))
 })

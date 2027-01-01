@@ -17,7 +17,7 @@ import { hostingTurn } from '../../nativeHelpers'
 import type { RunEngine } from '../../RunEngine'
 import { TERMINAL_RUN_STATUSES, isAgentNoteRow, type AgentActor, type AgentNotePayload, type DelegationRecord, type RunRecord, type ThreadEvent } from '../../types'
 import { carriesOn, handOffOf } from '../../restartContinuation'
-import { INCLUDE_ANSWERS_SCHEMA, includedAnswers } from './delegation'
+import { INCLUDE_ANSWERS_ELSEWHERE, INCLUDE_ANSWERS_SCHEMA, includedAnswers } from './delegation'
 import { familyRelation, threadFamily } from './family'
 import { heldResult, JOINED_NOTE, JOINS_REPLY_NOTE, noteDelivery, noteFrom, noteInboxId, notJoinedNote, postNote, runtimeOwnedResult, type SendDelivery } from './threadNotes'
 import { isAgentMessageHeld } from '../../AgentChains'
@@ -1316,8 +1316,6 @@ const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by
 /** One of the caller's subagents named the way `task_status` and `task_cancel` named it (`toolVariant`). */
 const SUBAGENT_SCHEMA: JsonSchema = { type: 'string', description: 'Instead of threadId: one of your subagents, by its title (or childThreadId, or delegationId).' }
 const DELEGATION_ID_SCHEMA: JsonSchema = { type: 'string', description: 'Instead of threadId: one task of your subagents\', by the delegationId it started with.' }
-/** `includeAnswers` on a message that does not start work on the caller's own subagent: refused, never dropped unsaid. */
-const INCLUDE_ANSWERS_ELSEWHERE = 'includeAnswers goes with work for one of your own subagents. Nothing was sent.'
 /** `thread_wait` with `subagent` or `delegationId`: today's `task_status`. */
 const SUBAGENT_STATUS = 'With subagent or delegationId instead of threadId it does not wait: it returns that subagent task\'s status now (a subagent\'s latest task), with its result once finished (bounded) and, for a task that changed files, workspaceResult: its base and result snapshots, where it worked and the Git state it left. Reading a result acknowledges it. Use it only when a result notice says the result was too long to show; Mousse sends you each result.'
 /** `thread_stop` with `subagent` or `delegationId`: today's `task_cancel`. */
@@ -1714,7 +1712,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       return refused('scope_denied', 'That is not one of the owner\'s bots this computer can reach. Nothing was sent: tell the person instead.', { data: { reason: 'bot_not_found' } })
     if (!tagged.runId && startedByWebhook(ctx))
       return refused('not_granted', `This work was started by a webhook, whose payload comes from outside, so it may message only a bot the person tagged in this thread. ${tagged.name} received nothing: tell the person instead.`, { retry: 'never', data: { reason: 'started_by_webhook' } })
-    for (const key of ['intent', 'runId', 'interrupt', 'attention', 'subagent', 'delegationId', 'expectedRevision', 'queue'] as const)
+    for (const key of ['intent', 'runId', 'interrupt', 'attention', 'subagent', 'delegationId', 'expectedRevision', 'queue', 'includeAnswers'] as const)
       if (args[key] !== undefined) return refused('invalid_arguments', `${key} does not apply to a message to a bot.`)
     if (typeof args.content !== 'string' || !args.content.trim()) return refused('invalid_arguments', 'thread_send requires content')
     const content = args.content.trim()
@@ -4264,7 +4262,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       offered: () => false,
       handler: (args, ctx) => {
         if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('thread_send needs content')
-        if (args.includeAnswers !== undefined) return refused('invalid_arguments', INCLUDE_ANSWERS_ELSEWHERE)
         const threadId = targetThread(args, ctx)
         const own = threadId === ctx.caller.threadId
         const expectedRevision = optionalRevision(args)

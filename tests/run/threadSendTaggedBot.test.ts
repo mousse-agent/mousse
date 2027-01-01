@@ -111,6 +111,9 @@ describe('thread_send to one of the owner\'s bots', () => {
     expect(sent).toMatchObject({ to: 'bot', bot, replayed: false })
     expect(message).toHaveBeenCalledTimes(1)
     expect(message).toHaveBeenCalledWith(botId, 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey: 'thread_send:desk:k1', tagged: true, starter: 'local' })
+    // An option only a subagent takes is refused, never dropped unsaid.
+    expect(await call('thread_send', 'desk', { thread: address, content: 'Reply.', includeAnswers: ['Neon'] })).toMatchObject({ isError: true, text: expect.stringContaining('includeAnswers') })
+    expect(message).toHaveBeenCalledTimes(1)
   })
 
   it.each([

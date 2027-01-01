@@ -99,12 +99,12 @@ export function message(head: { from: string; reply?: MousseReply }, text: strin
   return `<mousse_message from="${attr(head.from) || 'someone'}"${head.reply ? ` reply="${head.reply}"` : ''}>\n${defuse(text)}\n</mousse_message>`
 }
 
-/** The tags around a block, each alone on its line as `notice` and `message` write them. */
-const TAG_LINE = new RegExp(String.raw`^<\/?(?:${TAGS})(?: [^>\n]*)?>\n?`, 'gm')
+/** A subagent's answer as `includeAnswers` adds it to a message: one line of Mousse's, then the answer quoted whole. */
+const ADDED_ANSWER = /^<mousse_notice kind="subagent_result"[^>\n]*>\n([^\n]*)\n\n<quoted from="[^"\n]*">\n([\s\S]*?)\n<\/quoted>\n<\/mousse_notice>$/gm
 
-/** `text` as a person reads it in the app: the words of every block Mousse added, without the tags around them. */
-export function withoutContextTags(text: string): string {
-  return text.replace(TAG_LINE, '')
+/** An agent's message as a person reads it in the app: the answers added to it keep every word and lose their tags. */
+export function withoutAnswerTags(text: string): string {
+  return text.replace(ADDED_ANSWER, '$1\n\n$2')
 }
 
 const CONTEXT_TAG = /^<mousse_(?:notice|message)(?![\w-])/

@@ -12208,9 +12208,9 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * `includeAnswers`: the last finished answer of each named subagent of the caller, whole, as the text that goes after
-   * the prompt. The caller names them and never retypes them, so none is shortened on the way. `receiver`'s own answer
-   * is left out. A name that is not the caller's subagent, or has no finished answer, refuses the call: nothing is sent.
+   * `includeAnswers`: the last finished answer the caller got from each subagent it names, whole, as the text that goes
+   * after the prompt. The caller never retypes them, so none is shortened on the way. One that came in since and waits
+   * for the caller is not it: a fast reply never reaches the others a round early. `receiver`'s own answer is left out. A name that is not the caller's subagent, or has no finished answer, refuses the call: nothing is sent.
    */
   private includedAnswers(parentThreadId: string, refs: readonly string[] | undefined, receiver?: string) {
     const answers = new Map<string, string>()
@@ -12218,9 +12218,10 @@ export class OrchestratorService extends EventEmitter {
       const target = this.resolveSubagentTarget(parentThreadId, ref)
       if (!target.ok) return target
       if (target.childThreadId === receiver) continue
-      const last = this.runEngine.delegations.listForChildThread(target.childThreadId).filter((task) => task.parentThreadId === parentThreadId && task.result).at(-1)
+      const last = this.runEngine.delegations.listForChildThread(target.childThreadId).filter((task) => task.parentThreadId === parentThreadId && task.result &&
+        !this.runEngine.inbox.listForDelegation(task.delegationId).some((row) => row.status === 'pending')).at(-1)
       if (last?.result?.runStatus !== 'completed' || !last.result.text?.trim())
-        return { ok: false as const, refusal: { started: false as const, code: 'no_answer' as const, message: `"${target.title}" has no finished answer to include. Nothing was sent: wait for its answer, or leave it out of includeAnswers.` } }
+        return { ok: false as const, refusal: { started: false as const, code: 'no_answer' as const, message: `"${target.title}" has given you no finished answer yet. Nothing was sent: wait for the notice with its answer, or leave it out of includeAnswers.` } }
       answers.set(target.childThreadId, notice({ kind: 'subagent_result', ref: last.delegationId }, [`The last answer of "${target.title}", word for word.`, quoted(target.title, last.result.text)]))
     }
     return { ok: true as const, text: [...answers.values()].join('\n\n') }

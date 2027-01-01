@@ -101,8 +101,11 @@ export interface DelegationToolHost {
 export const INCLUDE_ANSWERS_SCHEMA = {
   type: 'array',
   items: { type: 'string' },
-  description: 'Your subagents whose last answers this subagent should read, by title (or childThreadId). Mousse adds each after your text, word for word: never copy or summarize an answer yourself. Its own answer is left out.'
+  description: 'Your subagents whose answers this subagent should read, by title (or childThreadId). Mousse adds the last one you got from each after your text, word for word: never copy or summarize an answer yourself. Its own answer is left out.'
 } satisfies JsonSchema
+
+/** `includeAnswers` on a call that does not give one of a thread's own subagents work: refused, never dropped unsaid. */
+export const INCLUDE_ANSWERS_ELSEWHERE = 'includeAnswers goes with work for one of your own subagents. Nothing was sent.'
 
 /** The `includeAnswers` of a call, checked; absent when it names nobody. */
 export function includedAnswers(value: unknown): string[] | undefined {
