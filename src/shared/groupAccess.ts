@@ -18,7 +18,7 @@ export type BotReads = { botId: string; channelId: string; reads: ChannelRead[] 
 
 /** For a local window alone: a bot, an agent's thread and another device can neither see nor change these. */
 export type GroupAccessCalls = {
-  'groups.access.list': [{ groupId: string }, { account: string; bots: BotReads[] }]
+  'groups.access.list': [{ groupId: string }, { account: string; bots: BotReads[]; /** Bots can read other channels here now. Absent: what was approved does nothing yet. */ reading?: true }]
   /** Ends one read at once, also while the Group can't be reached. Only a new card gives it again. */
   'groups.access.revoke': [{ groupId: string; account: string; botId: string; channelId: string }, Record<string, never>]
 }

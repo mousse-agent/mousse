@@ -19,7 +19,7 @@ export type RollupScheduleChange = Omit<ChannelScheduleChange, 'botId' | 'text'>
 export type RollupCalls = {
   'groups.rollups.create': [RollupRequest, Rollup]
   /** Paused and deleted by ID with `groups.schedules.pause` and `groups.schedules.remove`. */
-  'groups.rollups.schedules': [SchedulePlace, { account: string; schedules: RollupSchedule[] }]
+  'groups.rollups.schedules': [SchedulePlace, { account: string; schedules: RollupSchedule[]; /** Summaries of other channels can be posted here now. */ others?: true }]
   'groups.rollups.schedule': [RollupScheduleChange, { id: string }]
 }
 export const ROLLUP_CREATE = 'groups.rollups.create' satisfies keyof RollupCalls
