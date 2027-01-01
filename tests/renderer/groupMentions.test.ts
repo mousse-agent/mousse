@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Naming people, bots and everyone in a Group's message. What goes wrong silently: somebody who thinks they told a person
- * and did not, a bot asked by a name nobody picked, the wrong one of two with one name, and a row of the list that moves
- * under the hand.
+ * or asked a bot and did not, the wrong one of two with one name, and a row of the list that moves under the hand.
  * Inputs: names picked, typed and pasted; in the channel, among replies and in an edit; people who can't read the channel;
  * names with more words, other letters and twice the same; messages that come meanwhile; my name and everyone in them.
  */
@@ -86,15 +85,15 @@ it('goes on through the words of a name', async () => {
   expect(offered()).toEqual([])
 })
 
-it('names a person whose whole name was typed, and never a bot', async () => {
+it('names a person or a bot whose whole name was typed', async () => {
   await open({ bots: [OWL], messages: TALK })
-  await write(box(), '@sam, ask @Owl or @le ')
+  await write(box(), '@sam, ask @owl or @le ')
   expect(box().value).toBe('@Sam, ask @Owl or @le ')
-  expect(named()).toEqual(['Sam'])
+  expect(named()).toEqual(['Sam', 'Owl'])
   await write(box(), '@channel ')
-  expect(named()).toEqual(['Sam', 'channel'])
+  expect(named()).toEqual(['Sam', 'Owl', 'channel'])
   await key(box(), 'Enter')
-  expect(await sent('@Sam, ask @Owl or @le @channel ')).toMatchObject({ mentions: undefined, people: ['sam'], everyone: 'channel' })
+  expect(await sent('@Sam, ask @Owl or @le @channel ')).toMatchObject({ mentions: ['owl'], people: ['sam'], everyone: 'channel' })
 })
 
 it('offers everyone only where all of the channel reads it: not among replies, and not in an edit', async () => {

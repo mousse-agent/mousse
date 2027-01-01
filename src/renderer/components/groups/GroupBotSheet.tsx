@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { create } from 'zustand'
 import type { AbilityRight, BotRights, BotRightsChange, GroupCalendarProvider, GroupPermissionCalls, GroupReceiptLine, GroupRole, RightAgreement, RightHolder } from '../../../shared/groupPermissions'
 import type { GroupComputerAddRequest } from '../../../shared/groupsComputerPersonal'
 import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import { Eye, Lock, Users } from '../../lib/icons'
-import { alikeBotRights, changePermissions, discardPendingBotRights, isRefusal, leftOpen, onPermissionsForgotten, permissionCall, permissionsChanged, saveBotRights, showPermission, useGroupRead, useOffered, usePendingBotRights, type Changed } from '../../stores/groupPermissions'
+import { alikeBotRights, changePermissions, discardPendingBotRights, isRefusal, leftOpen, permissionCall, permissionsChanged, saveBotRights, showPermission, useGroupRead, useOffered, usePendingBotRights, type Changed } from '../../stores/groupPermissions'
 import { useBotsStore } from '../../stores/botsStore'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { Segmented, Switch } from '../settings/SettingsRow'
@@ -21,25 +20,13 @@ import { parseWireBotLook } from './groupBotLooks'
 import { botsElsewhere, computerDisplayNames, elsewhereWords, type ElsewhereState } from './groupBotsElsewhere'
 import { addBotOnComputer, refreshGroupComputers, useGroupComputerBots } from '../../stores/groupComputerBots'
 import { GroupFact } from './GroupPane'
+import { openBotSheet, useBotSheet, useDetails } from './groupDetails'
 import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWords } from './groupNotices'
 import { sameNames } from './sameNames'
 
 /** A page of a bot's Agent settings (`GroupBotSettings`), in place of its list. */
 export type BotPage = 'use' | 'prompt'
-/** The bot whose settings are open, or that one of this person's own is being added: here, or as asked for on their phone. */
-type SheetAt = { groupId: string; botId: string; page?: BotPage } | { groupId: string; add: true } | { groupId: string; reviewId: string }
-export const useBotSheet = create<{ at?: SheetAt; adding?: boolean; addingOn?: string }>(() => ({}))
-export const openBotSheet = (at: SheetAt | undefined) => useBotSheet.setState({ at, adding: false, addingOn: undefined })
-/** Whether a bot's Agent settings are open in this Group. */
-export const useBotSettingsOpen = (groupId: string) => useBotSheet(({ at }) => !!at && 'botId' in at && at.groupId === groupId)
-/** Closes a bot's Agent settings, and nothing that is being added. */
-export function closeBotSettings() {
-  const { at } = useBotSheet.getState()
-  if (at && 'botId' in at) openBotSheet(undefined)
-}
-onPermissionsForgotten(({ account }) => {
-  if (account && useBotSheet.getState().at) openBotSheet(undefined)
-})
+export { openBotSheet, useBotSheet }
 
 const ABOUT_MAX = 2000
 export const privateAnswerNotice = 'If you choose yourself by name, your bot can answer you directly when only you and the bot are in the conversation. Sharing with anyone else needs your OK.'
@@ -830,12 +817,22 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   const online = useGroupsStore((s) => s.online)
   const offers = useOffered(groupId)
   const { value, failed, reload } = useGroupRead('groups.personal.list', offered ? { groupId } : undefined)
-  const { value: listed, reload: readRoles } = useGroupRead('groups.roles.list', offered && offers('groups.roles.list') ? { groupId } : undefined)
+  const { value: listed, failed: unlisted, reload: readRoles } = useGroupRead('groups.roles.list', offered && offers('groups.roles.list') ? { groupId } : undefined)
   const remote = useGroupComputerBots(groupId, spaceId)
   const [left] = useState(() => leftOpen('groups.personal.add', { groupId }))
   const [chosen, setChosen] = useState(left?.mousseBotId ?? '')
   const [snapshotId, setSnapshotId] = useState('')
   const [form, setForm] = useState<Form>()
+  /** The one this was opened for. It is chosen as soon as there is all that a choice is made from. */
+  const [opening, setOpening] = useState(() => {
+    const { at } = useBotSheet.getState()
+    return !left && at && 'add' in at ? at.bot : undefined
+  })
+  if (opening && value && (listed || unlisted || !offers('groups.roles.list'))) {
+    setOpening(undefined)
+    setChosen(opening)
+    setSnapshotId(value.snapshotId)
+  }
   /** Sent, and never answered: it is finished first, exactly as it was sent. */
   const [sent, setSent] = useState<Omit<GroupPermissionCalls['groups.personal.add'][0], 'opId'> | undefined>(left)
   /** Remote add saved on main and awaiting a terminal answer or reconnect retry. */
@@ -1146,6 +1143,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
     }
     void useGroupsStore.getState().reread()
     permissionsChanged({ groupId, what: 'audience' })
+    at.added?.(answer.done.botId)
     if (answer.done.placed === false && answer.done.placement) {
       setSent(undefined)
       return setAdded({ botName, placement: answer.done.placement })
@@ -1200,7 +1198,7 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
             ? `${added.botName} was added, but it isn’t in ${where} yet.`
             : `${added.botName} was added, but it couldn’t be put in ${where}. You can add it there from the channel.`}
         </p>
-      ) : !value && !anyRemote && !remoteNotices.length ? (
+      ) : opening || (!value && !anyRemote && !remoteNotices.length) ? (
         local
       ) : !bots.length && !anyRemote && !remoteNotices.length ? (
         <p>All of your bots are here already.</p>
@@ -1310,8 +1308,9 @@ export function GroupBotSheet({ view }: { view: GroupView }) {
   const adding = useBotSheet((s) => s.adding)
   const offers = useOffered(view.group.groupId)
   const close = useRef(() => openBotSheet(undefined)).current
-  const here = at?.groupId === view.group.groupId ? at : undefined
-  // Another Group is on screen.
+  const details = useDetails(view)
+  const here = at && (at === details || (('add' in at || 'reviewId' in at) && at.groupId === view.group.groupId)) ? at : undefined
+  // Another Group is on screen, or another channel than that of the details.
   useEffect(() => {
     if (at && !here) close()
   }, [at, here, close])

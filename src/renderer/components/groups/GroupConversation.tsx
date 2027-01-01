@@ -480,7 +480,8 @@ export function GroupChatComposer({
   const message = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const draft = draftText(message)
   const reply = draftReply(message)
-  const { composer: groupMentions, names } = useGroupMentions(view, message, (text, edit) => chat.edit(view, text, edit), { onlyBots: closed, everyone, said })
+  const edit = useCallback((text: string, edit: GroupEdit) => chat.edit(view, text, edit), [chat, view])
+  const { composer: groupMentions, names } = useGroupMentions(view, message, edit, { onlyBots: closed, everyone, adds: !closed && !changing, said })
   const before = changing && namesIn(changing)
   const added = before && { bot: names.mentions.some((id) => !before.includes(id)), person: namesIn({ ...names, mentions: [] }).some((id) => !before.includes(id)) }
   // Chosen for one box and one set of readers: sending a key privately says nothing about sending one to the channel.

@@ -956,7 +956,7 @@ export function ChatComposer({
     () => (mentionQuery && !picked && groupMentions?.offer(mentionQuery.query)) || [],
     // Only for what is typed: the row under the hand stays that row.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mentionQuery?.index, mentionQuery?.query, picked]
+    [mentionQuery?.index, mentionQuery?.query, picked, groupMentions?.more]
   )
   // Models to review with come first, where the thread offers reviews (Favorites and Recent ones before the rest); a
   // model with several accounts opens to them with Right or its chevron, or when the query names one.

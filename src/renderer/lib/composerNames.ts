@@ -10,6 +10,8 @@ export type ComposerNames = {
   further(text: string, caret: number): MentionQuery | null
   /** The likeliest first. Asked once for what is typed, so a message that comes meanwhile moves no row. */
   offer(query: string): readonly NameRow[]
+  /** How many names came late. They are offered as soon as they do, after the others. */
+  more: number
   /** Whose whole name ends at `end`, for those who are picked by typing it. A paste names nobody. */
   typed(text: string, end: number): { start: number; end: number; id: string; name: string } | undefined
   /** `draw`: the name as it stands in the box, each letter as wide as the text box has it. */

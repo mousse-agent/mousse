@@ -8,14 +8,15 @@ import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { AudienceLine, useChannelAudience, useServerAway } from './GroupAudience'
 import { because, CANT_CHECK, CHECKING } from './readerWords'
 import { GroupBotSettings } from './GroupBotSettings'
-import { closeBotSettings, GroupBotSheet, useBotSettingsOpen } from './GroupBotSheet'
+import { GroupBotSheet } from './GroupBotSheet'
 import { GroupPhoneBot } from './GroupPhoneBot'
 import { ChannelEditor } from './GroupEditors'
-import { GroupCard } from './GroupCard'
+import { closeDetails, useDetails } from './groupDetails'
 import { whoRow } from './GroupFace'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
 import { GroupBots, useBotSetup } from './GroupResponders'
+import { GroupPerson } from './GroupPerson'
 import { GroupRollup } from './GroupRollup'
 import { GroupSchedules } from './GroupSchedules'
 import { GroupSettings, GroupSwitch } from './GroupSettings'
@@ -238,11 +239,11 @@ function GroupWorkspaceContent({
 }) {
   const { group, channel } = view
   const Icon = channel.isGeneral ? Hash : Lock
-  // A bot's Agent settings take the place of the panel they were opened from, which is there again when they close.
-  const botSettings = useBotSettingsOpen(group.groupId)
-  const settings = panel === 'group' && !botSettings
+  // The details of a person or a bot take the place of what is beside the messages, which is there again when they close.
+  const details = !!useDetails(view)
+  const settings = panel === 'group' && !details
   const show: typeof showPanel = (next) => {
-    closeBotSettings()
+    closeDetails()
     showPanel(next)
   }
   const openSettings = () => {
@@ -262,31 +263,31 @@ function GroupWorkspaceContent({
   const replies = useReplies((s) => s.at)
   // One panel at a time: opening one closes the others.
   useEffect(() => {
-    if (!panel && !botSettings) return
+    if (!panel) return
     openPrivate(undefined)
     openReplies(undefined)
-  }, [panel, botSettings])
+  }, [panel])
   const opened = useRef(panel)
   useEffect(() => {
-    if (opened.current !== panel) closeBotSettings()
+    if (opened.current !== panel) closeDetails()
     opened.current = panel
   }, [panel])
   useEffect(() => {
     if (!at) return
     openReplies(undefined)
-    closeBotSettings()
+    closeDetails()
     showPanel(null)
   }, [at, showPanel])
   useEffect(() => {
     if (!replies) return
     openPrivate(undefined)
-    closeBotSettings()
+    closeDetails()
     showPanel(null)
   }, [replies, showPanel])
   // Without room for both, the replies lie over the channel, which stays where it was.
   const [workspace, setWorkspace] = useState<HTMLElement | null>(null)
   const narrow = useNarrow(workspace, BOTH_PX)
-  const covered = narrow && !!replies
+  const covered = narrow && !!replies && !details
   const message = (id: string) => chat?.history.store.getState().channels.get(chat.key(view))?.copy.messages.get(id)
   const canInviteHere = !!invitations?.allowed(view)
   return (
@@ -296,7 +297,7 @@ function GroupWorkspaceContent({
       aria-label="Chats workspace"
       data-covered={covered || undefined}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !event.defaultPrevented && replies && !(event.target as HTMLElement).closest('[role="dialog"], [role="menu"]')) openReplies(undefined)
+        if (event.key === 'Escape' && !event.defaultPrevented && replies && !details && !(event.target as HTMLElement).closest('[role="dialog"], [role="menu"]')) openReplies(undefined)
       }}
     >
       {/* In place of the messages, which are not read as seen while nobody can see them. What is being written is kept. */}
@@ -333,8 +334,8 @@ function GroupWorkspaceContent({
                 title="Private conversations"
                 aria-disabled={!privately || undefined}
                 aria-label={'Private conversations' + (unread ? `, ${unread} unread` : '')}
-                aria-expanded={!!at}
-                onClick={() => privately && openPrivate(at ? undefined : { groupId: group.groupId, channelId: channel.channelId })}
+                aria-expanded={!!at && !details}
+                onClick={() => privately && openPrivate(at && !details ? undefined : { groupId: group.groupId, channelId: channel.channelId })}
               >
                 <MessageLock size={16} />
                 {unread > 0 && <small aria-hidden="true">{unread}</small>}
@@ -389,16 +390,16 @@ function GroupWorkspaceContent({
         )}
       </section>}
       <GroupBotSettings view={view} />
-      {!botSettings && (panel === 'channel' || panel === 'access') && <InfoPanel view={view} />}
-      {!settings && !botSettings && !panel && chat && <PrivatePanel chat={chat} view={view} message={message} />}
-      {!settings && !botSettings && !panel && chat && <RepliesPanel chat={chat} view={view} over={narrow} />}
+      {chat && <GroupPerson view={view} chat={chat} show={show} />}
+      {!details && (panel === 'channel' || panel === 'access') && <InfoPanel view={view} />}
+      {!settings && !details && !panel && chat && <PrivatePanel chat={chat} view={view} message={message} />}
+      {!settings && !details && !panel && chat && <RepliesPanel chat={chat} view={view} over={narrow} />}
       {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
         <ChannelEditor view={view} creating={false} />
       )}
       {panel === 'invite' && <GroupInvitationDialog view={view} />}
       <GroupBotSheet view={view} />
-      {chat && <GroupCard view={view} chat={chat} show={show} />}
       <GroupPhoneBot view={view} />
     </main>
   )

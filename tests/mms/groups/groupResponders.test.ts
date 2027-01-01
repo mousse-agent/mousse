@@ -577,6 +577,8 @@ it('discovers the same committed personal bot after a lost add, ignoring a previ
   expect(group.windows.size).toBe(0)
   const resumed = open(checked, owner, async () => binding)
   await settled()
+  // The window learns which of this person's bots it is, and nothing else of it.
+  expect(await resumed.list(place)).toMatchObject({ bots: [], personal: [{ botId, mousseBotId: 'local' }] })
   group.mention(botId, ANN, 'first')
   await settled()
   resumed.stop()
