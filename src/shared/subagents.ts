@@ -307,7 +307,7 @@ export interface SubagentNoticeItem {
   title: string | null
   /** The status of the run that produced the result (`completed`, `failed`, ...). */
   runStatus: string
-  /** The whole result is in the notice; otherwise the rest is read with `task_status`. */
+  /** The whole result is in the notice; otherwise the agent reads it with `task_status`. */
   fullyShown: boolean
   /**
    * What the notice says when it is not a task's result: its subagent waits for an answer (`question`), or the task

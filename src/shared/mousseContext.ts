@@ -99,6 +99,14 @@ export function message(head: { from: string; reply?: MousseReply }, text: strin
   return `<mousse_message from="${attr(head.from) || 'someone'}"${head.reply ? ` reply="${head.reply}"` : ''}>\n${defuse(text)}\n</mousse_message>`
 }
 
+/** The tags around a block, each alone on its line as `notice` and `message` write them. */
+const TAG_LINE = new RegExp(String.raw`^<\/?(?:${TAGS})(?: [^>\n]*)?>\n?`, 'gm')
+
+/** `text` as a person reads it in the app: the words of every block Mousse added, without the tags around them. */
+export function withoutContextTags(text: string): string {
+  return text.replace(TAG_LINE, '')
+}
+
 const CONTEXT_TAG = /^<mousse_(?:notice|message)(?![\w-])/
 const CONTEXT_LINE = /^\[Mousse(?:\]| workflow admission\]| references data=")/
 // Exclude retired system headers when compacting stored history so their text cannot become a user directive.

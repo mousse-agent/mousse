@@ -176,6 +176,13 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const sent = JSON.parse((await call('thread_send', { threadId: child.childThreadId, content: 'next step' }, { toolCallId: 'mcp:follow-1' })).text)
       expect(delegation.continueSubagent).toHaveBeenCalledWith({ subagent: child.childThreadId, prompt: 'next step' }, { toolCallId: 'mcp:follow-1' })
       expect(sent).toMatchObject({ threadId: child.childThreadId, runId: 'run:child:2', delivery: 'queued', queued: true, delegationId: 'd2', subagent: true })
+      // Both ways to name the subagent pass on whose answers go with it.
+      for (const named of [{ threadId: child.childThreadId }, { subagent: child.childThreadId }]) {
+        delegation.continueSubagent.mockClear()
+        await call('thread_send', { ...named, content: 'reply', includeAnswers: ['Neon'] })
+        expect(delegation.continueSubagent.mock.calls.map(([input]) => input)).toEqual([{ subagent: child.childThreadId, prompt: 'reply', includeAnswers: ['Neon'] }])
+      }
+      delegation.continueSubagent.mockClear()
       // A refusal (the subagent waits for an answer) comes back as continue_subagent gives it.
       delegation.continueSubagent.mockResolvedValueOnce({ started: false, code: 'needs_answer', message: 'answer it first' })
       expect(JSON.parse((await call('thread_send', { threadId: child.childThreadId, content: 'more' })).text)).toMatchObject({ started: false, code: 'needs_answer' })
@@ -187,7 +194,10 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const error = await denied(call('thread_send', { threadId: theirs.childThreadId, content: 'x' }))
       expect(error!.code).toBe('mousse_scope_denied')
       expect(error!.message).toContain('through its parent')
-      expect(delegation.continueSubagent).toHaveBeenCalledTimes(2)
+      // Answers go only to the caller's own subagents, as work: anywhere else they would be dropped unsaid.
+      for (const args of [{ threadId: theirs.childThreadId }, { threadId: 'target' }, { threadId: 'target', queue: true }, { threadId: 'target', expectedRevision: 'rev-0' }, { threadId: child.childThreadId, intent: 'note' }])
+        expect(await call('thread_send', { ...args, content: 'x', includeAnswers: ['Neon'] }), JSON.stringify(args)).toMatchObject({ isError: true, text: expect.stringContaining('includeAnswers') })
+      expect(delegation.continueSubagent).toHaveBeenCalledTimes(1)
       expect(host.sendToThread).not.toHaveBeenCalled()
     })
 

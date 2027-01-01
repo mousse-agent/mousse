@@ -17,6 +17,7 @@ import { hostingTurn } from '../../nativeHelpers'
 import type { RunEngine } from '../../RunEngine'
 import { TERMINAL_RUN_STATUSES, isAgentNoteRow, type AgentActor, type AgentNotePayload, type DelegationRecord, type RunRecord, type ThreadEvent } from '../../types'
 import { carriesOn, handOffOf } from '../../restartContinuation'
+import { INCLUDE_ANSWERS_SCHEMA, includedAnswers } from './delegation'
 import { familyRelation, threadFamily } from './family'
 import { heldResult, JOINED_NOTE, JOINS_REPLY_NOTE, noteDelivery, noteFrom, noteInboxId, notJoinedNote, postNote, runtimeOwnedResult, type SendDelivery } from './threadNotes'
 import { isAgentMessageHeld } from '../../AgentChains'
@@ -1315,8 +1316,10 @@ const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by
 /** One of the caller's subagents named the way `task_status` and `task_cancel` named it (`toolVariant`). */
 const SUBAGENT_SCHEMA: JsonSchema = { type: 'string', description: 'Instead of threadId: one of your subagents, by its title (or childThreadId, or delegationId).' }
 const DELEGATION_ID_SCHEMA: JsonSchema = { type: 'string', description: 'Instead of threadId: one task of your subagents\', by the delegationId it started with.' }
+/** `includeAnswers` on a message that does not start work on the caller's own subagent: refused, never dropped unsaid. */
+const INCLUDE_ANSWERS_ELSEWHERE = 'includeAnswers goes with work for one of your own subagents. Nothing was sent.'
 /** `thread_wait` with `subagent` or `delegationId`: today's `task_status`. */
-const SUBAGENT_STATUS = 'With subagent or delegationId instead of threadId it does not wait: it returns that subagent task\'s status now (a subagent\'s latest task), with its result once finished (bounded) and, for a task that changed files, workspaceResult: its base and result snapshots, where it worked and the Git state it left. Reading a result acknowledges it. Use it only when a result notice says the result was cut off; Mousse sends you each result.'
+const SUBAGENT_STATUS = 'With subagent or delegationId instead of threadId it does not wait: it returns that subagent task\'s status now (a subagent\'s latest task), with its result once finished (bounded) and, for a task that changed files, workspaceResult: its base and result snapshots, where it worked and the Git state it left. Reading a result acknowledges it. Use it only when a result notice says the result was too long to show; Mousse sends you each result.'
 /** `thread_stop` with `subagent` or `delegationId`: today's `task_cancel`. */
 const SUBAGENT_CANCEL = 'With subagent or delegationId instead of threadId (no runId: your own subagents need none) it cancels that task and everything that subagent delegated, deepest first; a subagent by title cancels all of its open tasks.'
 
@@ -1370,10 +1373,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * nothing twice. Its result reaches the caller as every task's does, so `notify` adds nothing. A refusal (the
    * subagent waits for an answer, the caller is being stopped) comes back as `continue_subagent` gives it.
    */
-  const sendToOwnSubagent = async (threadId: string, content: string, ctx: ToolCallContext, queue?: true): Promise<ToolOutcome> => {
+  const sendToOwnSubagent = async (threadId: string, content: string, ctx: ToolCallContext, options: { queue?: true; includeAnswers?: string[] }): Promise<ToolOutcome> => {
     const delegation = ctx.turn.delegation ?? (ctx.transport === 'mcp' ? host.delegation(ctx.caller) : undefined)
     if (!delegation) return notAvailable('thread_send to a subagent')
-    const followUp = await delegation.continueSubagent({ subagent: threadId, prompt: content, ...(queue ? { queue } : {}) }, { toolCallId: ctx.toolCallId }) as {
+    const followUp = await delegation.continueSubagent({ subagent: threadId, prompt: content, ...options }, { toolCallId: ctx.toolCallId }) as {
       started?: boolean
       delegationId?: string
       childRunId?: string
@@ -3347,6 +3350,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           expectedRevision: { type: 'string', description: 'The queue revision you read (queue_list): the message is added to that thread\'s queue, after what waits there, and is refused if the queue changed since.' },
           subagent: { type: 'string', description: 'Instead of threadId: one of your subagents, by its title (or childThreadId, or delegationId), for work or a note. Work continues on the same thread with the context it has; one that is busy runs it after its current task (status queued; a note changes the task it is doing), and one waiting for an answer returns needs_answer with its question.' },
           content: { type: 'string' },
+          includeAnswers: INCLUDE_ANSWERS_SCHEMA,
           intent: { type: 'string', enum: ['work', 'note'], description: 'work (default): an assignment, which starts a turn or joins the running reply (queue: true: a turn of its own). note: information for the thread, delivered into its running turn.' },
           attention: { type: 'string', enum: ['needed', 'none'], description: 'Notes only. needed (default): an idle thread gets a turn for it. none: it waits for the thread\'s next turn.' },
           runId: { type: 'string', description: 'Notes: the running run to join, as you last read it; needed outside your family. A note that names a run is refused once that run is no longer the thread\'s active run.' },
@@ -3368,6 +3372,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (args.bot !== undefined && !ctx.turn.bot) return sendTaggedBot(args, ctx)
         const threadId = requiredId(args, 'threadId')
         if (args.intent !== undefined && args.intent !== 'work' && args.intent !== 'note') throw new Error('intent must be work or note')
+        const includeAnswers = includedAnswers(args.includeAnswers)
+        if (includeAnswers && (args.intent === 'note' || engine.delegations.getLineage(threadId)?.parentThreadId !== ctx.caller.threadId))
+          return refused('invalid_arguments', INCLUDE_ANSWERS_ELSEWHERE)
         // Work with no saved ask goes only where the turn may act; a saved ask's (or the ask the thread works for) is
         // decided with the ask (`reserveOwnerAsk`).
         // A restart this same turn already admitted there replays below (`restarted`), whatever has opened on the thread since.
@@ -3404,7 +3411,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         // from anyone else in the tree an ordinary message. Outside the tree it is reached through its parent.
         const lineage = engine.delegations.getLineage(threadId)
         if (lineage?.relationship === 'subagent') {
-          if (lineage.parentThreadId === ctx.caller.threadId) return sendToOwnSubagent(threadId, args.content, ctx, args.queue === true ? true : undefined)
+          if (lineage.parentThreadId === ctx.caller.threadId) return sendToOwnSubagent(threadId, args.content, ctx, { ...(args.queue === true ? { queue: true } : {}), ...(includeAnswers ? { includeAnswers } : {}) })
           if (ctx.turn.bot || familyRelation(threadFamily(host, engine), ctx.caller.threadId, threadId) === null)
             throw new McpToolError('mousse_scope_denied', `Thread ${threadId} is a subagent of another tree; it takes work from its own tree, so send it through its parent.`)
         }
@@ -4257,6 +4264,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       offered: () => false,
       handler: (args, ctx) => {
         if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('thread_send needs content')
+        if (args.includeAnswers !== undefined) return refused('invalid_arguments', INCLUDE_ANSWERS_ELSEWHERE)
         const threadId = targetThread(args, ctx)
         const own = threadId === ctx.caller.threadId
         const expectedRevision = optionalRevision(args)

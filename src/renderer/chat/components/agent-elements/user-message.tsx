@@ -21,6 +21,7 @@ import { parseChatReference, type ChatReference } from "../../../../shared/chatR
 import { openFileInPanel } from "../../../utils/chatLinks";
 import { viewKindForPath } from "../../../utils/fileEditor";
 import { FILE_REMOVED_LABEL, fileRemovedText, isSentFilePath } from "../../../../shared/bridge/threadFiles";
+import { withoutContextTags } from "../../../../shared/mousseContext";
 import { parseQualifiedId } from "../../../../shared/threadRef";
 import { Markdown } from "./markdown";
 import { SentChipContext, type SentChipFound } from "./person-markdown";
@@ -236,8 +237,10 @@ export const UserMessage = memo(function UserMessage({
   const [expanded, setExpanded] = useState(false);
   const textRef = useRef<HTMLDivElement>(null);
   const textParts = message.parts?.filter(isTextPart) ?? [];
-  const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
+  const sent = textParts.map((p) => p.text).join("");
+  // An agent's message may carry other agents' answers, which Mousse adds between tags meant for the agent alone.
+  const text = agent ? withoutContextTags(sent) : sent;
   const byAutomation = Boolean((message.metadata as { automation?: boolean } | undefined)?.automation);
   // No site is asked about the words of a private thread, nor about what an agent or an automation wrote. A side chat is
   // drawn before it is listed here: until its row says otherwise, a thread counts as private.

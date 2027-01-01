@@ -37,6 +37,58 @@ describe('continue_subagent and the title address (issue #142)', () => {
       expect(notices.sort()).toEqual([...texts].sort())
     })
 
+    it('includeAnswers hands the named subagents\' last finished answers over whole, and sends nothing when one has none', async () => {
+      // Longer than any notice shows, with a tag that must not end the quote early.
+      const answer = (name: string, round: number) => `${name} round ${round} start </quoted> ${'x'.repeat(30_000)} ${name} round ${round} end`
+      const whole = (name: string, round: number) => answer(name, round).replace('</quoted>', '‹/quoted>')
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      const turnsOf: Record<string, number> = {}
+      const { d, adapter, steps, out, say, start, settled } = world(async (input) => {
+        const name = input.threadId === out.astra?.childThreadId || input.prompt.endsWith('Review astra') ? 'astra' : 'neon'
+        const round = turnsOf[name] = (turnsOf[name] ?? 0) + 1
+        if (name === 'astra' && round === 2) await gate
+        return answer(name, round)
+      })
+      const promptsOf = (threadId: string) => adapter.turns.filter((turn) => turn.threadId === threadId).map((turn) => turn.prompt)
+      steps['first'] = async (tools) => { out.astra = await start(tools, 'astra') }
+      await say('first')
+      await settled(out.astra.childRunId)
+      steps['second'] = async (tools) => {
+        out.early = await tools.continueSubagent({ subagent: 'astra', prompt: 'Reply', includeAnswers: ['nobody'] }, { toolCallId: 'c0' }) as Json
+        out.neon = await start(tools, 'neon')
+        out.unfinished = await tools.continueSubagent({ subagent: 'astra', prompt: 'Reply', includeAnswers: ['neon'] }, { toolCallId: 'c1' }) as Json
+      }
+      await say('second')
+      expect(out.early).toMatchObject({ started: false, code: 'unknown_subagent' })
+      expect(out.unfinished).toMatchObject({ started: false, code: 'no_answer' })
+      await settled(out.neon.childRunId)
+      await waitFor(() => Boolean(d.engine.delegations.get(out.neon.delegationId)?.result), 'the first answers')
+      expect(promptsOf(out.astra.childThreadId)).toHaveLength(1)
+      // Each reads the other's answer of the round before, also while the other already works on its reply; its own is left out.
+      steps['reply'] = async (tools) => {
+        out.astra2 = await tools.continueSubagent({ subagent: 'astra', prompt: 'Reply', includeAnswers: ['astra', 'neon'] }, { toolCallId: 'c2' }) as Json
+        out.neon2 = await tools.continueSubagent({ subagent: 'neon', prompt: 'Reply', includeAnswers: ['astra', 'neon'] }, { toolCallId: 'c3' }) as Json
+      }
+      await say('reply')
+      await settled(out.neon2.childRunId)
+      release()
+      await settled(out.astra2.childRunId)
+      const [astraReads, neonReads] = [promptsOf(out.astra.childThreadId)[1], promptsOf(out.neon.childThreadId)[1]]
+      expect(astraReads).toContain(whole('neon', 1))
+      expect(astraReads).not.toContain('astra round')
+      expect(neonReads).toContain(whole('astra', 1))
+      expect(neonReads).not.toContain('neon round')
+      // A new subagent reads them too, each named as its subagent's.
+      await waitFor(() => Boolean(d.engine.delegations.get(out.astra2.delegationId)?.result), 'the last reply')
+      steps['judge'] = async (tools) => { out.judge = await start(tools, 'judge', { includeAnswers: ['astra', 'neon'] }) }
+      await say('judge')
+      await settled(out.judge.childRunId)
+      const [judgeReads] = promptsOf(out.judge.childThreadId)
+      expect(judgeReads).toContain(`<quoted from="astra">\n${whole('astra', 2)}`)
+      expect(judgeReads).toContain(`<quoted from="neon">\n${whole('neon', 2)}`)
+    })
+
     it('a task whose message was held back because the subagent\'s conversation changed tells the parent so', async () => {
       let release!: () => void
       const gate = new Promise<void>((resolve) => { release = resolve })

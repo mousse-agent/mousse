@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - When you ask agents to discuss something, each now answers alone first and then reads the others' full answers instead of a summary. Ask for separate answers and they stay separate.
+- The agent you talk to now gets its helpers' answers whole, up to 20,000 characters. Before, it saw only the start of a long one.
 - People in Groups now have their picture. The one of your Mousse ID is there by itself, and on your own card you can choose another one for one Group.
 - In the sidebar the name of a channel now has the whole row. Its info button shows on the row you point at.
 - Photos in Groups have round corners on every side, and a press beside a wide photo no longer opens it.

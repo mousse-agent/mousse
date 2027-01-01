@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defuse, isMousseContext, message, notice, quoted, relayed } from '../src/shared/mousseContext'
+import { defuse, isMousseContext, message, notice, quoted, relayed, withoutContextTags } from '../src/shared/mousseContext'
 
 /** Every opening or closing tag of the family a reader could take as real, in any case or spacing. */
 function familyTags(text: string): string[] {
@@ -88,4 +88,9 @@ describe('isMousseContext', () => {
   it.each(rows)('%j → %s', (text, expected) => {
     expect(isMousseContext(text)).toBe(expected)
   })
+})
+
+it('the app shows the words of an added answer without the tags around it, and leaves other tags alone', () => {
+  const answer = notice({ kind: 'subagent_result', ref: 'delegation:1' }, ['The last answer of "Neon", word for word.', quoted('Neon', 'Use <div>, not </quoted>.')])
+  expect(withoutContextTags(`Reply to it.\n\n${answer}`)).toBe('Reply to it.\n\nThe last answer of "Neon", word for word.\n\nUse <div>, not ‹/quoted>.\n')
 })
