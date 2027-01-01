@@ -5,6 +5,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { dialog, shell, type BrowserWindow } from 'electron'
 import { FILES_REMOVED_MARK, THREAD_SENT_FILES_FOLDER } from '../shared/bridge/threadFiles'
 import type { LocalFilePreview } from '../shared/filePreview'
+import type { FileStart } from '../shared/fileStart'
+import { fileStart } from '../mms/files/fileStart'
 
 /**
  * A file or folder of this computer that the window names by its path (a bot's file chip or picture): shown selected
@@ -74,11 +76,19 @@ export async function saveFileCopy(path: unknown, window: BrowserWindow | null, 
   return picked.filePath
 }
 
-/** A file's size and write time, for a preview that is read again only when the file changed. */
-export async function localFileStamp(path: unknown): Promise<{ size: number; mtimeMs: number }> {
+/** A file's size and write time, for a preview that is read again only when the file changed; asked, also how it starts. */
+export async function localFileStamp(path: unknown, start: unknown = false): Promise<{ size: number; mtimeMs: number; start?: FileStart }> {
   const file = await assertLocalFile(path)
   const info = await stat(file)
-  return { size: info.size, mtimeMs: info.mtimeMs }
+  const stamp = { size: info.size, mtimeMs: info.mtimeMs }
+  if (start !== true) return stamp
+  const handle = await open(file, 'r')
+  try {
+    const words = await fileStart(handle, basename(file), info.size)
+    return { ...stamp, ...(words ? { start: words } : {}) }
+  } finally {
+    await handle.close()
+  }
 }
 
 /** Whether a file a person sent, kept with its thread at `path`, is gone because it was removed to free space (`archivedFiles.ts`). */

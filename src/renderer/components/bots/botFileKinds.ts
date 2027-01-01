@@ -2,8 +2,8 @@ import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { isImageFile } from '../../../shared/replyImages'
 
 /**
- * How a bot chat shows a file that is not a picture: a video plays in place, a sound in a small player, a PDF as a card
- * with its first page, anything else as a chip with its type's icon and size. Pure: nothing is read here.
+ * What a file of a bot chat that is not a picture is, which its card (`BotFilePreviews.tsx`) shows by. Pure: nothing is
+ * read here.
  */
 
 export type BotFileKind = 'video' | 'audio' | 'pdf' | 'other'
@@ -13,7 +13,7 @@ const AUDIO = new Set(['mp3', 'm4a', 'wav', 'ogg', 'opus'])
 
 const extensionOf = (name: string) => /\.([a-z0-9]+)$/i.exec(name.trim())?.[1]?.toLowerCase() ?? ''
 
-/** What a file shows as, by its name. HTML and SVG are never previewed in place: they are chips. */
+/** What a file shows as, by its name. */
 export function botFileKind(name: string): BotFileKind {
   const extension = extensionOf(name)
   if (VIDEO.has(extension)) return 'video'
@@ -25,10 +25,11 @@ export function botFileKind(name: string): BotFileKind {
 /** What a shown file is, by its path (or place) when it has one: the words may name it anything ("the clip"). */
 export const shownFileKind = (file: Pick<BotShownFile, 'name' | 'path' | 'remote'>): BotFileKind => botFileKind(file.path || file.remote || file.name)
 
-/** Above this size a video's first frame or a PDF's first page is drawn only when asked (Load preview). */
-export const LARGE_PREVIEW_BYTES = 200 * 1024 * 1024
-/** The largest PDF whose first page is drawn at all: it is read whole (the Files panel's read limit). */
-export const PDF_READ_MAX_BYTES = 100 * 1024 * 1024
+/**
+ * The largest PDF or video drawn on its card: a PDF is read whole for its first page, a video only as far as its first
+ * frame.
+ */
+export const drawnUpTo = (kind: 'pdf' | 'video'): number => (kind === 'pdf' ? 30 : 200) * 1024 * 1024
 
 /** One file a message shows: its name, its path here (empty until a copy is read), its place on a bot's computer. */
 export type BotShownFile = { name: string; path: string; remote?: string }
@@ -44,7 +45,7 @@ export function botFileKey(file: Pick<BotShownFile, 'path' | 'remote'>): string 
 }
 
 /**
- * The files of a message that show as previews or chips, not pictures: the ones its words show (`fromWords`, a bot's
+ * The files of a message that show as cards, not pictures: the ones its words show (`fromWords`, a bot's
  * `![clip](/…/clip.mp4)`) first, then its attached files, each once. A file shown in the words and also attached shows
  * once, where the words put it; the same file attached twice shows once.
  */
@@ -66,20 +67,20 @@ export function previewFiles(fromWords: readonly BotShownFile[], attachments: No
   return files
 }
 
-/** The first message showing a previewed file: its id and when it was sent. */
+/** The first message showing a video: its id and when it was sent. */
 export type FirstPreview = { id: string; at: string }
 
 /**
- * Where each previewed file (a video, a sound, a PDF) first shows among the chat's loaded messages, in order: by its
- * key (`botFileKey`), the first message showing it. A later message showing the same file links to that one ("Same
- * file as above") instead of drawing a second big preview, unless the file changed after that message was sent
- * (`changedSince`). A chip (any other file) always shows.
+ * Where each video first shows among the chat's loaded messages, in order: by its key (`botFileKey`), the first message
+ * showing it. A later message showing the same one alone links to that one ("Same file as above") instead of showing it
+ * large again, unless the file changed after that message was sent (`changedSince`). Any other file is a small card and
+ * always shows.
  */
 export function firstPreviews(messages: ReadonlyArray<{ id: string; at: string; files: readonly BotShownFile[] }>): ReadonlyMap<string, FirstPreview> {
   const first = new Map<string, FirstPreview>()
   for (const message of messages) {
     for (const file of message.files) {
-      if ((!file.path && !file.remote) || shownFileKind(file) === 'other') continue
+      if ((!file.path && !file.remote) || shownFileKind(file) !== 'video') continue
       const key = botFileKey(file)
       if (!first.has(key)) first.set(key, { id: message.id, at: message.at })
     }

@@ -9,6 +9,8 @@ import { useEffect, useState } from 'react'
 
 /** How far outside the scrolled view a picture already counts as near: about two screens of chat. */
 export const NEAR_VIEWPORT_MARGIN_PX = 1200
+/** In a row that scrolls sideways in that list, what is this close past its edge counts as near too. */
+const ROW_MARGIN = '0px 400px'
 
 /** The nearest ancestor that scrolls `element` (the chat's list); null for the window. */
 function scrollerOf(element: HTMLElement): HTMLElement | null {
@@ -24,7 +26,7 @@ export function useNearViewport(element: HTMLElement | null, margin = NEAR_VIEWP
   useEffect(() => {
     if (!leaves || !element || typeof IntersectionObserver === 'undefined') return
     // With `leaves`, near turns false once scrolled away and true again when scrolled back.
-    const observer = new IntersectionObserver((entries) => setNear(entries.at(-1)!.isIntersecting), { root: scrollerOf(element), rootMargin: `${margin}px 0px` })
+    const observer = new IntersectionObserver((entries) => setNear(entries.at(-1)!.isIntersecting), { root: scrollerOf(element), rootMargin: `${margin}px 0px`, scrollMargin: ROW_MARGIN } as IntersectionObserverInit)
     observer.observe(element)
     return () => observer.disconnect()
   }, [element, margin, leaves])
@@ -39,7 +41,7 @@ export function useNearViewport(element: HTMLElement | null, margin = NEAR_VIEWP
         setNear(true)
         observer.disconnect()
       }
-    }, { root: scrollerOf(element), rootMargin: `${margin}px 0px` })
+    }, { root: scrollerOf(element), rootMargin: `${margin}px 0px`, scrollMargin: ROW_MARGIN } as IntersectionObserverInit)
     observer.observe(element)
     return () => observer.disconnect()
   }, [element, near, margin, leaves])

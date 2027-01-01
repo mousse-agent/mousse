@@ -6,6 +6,10 @@
 
 import { ROUTED_STAGE_CALLER_BYTES } from '../../bridge/routed'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from './methods'
+import type { FileStart } from '../../fileStart'
+
+/** What a window is told of a file of a bot of another computer before it is copied here (`bots.remote.fileInfo`). */
+export interface RemoteBotFileInfo { size: number; start?: FileStart }
 
 /**
  * The largest file a computer from before `BOT_LARGE_SEND_VERSION` / `BOT_LARGE_FILE_VERSION` takes from another

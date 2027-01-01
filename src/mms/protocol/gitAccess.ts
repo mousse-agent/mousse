@@ -72,6 +72,7 @@ export const GIT_ACCESS = {
   'bots.focus': 'none',
   'bots.remote.list': 'none',
   'bots.remote.file': 'none',
+  'bots.remote.fileInfo': 'none',
   'bots.remote.files': 'none',
   'threads.remote.browserView': 'none',
   'threads.remote.browserControl': 'none',

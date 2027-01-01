@@ -310,6 +310,7 @@ export const PROTOCOL_METHODS = [
   'bots.focus',
   'bots.remote.list',
   'bots.remote.file',
+  'bots.remote.fileInfo',
   'bots.remote.files',
   'threads.remote.browserView',
   'threads.remote.browserControl',

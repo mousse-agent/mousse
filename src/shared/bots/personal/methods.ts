@@ -1,5 +1,5 @@
 import type { PictureInfo } from '../../pictureInfo'
-import type { BotFolderListing } from './remoteFiles'
+import type { BotFolderListing, RemoteBotFileInfo } from './remoteFiles'
 import type { BotTelling } from './telling'
 import type { BotCustomSlot, BotModelPick, BotModelSlotKey, BotModelSlots, BotPickCredential, BotSchedule } from './definition'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from './chat'
@@ -491,7 +491,7 @@ export interface BotsPersonalV2EventData {
  * (`path`, '' for the folder itself), for its side panel's Files. Calls about one of those bots are the usual bot methods with its qualified id, routed to
  * its computer.
  */
-export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.files', 'bots.remote.webPicture', 'bots.remote.browserView', 'bots.remote.browserControl', 'bots.transfer'] as const
+export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.fileInfo', 'bots.remote.files', 'bots.remote.webPicture', 'bots.remote.browserView', 'bots.remote.browserControl', 'bots.transfer'] as const
 /**
  * An applet such a bot's message shows (`bots.remote.applet`), read there for the app's main process to run in its
  * applet frame (or the copy here, read-only, while that computer is away), and its state saved there
@@ -520,6 +520,8 @@ export interface BotsElsewhereApi {
   'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[]; unavailable?: true } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
   'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number; messageId?: string }; result: { path: string; name: string; size: number; info?: PictureInfo; kept?: true } }
+  /** How large a file of a bot of another computer is and how it starts, for its card: read there, never kept here. */
+  'bots.remote.fileInfo': { params: { botId: string; path: string }; result: RemoteBotFileInfo }
   /**
    * One folder of the files folder of a bot of another computer (`path`, its place there; '' for the folder itself), read
    * there with `bots.files.list` as far as that computer lets this one reach the bot. Never kept here.

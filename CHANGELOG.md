@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Files in a bot's chat are small cards that show how each file starts. Several files sit in one row you can scroll sideways.
 - A bot also hears when helpers still work on another of your computers, and what comes after they finish. Both computers need this version.
 - A bot now hears when work it started on another of your computers ends, with what was replied there.
 - You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.
