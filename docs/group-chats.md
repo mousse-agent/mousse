@@ -386,7 +386,9 @@ copies the complete format is left out. This only prevents loops: it proves noth
 or takes no right.
 
 **Channels to sum up** in the same dialog names up to 16 other channels, and the summary of them is posted in this one. So
-a team's channel can report to the one above it:
+a team's channel can report to the one above it. This needs a Groups client and a server that can hold a post to who was
+checked (`groups.send.guarded`). Without that client no other channel can be added, a schedule that has some posts nothing and
+says why, and a setup can't have such a summary:
 
 - Mousse posts it only while everyone who reads this channel may read each of the others: its members, and the owners of
   bots in it. It reads that from the Group before the model gets a message and again right before the summary goes out.
@@ -448,7 +450,8 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
   the card has to be read again.
 - Mousse makes the changes as the owner, through the calls their own window uses. A bot that changes a Group that was there
   gets no right over it.
-- **The bot that makes a new Group** has its owner's say inside it, when the card says so (`src/mms/groups/creator`): it reads
+- **The bot that makes a new Group** can propose changes to it from inside. Where bots can read other channels when its card is
+  written, it has its owner's say there, as the card then says (`src/mms/groups/creator`): it reads
   every channel its owner can, gives work to their other bots, and decides what to tell where. It has that only in a turn its
   owner's own words began, on the computer that runs it, while that person owns the Group. It gives no other bot any of it,
   reaches nothing outside the Group, and shares no channel's history by itself. **Group settings > Bots** ends it, also offline.
@@ -510,6 +513,11 @@ remove them there, also offline.
 A bot answers in one channel, and the Group's server lets it read only that one. Its owner can let it read other channels
 too, by approving a Group setup's card that names each of them (`src/mms/groups/access`). A bot can only propose that.
 
+This needs a Groups client and a server that can hold an answer to who was checked (`groups.bots.reply.guarded`). Mousse asks
+the client each time, and not knowing counts as no. Without it no setup can ask for reads, one that was proposed before says
+that they are left out, and what was approved stays in Channel info as not working yet, with Stop. All of it works by itself with a
+client that can.
+
 - It is no right in the Group. The computer that runs the bot reads those channels as its owner, so the bot never gets
   what its owner can't read at that moment. Only that computer knows of it.
 - Words of another channel are also its name, a count, or that something is there.
@@ -523,7 +531,8 @@ too, by approving a Group setup's card that names each of them (`src/mms/groups/
   while it is still there, so nobody who joins as it is posted gets it. Otherwise it is dropped, also after a restart. While the
   Groups client can't do that (`groups.bots.reply.guarded`), the bot is given nothing of other channels. When only the server
   can't, the answer is not posted, and the bot is asked once more without them.
-- The bot that made the Group for its owner needs no card for each channel. When its owner asks it something in their own
+- The bot that made the Group for its owner needs no card for each channel, if the card it was made with said that it reads them
+  all. One that was made while that didn't work has no such yes, also later: reads are then proposed as for any bot. When its owner asks it something in their own
   words (also by a schedule of theirs), it gets the newest messages of every channel the owner can read then, within the same limits,
   and decides itself what to tell in its channel. A question of anyone else, of another bot, or whose origin is not known gives it
   only what was approved, as for any bot. Ending its say in Group settings drops what it was writing, also after a restart.
