@@ -1628,6 +1628,7 @@ export function remoteBotMethods(options: {
       }
     }),
     method('bots.chat.stop', async (p, port, context) => port.chatStop(botId(p), typeof p.activationId === 'string' ? p.activationId : undefined, readStarter(context.caller.node))),
+    method('bots.chat.retry', async (p, port, context) => port.chatRetry(botId(p), { node: context.caller.node })),
     method('bots.work.stop', async (p, port, context) => {
       try {
         return await port.workStop(botId(p), p.workId as string, readStarter(context.caller.node))

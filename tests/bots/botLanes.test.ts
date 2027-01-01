@@ -254,7 +254,7 @@ describe('messages sent one after another', () => {
       .toEqual(['Hi! What can I do?', ...(end === 'done' || end === 'running' ? ['Checking the flat.'] : [])])
   })
 
-  it('a follow-up the turn never read before it failed gets a turn of its own that holds it', async () => {
+  it('a follow-up the turn never read before it failed is answered by a turn of its own, with what the failed one held', async () => {
     await send('first', 'm1')
     const [turn] = lane('chat', ['running'])
     const { payload } = await start(f, turn!.id)
@@ -262,8 +262,8 @@ describe('messages sent one after another', () => {
     await finish(f, payload, 'failed', { outcome: { error: 'boom' } })
     expect(f.store.activation(turn!.id)?.status).toBe('failed')
     const [again] = lane('chat', ['running'])
-    expect(again).toMatchObject({ trigger: { input: 'second' } })
-    expect(ownerRows().at(-1)).toMatchObject({ id: second.message.id, activationId: again!.id })
+    expect(again).toMatchObject({ trigger: { input: 'first\n\nsecond' } })
+    expect(ownerRows().slice(-2).map((row) => row.activationId)).toEqual([again!.id, again!.id])
     // It is the owner's own message: the turn may act on their threads, as any turn their message started.
     expect(f.bots.ownerTurn(again!.id)).toEqual({})
     await runDispatch(f, again!.id, 1, { text: 'two' })

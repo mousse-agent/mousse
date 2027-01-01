@@ -7,8 +7,8 @@
 // With --split-reply: runs the reusable owner streaming + local MCP tool + [NEXT MESSAGE] split-reply scenario ONLY
 // when this checkout has src/mms/groups/bots/replyMessages.ts. Otherwise logs a skip and exits 0.
 // With --group-setup: runs ONLY a whole Group setup (src/mms/groups/setup): a bot proposes it with its own tool, its owner
-// agrees on the card, one step is refused and tried again, Mousse restarts in the middle, and the reporting lines are
-// read, shown and taken away. The system's check is the bench's stand-in for the app's own dialog (consent.mjs).
+// agrees on the card, one step is refused and tried again, and Mousse restarts in the middle.
+// The system's check is the bench's stand-in for the app's own dialog (consent.mjs).
 // With --schedules: runs ONLY a channel's schedule (src/mms/groups/schedules) on the app's own scheduler and clock: one that
 // fires, one that is due while the app is closed, and one that is paused. A schedule runs at a full minute of the day, so
 // each is set to one that is 1 to 2 minutes away.
@@ -132,12 +132,11 @@ let desktop, groupId, botId, botChannel
 /** Whether the Groups client the app ships can carry files. If it can, a step that finds none has failed. */
 let clientFiles
 /** The same for bots that ask each other. `other`: the bot that is asked. */
-const asking = { offered: false, limited: false, other: '' }
+const asking = { offered: false, other: '' }
 const reads = async (device) => {
   const { capabilities } = await device.ready
   clientFiles = capabilities.includes('groups.files.begin')
   asking.offered = capabilities.includes('groups.bots.asks')
-  asking.limited = capabilities.includes('groups.bots.limits.set')
 }
 // Only with `includeMeta` does the client say which messages a bot wrote.
 const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel, includeMeta: true })).messages.filter((m) => m.botId === botId).map((m) => m.text)
@@ -599,69 +598,6 @@ async function runDefaultScenario() {
     return `the model was asked ${model.stats.total} time(s)`
   })
 
-  // Jo's own bot is answered for by Jo's plain client, which has no rule of who reports to whom: as an older app, or one
-  // that never heard of it, on a server of the Group's own. So only the server can hold it back here.
-  if (!asking.offered || !asking.limited) console.log('skipped  a bot held back by the server alone: the Groups client keeps no limits yet')
-  else await check('the server starts no bot outside the limit its owner set, for an app that knows nothing of it', async () => {
-    let plain
-    await as(GROUP, 'jo', async ({ ask }) => {
-      plain = (await ask('groups.bots.register', { opId: id(), expectedRevision: (await ask('groups.info')).revision, name: 'Plain helper' })).botId
-    })
-    await as(GROUP, 'mina-2', async ({ ask }) => {
-      const { revision, members } = await ask('groups.info')
-      const { botIds } = await ask('groups.channels.info', { channelId: designId })
-      await ask('groups.channels.update', { channelId: designId, opId: id(), expectedRevision: revision, name: 'design', memberIds: members.map((m) => m.memberId), botIds: [...botIds, plain] })
-      const { version } = await ask('groups.rights.read', { botId: plain })
-      await ask('groups.rights.save', { botId: plain, opId: id(), expectedVersion: version, abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' }] }] })
-    })
-    const limits = () => as(GROUP, 'jo', ({ ask }) => ask('groups.bots.limits.read', {}))
-    const limit = async (mayAsk) => {
-      const { version } = await limits()
-      const input = { opId: id(), expectedVersion: version, bots: [{ botId: plain, mayAsk }] }
-      // The second is the same request after a lost answer.
-      const [first, again] = await as(GROUP, 'jo', async ({ ask }) => [await ask('groups.bots.limits.set', input), await ask('groups.bots.limits.set', input)])
-      must(first.version === again.version, `the same request made versions ${first.version} and ${again.version}`)
-      const kept = (await limits()).bots.find((bot) => bot.botId === plain)
-      must(JSON.stringify(kept?.mayAsk) === JSON.stringify(mayAsk), `the server keeps ${JSON.stringify(kept)}`)
-      return version
-    }
-    const fromOther = () => as(GROUP, 'jo', async ({ ask }) => (await wholeChannel(ask, designId)).filter((m) => m.botId === asking.other).length)
-    let after = (await as(GROUP, 'jo', ({ ask }) => ask('groups.bots.mentions', { botId: plain, bots: true }))).head
-    /** Jo asks the plain bot, which tags the other one in its answer. How often that one was started. */
-    const round = async (words) => {
-      model.resetStats()
-      const before = await fromOther()
-      await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@Plain helper ${words}`, mentions: [plain] }))
-      const row = await until('the plain bot has the question', 20_000, () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.bots.mentions', { botId: plain, after, bots: true })).mentions.at(-1)))
-      after = row.cursor
-      await as(GROUP, 'jo', ({ ask }) => ask('groups.bots.reply', { botId: plain, opId: id(), channelId: designId, text: `Please help: ${words}`, replyTo: row.messageId, mentions: [asking.other] }))
-      const posted = await as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.some((m) => m.botId === plain && m.text === `Please help: ${words}`))
-      must(posted, 'the answer that tags another bot is not in the channel')
-      await sleep(8000)
-      return { started: (await fromOther()) - before, asked: model.stats.total }
-    }
-    const expects = async (words, times) => {
-      const { started, asked } = await round(words)
-      must(started === times && asked === times, `${words}: the other bot answered ${started} time(s) and asked its model ${asked} time(s), expected ${times}`)
-    }
-    // Without a limit it works, or the next step would prove nothing.
-    await expects('without a limit', 1)
-    const old = await limit([])
-    await expects('with nobody to ask', 0)
-    // An old version changes nothing, nobody else can, and none of it is told to them.
-    const refused = async (who, input) => as(GROUP, who, ({ ask }) => ask('groups.bots.limits.set', { opId: id(), bots: [{ botId: plain, mayAsk: [asking.other] }], ...input }).then(() => 'done', (error) => error.code))
-    must((await refused('jo', { expectedVersion: old })) === 'stale_revision', 'an old version was taken')
-    must((await refused('mina-2', { expectedVersion: '0' })) !== 'done', "the Group's owner changed the limit of somebody else's bot")
-    const seen = await as(GROUP, 'mina-2', ({ ask }) => ask('groups.bots.limits.read', {}))
-    must(!seen.bots.some((bot) => bot.botId === plain), "the Group's owner is told of the limit of somebody else's bot")
-    await server.stop()
-    await server.start()
-    await expects('after the server started again', 0)
-    await limit([asking.other])
-    await expects('once its owner allows it', 1)
-    await picture('bot-held-by-server')
-  })
-
   if (!clientFiles) return console.log('skipped  files that people send with a question: the Groups client carries none yet')
   const FILES = [['oven.png', 'image/png', PIXEL], ['ovens.txt', 'text/plain', Buffer.from(OVENS)]]
   const asksWithFiles = (who, words) => as(GROUP, who, async ({ ask, upload }) => ask('groups.send', {
@@ -933,13 +869,7 @@ async function runGroupSetupScenario() {
         { key: 'lead', mousseBotId: bots[LEAD], channel: 'lead', about: 'Runs the bakery.' },
         { key: 'design', mousseBotId: bots[DESIGN], channel: 'design', about: 'Looks after everything people see.' },
         { key: 'site', mousseBotId: bots[SITE], channel: 'site', about: 'Builds the new website.' }
-      ],
-      sections: { reporting: { seats: [
-        { bot: 'lead', powers: ['delegate', 'schedule'] },
-        { bot: 'design', reportsTo: 'lead' },
-        // More than its managers have: the card and the lines must both leave the tools out.
-        { bot: 'site', reportsTo: 'design', powers: ['schedule', 'tools'] }
-      ] } }
+      ]
     } }
     await openChat()
     await desktop.request('bots.chat.send', { botId: bots[LEAD], text: `Please set up our Group. ${SETUP_TRIGGER}`, clientRequestId: id() })
@@ -948,17 +878,11 @@ async function runGroupSetupScenario() {
     })
     must(one.state === 'proposed', `the setup is ${told(one)}`)
     const words = await until('the card is in the chat', 20_000, async () => (await card()) || undefined)
-    for (const part of [GROUP, ...CHANNELS, LEAD, DESIGN, SITE, 'Who reports to whom']) must(words.includes(part), `the card does not say "${part}": ${words}`)
-    const lines = one.lines.find(({ title }) => title === 'Who reports to whom').lines
-    must(lines.length === 3 && lines.every(({ grants }) => grants), `the card has the reporting lines ${JSON.stringify(lines)}`)
-    must(!lines[2].text.includes('tools'), `the card gives a bot more than its manager has: ${lines[2].text}`)
+    for (const part of [GROUP, ...CHANNELS, LEAD, DESIGN, SITE]) must(words.includes(part), `the card does not say "${part}": ${words}`)
     must(JSON.stringify(await onServer()) === JSON.stringify(before), 'a proposal changed the Group')
     // It comes in with a fade.
     await sleep(600)
     await picture('setup-1-card')
-    await desktop.js(`[...document.querySelectorAll('.group-setup-lines h4')].find((x) => x.textContent === 'Who reports to whom').scrollIntoView({ block: 'start' })`)
-    await sleep(300)
-    await picture('setup-2-card-reporting-lines')
   }, { stops: true })
 
   await check("without the system's confirmation nothing is made", async () => {
@@ -980,7 +904,6 @@ async function runGroupSetupScenario() {
     })
     const at = one.steps.find(({ state }) => state === 'refused')
     must(at?.id === 'bot:site' && at.reason === 'bot_cannot_answer', `it stopped with ${told(one)}`)
-    must(one.steps.find(({ id }) => id === 'reporting:lines')?.state === 'waiting', 'the reporting lines were set before every bot was there')
     half = await onServer()
     must(half.all === before.all + 3 && JSON.stringify(half.channels.map(({ name, bots }) => [name, bots])) === JSON.stringify([[CHANNELS[0], [LEAD]], [CHANNELS[1], [DESIGN]], [CHANNELS[2], []]]), `the server has ${JSON.stringify(half)}`)
     must(half.channels.every(({ people }) => people === 1), 'somebody but the owner was let into a new channel')
@@ -1016,53 +939,6 @@ async function runGroupSetupScenario() {
     assertKeyringAccepted()
   }, { stops: true })
 
-  const inGroup = async () => Object.fromEntries((await onServer()).bots.map(({ botId, name }) => [name, botId]))
-  /** What the server holds the owner's bots to, by name, read without the app. Undefined with a client that has no limits. */
-  const limits = async (ids) => asking.limited ? as(GROUP, 'mina-2', async ({ ask }) => {
-    const name = (one) => Object.keys(ids).find((key) => ids[key] === one)
-    const { bots: kept } = await ask('groups.bots.limits.read', {})
-    return Object.fromEntries(kept.map(({ botId, mayAsk }) => [name(botId), mayAsk.map(name).sort()]))
-  }) : undefined
-  const holds = async (ids, wanted) => {
-    if (!asking.limited) return 'not looked at: this Groups client keeps no limits on the server yet'
-    const plain = (all) => JSON.stringify(Object.entries(all).sort(([a], [b]) => a.localeCompare(b)))
-    await until('the server holds the bots to it', 45_000, async () => plain(await limits(ids)) === plain(wanted) || undefined).catch(async (error) => {
-      throw new Failed(`${error.message}; it has ${JSON.stringify(await limits(ids))}`)
-    })
-    return 'the server holds the bots to them'
-  }
-  const openBots = async () => {
-    await desktop.openChannel(GROUP, 'general')
-    await desktop.click('Group settings')
-    await desktop.click('Bots', 20_000, 'nav[aria-label="Group settings sections"]')
-    await until('the settings show who reports to whom', 20_000, async () => (await desktop.js(`[...document.querySelectorAll('.group-settings h3')].some((x) => x.textContent === 'Who reports to whom' && x.checkVisibility())`)) || undefined)
-    await desktop.js(`[...document.querySelectorAll('.group-settings h3')].find((x) => x.textContent === 'Who reports to whom').scrollIntoView({ block: 'center' })`)
-    await sleep(300)
-  }
-
-  await check('the reporting lines are those of the card, in the app and its settings', async () => {
-    const ids = await inGroup()
-    const { lines, unreadable } = await desktop.request('groups.reporting.read', { groupId })
-    must(lines && !unreadable, 'the app has no reporting lines')
-    const seats = lines.seats.map(({ botId, reportsTo, powers }) => [botId, reportsTo ?? null, powers])
-    const wanted = [[ids[LEAD], null, ['delegate', 'schedule']], [ids[DESIGN], ids[LEAD], 'inherit'], [ids[SITE], ids[DESIGN], ['schedule', 'tools']]]
-    must(JSON.stringify(seats) === JSON.stringify(wanted), `the app has ${JSON.stringify(seats)}, expected ${JSON.stringify(wanted)}`)
-    await openBots()
-    await picture('setup-5-settings')
-    return holds(ids, { [LEAD]: [DESIGN], [DESIGN]: [LEAD, SITE].sort(), [SITE]: [DESIGN] })
-  }, { stops: true })
-
-  await check('taken away in Group settings, the lines are gone, every bot stays, and none may ask another', async () => {
-    const ids = await inGroup()
-    await desktop.click('Remove who reports to whom')
-    await desktop.click('Remove for all')
-    const now = await until('the lines are gone', 20_000, async () => { const read = await desktop.request('groups.reporting.read', { groupId }); return read.lines ? undefined : read })
-    must(JSON.stringify([...(now.held ?? [])].sort()) === JSON.stringify(Object.values(ids).sort()), `held are ${JSON.stringify(now.held)}`)
-    must(JSON.stringify(await inGroup()) === JSON.stringify(ids), 'taking the lines away changed the bots of the Group')
-    await until('the settings say it', 15_000, async () => ((await desktop.has('Remove who reports to whom')) ? undefined : true))
-    await picture('setup-6-removed')
-    return holds(ids, { [LEAD]: [], [DESIGN]: [], [SITE]: [] })
-  })
   console.log('not checked here: making a new Group in a setup goes through Mousse Plus, which this run never reaches. Only tests/mms/groups/groupSetups.test.ts covers it.')
 }
 

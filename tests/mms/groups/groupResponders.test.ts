@@ -12,7 +12,6 @@ import type { GroupMessageFile } from '../../../src/shared/groupFiles'
 import type { ChatImageAttachment } from '../../../src/shared/types'
 import type { ResponderChange, ResponderSettings } from '../../../src/shared/groupResponders'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
-import { reportingBounds, type ReportingLines, type ReportingPower } from '../../../src/shared/groupReporting'
 import { osVault } from './sealedFolder'
 import { ChannelReads } from '../../../src/mms/groups/access/ChannelReads'
 import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
@@ -280,7 +279,6 @@ let channelTools: GroupRespondersDeps['tools']
 let ownTools: string[]
 let mostAsked: number | undefined
 let handoffs: GroupRespondersDeps['handoffs']
-let reporting: ReportingLines | undefined
 let reads: ChannelReads | undefined
 let guarded: boolean
 let creators: GroupRespondersDeps['creators']
@@ -322,8 +320,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     },
     mostAsked: () => mostAsked,
     listens: () => listens?.(),
-    handoffs,
-    reporting: () => reporting && reportingBounds(reporting)
+    handoffs
   })
   running.push(responders)
   responders.start()
@@ -360,7 +357,6 @@ beforeEach(() => {
   listens = undefined
   mostAsked = 32
   handoffs = ledger()
-  reporting = undefined
   running = []
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
@@ -1375,7 +1371,7 @@ describe('a question in the words of another bot of the owner', () => {
       expect([begun!.still(), stands!()]).toEqual([false, false])
     })
 
-    it.each([[false], [true]])('asks its owner’s bots past its lines with a result that came back, and none once that chain is over (over: %s)', async (over) => {
+    it.each([[false], [true]])('asks its owner’s bots with a result that came back, and none once that chain is over (over: %s)', async (over) => {
       lend()
       comesBack()
       let target = ''
@@ -1388,7 +1384,6 @@ describe('a question in the words of another bot of the owner', () => {
       for (const name of ['Lead', 'Target']) made.push((await responders.save(change({ opId: name, name }))).botId)
       target = made[1]!
       think = async () => 'done'
-      reporting = linesOf([made[0]!, botId, target], ['delegate'])
       group.mention(botId, ME, 'results')
       await settled()
       await settled()
@@ -1475,7 +1470,6 @@ describe('work from another channel, on its whole way to a turn', () => {
   const HELPER = { botId: hex(404), channelId: HELP }
   const READ = { serverId: 'mail', tool: 'read', digest: 'a'.repeat(64) }
   let listed: { serverId: string; tool: string; serverName: string; digest: string }[]
-  let mayUse: boolean
   let real: ChannelHandoffs
   let grants: ChannelTools
   let responders: GroupResponders
@@ -1493,14 +1487,12 @@ describe('work from another channel, on its whole way to a turn', () => {
   const member = { account: 'acc1', groupId: GROUP, memberId: ME }
   async function joined(answer: (question: GroupQuestion, signal: AbortSignal) => Promise<string>) {
     listed = [{ ...READ, serverName: 'Mail' }, { ...READ, tool: 'secret', serverName: 'Mail' }]
-    mayUse = true
     group.asks = true
     group.bots.set(LEAD.botId, 'LEAD')
     handoffs = real = ledgerHere()
     channelTools = grants = new ChannelTools({
       root: folder('tools'), profileId: 'p1', owner: () => account, codec: () => vault, groups: group.service,
       catalogue: { ready: () => true, list: () => listed, find: (serverId, tool) => listed.find((one) => one.serverId === serverId && one.tool === tool) },
-      reporting: { permit: async () => ({ decision: { do: mayUse ? 'go' : 'refuse' }, still: () => mayUse }) },
       bot: (...at) => responders.personalAt(...at)
     })
     const made = await withTools(answer)
@@ -1597,7 +1589,6 @@ describe('work from another channel, on its whole way to a turn', () => {
       await grants.save({ ...member, channelId: HELP, botId: HELPER.botId, opId: hex(702), expectedVersion: bot.version!, readers: '0'.repeat(64), tools: [], removing: true })
     }],
     ['the tool is another one', () => { listed[0]!.digest = 'b'.repeat(64) }],
-    ['the reporting lines take it away', () => { mayUse = false }],
     ['the owner signs out', () => { account = undefined }]
   ])('has no tool any more once %s, in the turn that runs', async (_, happens) => {
     const { asked } = await joined(() => new Promise(() => {}))
@@ -2038,31 +2029,24 @@ describe('the bot that made the Group', () => {
     expect(group.texts()).toEqual(['hello'])
   })
 
-  it.each<[string, (botId: string, end: () => void) => void, boolean]>([
-    ['its owner asks it', (botId) => group.mention(botId, ME, 'q'), true],
-    ['somebody else asks it', (botId) => group.mention(botId, ANN, 'q'), false],
+  it.each<[string, (botId: string, end: () => void) => void]>([
+    ['its owner asks it', (botId) => group.mention(botId, ME, 'q')],
+    ['somebody else asks it', (botId) => group.mention(botId, ANN, 'q')],
     ['its owner ended that', (botId, end) => {
       end()
       group.mention(botId, ME, 'q')
-    }, false]
-  ])('asks past its reporting lines only when its owner asks it: %s', async (_, happens, may) => {
+    }]
+  ])('asks another bot of its channel like any bot there when %s', async (_, happens) => {
     let target = ''
     const { botId, end } = await maker(async () => `<@${target}>`)
     group.asks = true
-    const made = [] as string[]
-    for (const name of ['Lead', 'Target']) made.push((await running.at(-1)!.save(change({ opId: name, name }))).botId)
-    target = made[1]!
-    think = async () => (['Lead', 'Target'].includes(requests.at(-1)!.settings.name) ? `done <@${made[0]}> <@${botId}>` : `<@${target}>`)
-    // Both report to Lead, so neither has a line to the other.
-    reporting = linesOf([made[0]!, botId, target], ['delegate'])
+    target = (await running.at(-1)!.save(change({ opId: 'Target', name: 'Target' }))).botId
+    think = async () => (requests.at(-1)!.settings.name === 'Target' ? 'done' : `<@${target}>`)
     happens(botId, end)
     await settled()
     await settled()
-    const answers = replies()
-    expect(answers[0]).toMatchObject({ botId })
-    expect(answers[0]!.mentions ?? []).toEqual(may ? [target] : [])
-    // The bot that is asked gains nothing: it still reaches its manager alone.
-    expect(answers.filter((one) => one.botId === target).map(({ mentions }) => mentions)).toEqual(may ? [[made[0]]] : [])
+    expect(replies().filter((one) => one.botId === botId).map(({ mentions }) => mentions)).toEqual([[target]])
+    expect(askedBots().filter((name) => name === 'Target')).toHaveLength(1)
   })
 
   it('drops the answer it writes when its owner ends that, and answers the next question without it', async () => {
@@ -2216,16 +2200,14 @@ describe('the bot that made the Group', () => {
       expect(group.texts()).toEqual([])
     })
 
-    it.each([[false], [true]])('leaves a turn that its owner began as it is (with reporting lines: %s)', async (lined) => {
+    it('leaves a turn that its owner began as it is: it may ask any bot of the channel', async () => {
       let both = ''
       const { botId } = await maker(async () => both)
       const made = await crew()
       both = made.both
-      // Its place gives it no line to either. Without lines the Group's own rule stands: any bot of the channel.
-      if (lined) reporting = linesOf([hex(407), botId, made.own], [])
       group.mention(botId, ME, 'q')
       await settled()
-      expect(startedBy(botId)).toEqual(lined ? [made.own] : [made.own, made.hers])
+      expect(startedBy(botId)).toEqual([made.own, made.hers])
     })
 
     it("reads the channels its owner can, with none of their tools, and posts once at the revision it was checked at", async () => {
@@ -3739,87 +3721,6 @@ it('drops an answer to another bot when the person it began with loses the yes b
     return 'answer'
   }
   group.mention(b, ME, 'q', HELP, { from: a, askerId: ANN })
-  await settled()
-  expect(requests).toHaveLength(1)
-  expect(group.texts()).toEqual([])
-})
-
-/** Alpha leads Beta and Gamma. */
-const linesOf = ([a, b, c]: [string, string, string], powers: ReportingPower[], version = 1): ReportingLines => ({
-  groupId: GROUP, memberId: ME, version,
-  seats: [
-    { botId: a, channelId: HELP, powers },
-    { botId: b, channelId: HELP, reportsTo: a, powers: 'inherit' },
-    { botId: c, channelId: HELP, reportsTo: a, powers: 'inherit' }
-  ]
-})
-
-it('gives work down and takes trouble up along the reporting lines, and asks no bot beside them', async () => {
-  const responders = open()
-  const bots = await three(responders)
-  const [a, b, c] = bots
-  reporting = linesOf(bots, ['delegate'])
-  think = async () => (requests.at(-1)!.settings.name === 'Alpha' ? `do it <@${b}>` : `blocked <@${a}> <@${c}>`)
-  group.mention(a, ANN, 'q')
-  await settled()
-  await settled()
-  expect(replies().map(({ botId, mentions }) => [botId, mentions])).toEqual([[a, [b]], [b, [a]]])
-  expect(askedBots()).toEqual(['Alpha', 'Beta'])
-})
-
-it('gives no work down without the power for it', async () => {
-  const responders = open()
-  const bots = await three(responders)
-  reporting = linesOf(bots, [])
-  think = async () => `do it <@${bots[1]}>`
-  group.mention(bots[0], ANN, 'q')
-  await settled()
-  expect(replies()).toHaveLength(1)
-  expect(replies()[0]).not.toHaveProperty('mentions')
-  expect(askedBots()).toEqual(['Alpha'])
-})
-
-it('asks nobody once its place was taken away, also not whom it could ask before it had one', async () => {
-  const responders = open()
-  const bots = await three(responders)
-  reporting = { groupId: GROUP, memberId: ME, version: 2, seats: [], held: [bots[0]] }
-  think = async () => `<@${bots[1]}> <@${bots[2]}>`
-  group.mention(bots[0], ANN, 'q')
-  await settled()
-  expect(replies()).toHaveLength(1)
-  expect(replies()[0]).not.toHaveProperty('mentions')
-  expect(requests[0]!.settings.instructions).not.toContain(bots[1])
-  expect(askedBots()).toEqual(['Alpha'])
-})
-
-it('answers no bot that has no line to it, as one on a computer that knows none', async () => {
-  const responders = open()
-  const bots = await three(responders)
-  const [a, b, c] = bots
-  reporting = linesOf(bots, ['delegate'])
-  group.mention(c, ME, 'from Beta', HELP, { from: b, askerId: ANN })
-  await settled()
-  expect(requests).toEqual([])
-  group.mention(c, ME, 'from Alpha', HELP, { from: a, askerId: ANN })
-  await settled()
-  expect(requests.map(({ text }) => text)).toEqual(['from Alpha'])
-  // Its place was taken away: what it asks now is no question either.
-  reporting = { ...reporting, version: 2, seats: [], held: bots }
-  group.mention(c, ME, 'from Alpha again', HELP, { from: a, askerId: ANN })
-  await settled()
-  expect(requests).toHaveLength(1)
-})
-
-it('drops an answer that was written under reporting lines the owner has changed since', async () => {
-  const responders = open()
-  const bots = await three(responders)
-  reporting = linesOf(bots, ['delegate'])
-  think = async () => {
-    reporting = linesOf(bots, [], 2)
-    responders.permissionsChanged(GROUP)
-    return `do it <@${bots[1]}>`
-  }
-  group.mention(bots[0], ANN, 'q')
   await settled()
   expect(requests).toHaveLength(1)
   expect(group.texts()).toEqual([])

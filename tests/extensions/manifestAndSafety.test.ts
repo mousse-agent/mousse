@@ -395,4 +395,143 @@ describe('registry catalog and signature', () => {
     expect(validateCatalogSignatureEnvelope({ ...envelope, algorithm: 'rsa' }).ok).toBe(false)
     expect(validateCatalogSignatureEnvelope({ ...envelope, signatureBase64: 'c2hvcnQ=' }).ok).toBe(false)
   })
+
+  it('validates searchProviders, private servers and destination origins in EffectiveAuthority', () => {
+    const base = {
+      schemaVersion: 1,
+      id: 'acme.search',
+      name: 'Acme Search',
+      version: '1.0.0',
+      publisher: 'acme',
+      engines: { mousse: '>=0.4.2' },
+      permissions: ['mcp:local-process'],
+      contributes: {
+        mcpServers: [{ id: 'search', transport: 'stdio', private: true, command: '${extensionRoot}/bin/search.mjs' }],
+        searchProviders: [{ id: 'exa', name: 'Exa', server: 'search', protocolVersion: 1, destinations: ['https://api.exa.ai'] }]
+      }
+    }
+    const ok = validateExtensionManifest(base)
+    expect(ok.ok).toBe(true)
+    if (!ok.ok) return
+    expect(ok.ignoredContributions).toEqual([])
+    expect(ok.authority.remoteOrigins).toEqual(['https://api.exa.ai'])
+
+    // Adding a destination widens EffectiveAuthority.
+    const widened = validateExtensionManifest({
+      ...base,
+      contributes: {
+        ...base.contributes,
+        searchProviders: [{ ...base.contributes.searchProviders[0], destinations: ['https://api.exa.ai', 'https://backup.exa.ai'] }]
+      }
+    })
+    expect(widened.ok).toBe(true)
+    if (widened.ok) {
+      expect(diffEffectiveAuthority(ok.authority, widened.authority).widened).toBe(true)
+    }
+
+    // Local providers allow loopback HTTP destinations and record their origin in EffectiveAuthority.
+    const localOk = validateExtensionManifest({
+      ...base,
+      contributes: {
+        ...base.contributes,
+        searchProviders: [{ id: 'searxng', server: 'search', protocolVersion: 1, local: true, destinations: ['http://127.0.0.1:8888'] }]
+      }
+    })
+    expect(localOk.ok).toBe(true)
+    if (localOk.ok) {
+      expect(localOk.authority.remoteOrigins).toEqual(['http://127.0.0.1:8888'])
+      const localChanged = validateExtensionManifest({
+        ...base,
+        contributes: {
+          ...base.contributes,
+          searchProviders: [{ id: 'searxng', server: 'search', protocolVersion: 1, local: true, destinations: ['http://127.0.0.1:9999'] }]
+        }
+      })
+      expect(localChanged.ok).toBe(true)
+      if (localChanged.ok) expect(diffEffectiveAuthority(localOk.authority, localChanged.authority).widened).toBe(true)
+    }
+
+    const badServer = validateExtensionManifest({
+      ...base,
+      contributes: { ...base.contributes, searchProviders: [{ id: 'exa', server: 'missing', protocolVersion: 1 }] }
+    })
+    expect(badServer.ok).toBe(false)
+
+    const badHttp = validateExtensionManifest({
+      ...base,
+      contributes: {
+        ...base.contributes,
+        searchProviders: [{ id: 'exa', server: 'search', protocolVersion: 1, destinations: ['http://api.exa.ai'] }]
+      }
+    })
+    expect(badHttp.ok).toBe(false)
+
+    const badCreds = validateExtensionManifest({
+      ...base,
+      contributes: {
+        ...base.contributes,
+        searchProviders: [{ id: 'exa', server: 'search', protocolVersion: 1, destinations: ['https://user:pass@api.exa.ai'] }]
+      }
+    })
+    expect(badCreds.ok).toBe(false)
+  })
+
+  it('validates secretPool settings, searchProviders[].keyPool, and forbids env expansion of secretPool', () => {
+    const withPool = {
+      schemaVersion: 1,
+      id: 'mousse.exa',
+      name: 'Exa Search',
+      version: '1.0.0',
+      publisher: 'mousse',
+      engines: { mousse: '>=0.4.2' },
+      permissions: ['mcp:local-process', 'secrets'],
+      contributes: {
+        settings: [{ key: 'apiKeys', label: 'API keys', kind: 'secretPool', required: true }],
+        mcpServers: [{ id: 'search', transport: 'stdio', private: true, command: '${extensionRoot}/bin/exa-search.mjs' }],
+        searchProviders: [{ id: 'exa', name: 'Exa', server: 'search', protocolVersion: 1, keyPool: 'apiKeys', destinations: ['https://api.exa.ai'] }]
+      }
+    }
+    const ok = validateExtensionManifest(withPool)
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.authority.secretSlots).toEqual(['apiKeys'])
+      expect(ok.authority.remoteOrigins).toEqual(['https://api.exa.ai'])
+    }
+
+    // Missing `secrets` permission is rejected.
+    const noSecretsPerm = validateExtensionManifest({ ...withPool, permissions: ['mcp:local-process'] })
+    expect(noSecretsPerm.ok).toBe(false)
+
+    // `secretPool` cannot have a default.
+    const withDefault = validateExtensionManifest({
+      ...withPool,
+      contributes: {
+        ...withPool.contributes,
+        settings: [{ key: 'apiKeys', label: 'API keys', kind: 'secretPool', default: 'nope' }]
+      }
+    })
+    expect(withDefault.ok).toBe(false)
+
+    // `env` may never reference `${secret:<poolSlot>}` (Mousse supplies one key per attempt instead).
+    const envRef = validateExtensionManifest({
+      ...withPool,
+      contributes: {
+        ...withPool.contributes,
+        mcpServers: [{ id: 'search', transport: 'stdio', private: true, command: '${extensionRoot}/bin/exa-search.mjs', env: { ALL_KEYS: '${secret:apiKeys}' } }]
+      }
+    })
+    expect(envRef.ok).toBe(false)
+    if (!envRef.ok) expect(envRef.errors.join('\n')).toMatch(/secretPool/)
+
+    // `keyPool` must point at a declared `secretPool` setting, not a plain `secret` or missing key.
+    const plainSecretPool = validateExtensionManifest({
+      ...withPool,
+      contributes: {
+        ...withPool.contributes,
+        settings: [{ key: 'apiKeys', label: 'API key', kind: 'secret' }]
+      }
+    })
+    expect(plainSecretPool.ok).toBe(false)
+    if (!plainSecretPool.ok) expect(plainSecretPool.errors.join('\n')).toMatch(/keyPool/)
+  })
 })

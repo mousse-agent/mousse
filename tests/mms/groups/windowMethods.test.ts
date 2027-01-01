@@ -16,7 +16,7 @@ it('the app passes on every Groups request that a window makes', () => {
   for (const file of files('src/renderer'))
     for (const [, method] of readFileSync(file, 'utf8').matchAll(/\brequest(?:<[^()]*>)?\(\s*'(groups\.[\w.]+)'/g)) asked.add(method!)
   // It finds the requests it is about.
-  for (const method of ['groups.setup.list', 'groups.setup.approve', 'groups.creator.end', 'groups.reporting.read']) expect(asked).toContain(method)
+  for (const method of ['groups.setup.list', 'groups.setup.approve', 'groups.creator.end']) expect(asked).toContain(method)
   expect([...asked].filter((method) => !PLATFORM_REQUEST_METHODS.has(method))).toEqual([])
 })
 

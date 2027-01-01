@@ -276,9 +276,10 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
       rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(settings ? { settings } : {}), ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}) })
       continue
     }
-    // A launch with nothing else to show lives above the composer. Old completed cards still have a Steps fold.
-    if (message.author === 'bot' && message.kind === 'text' && message.cards?.length &&
-      message.cards.every((card) => card.type === 'watcher' && !watcherInSteps(card, hiddenWatchers)) &&
+    // A launch with nothing else to show lives above the composer. Old completed cards still have a Steps fold. And what
+    // Retry's answer took the place of has nothing in it.
+    if (message.author === 'bot' && message.kind === 'text' &&
+      (message.cards ?? []).every((card) => card.type === 'watcher' && !watcherInSteps(card, hiddenWatchers)) &&
       !message.text.slice(0, message.plainFrom).trim() && !message.chips.length && !message.ask && !message.question &&
       !message.error && !message.action && !message.actionSentAt && !message.reaction && !message.attachments?.length &&
       !message.applets?.length && !message.pictures?.length) continue

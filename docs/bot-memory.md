@@ -97,7 +97,7 @@ Both FTS5 indexes use `porter unicode61 remove_diacritics 2`. `bot_journal_fts` 
 The five memory tools and the two item tools (`item_save`, `item_list`, see "Open items") are always on and never grantable. The bot and memory rights come from `BotToolHost.activationOf(threadId)`, never from arguments. The engine decides those rights from the activation's key in one place (`memoryLaneOf`). Unknown starts have run rights.
 
 - **Run lane, consults, and bot-started chat turns** (`create:`, `wake:`, `question:…:default`): `memory_save` writes `run_note` whatever was asked, and replaces or absorbs only run notes. Entries the owner edited by hand cannot be absorbed in these turns. `memory_forget` is refused: "Ask the owner in the chat."
-- **Chat turns started by the owner's message** (`chat:`, including `chat:after:`) **or tapped answer** (`answer:`): owner facts and notes; `replaces` names the current version. These turns can also absorb hand-edited entries of the same kind. Forget works as before.
+- **Chat turns started by the owner's message** (`chat:`) **or tapped answer** (`answer:`): owner facts and notes; `replaces` names the current version. These turns can also absorb hand-edited entries of the same kind. Forget works as before.
 - The standing-wish fallback also needs these owner-started chat rights and a settled turn; a consult or bot-started turn never saves an owner entry through it.
 - Saves and forgets report their result, with the text, for a `memory` chip.
 

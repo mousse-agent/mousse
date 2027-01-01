@@ -4,7 +4,7 @@ export type HandoffSeat = { botId: string; channelId: string }
 export type HandoffRoute = { from: HandoffSeat; to: HandoffSeat }
 export type KeptHandoffRoute = HandoffRoute & { id: string }
 
-/** Work that waits for the owner's yes. `digest` covers its words, both bots and the reporting lines it was asked under. */
+/** Work that waits for the owner's yes. `digest` covers its words, both bots and the permission check it was asked under. */
 export type HandoffRequest = HandoffRoute & { id: string; digest: string; text: string; askedAt: number }
 
 /** For a local window alone. No bot, agent or other device reaches these. */

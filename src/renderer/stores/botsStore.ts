@@ -22,7 +22,6 @@ import type { BotFaceState } from '../components/bots/face/BotFace'
 import type { AttachedFile } from '../components/ChatComposer'
 import { attachmentPath, createPersonalBotsClient, errorText, personalBotsEvents, type PersonalBotsClient } from '../services/personalBotsClient'
 import { keepEqualById } from '../lib/keepEqual'
-import { botRetryOf } from '../components/bots/botRetry'
 import { expandComposerQuotes, insertQuoteToken, registerQuote, sentQuoteSourcesOf } from '../lib/composerQuotes'
 import { expandComposerThreadChips } from '../lib/composerThreadChips'
 import { expandComposerBotChips, tagTypedBots } from '../lib/composerBotChips'
@@ -30,7 +29,7 @@ import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
 import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, dropEndedReplies, noteBotRead, noteBotReply, noteBots, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
-import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, readRemoteCopy, recheckRemoteCopies, remoteBotPicturesOf, remoteWebPictureHash, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
+import { copyRemotePictures, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, readRemoteCopy, recheckRemoteCopies, remoteBotPicturesOf, remoteWebPictureHash, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
 import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
@@ -336,11 +335,8 @@ interface BotsState {
   /** Reply to a message (null: not any more). */
   setReplyingTo(botId: string, quote: BotChatQuote | null): void
   send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: { spoken?: true; requestId?: string }): Promise<void>
-  /**
-   * Retry on the bot's failed message `messageId`: the owner's words and files of the turn that failed are sent again
-   * (`botRetryOf`), once however often it is pressed. Nothing when that message offers no Retry.
-   */
-  retry(botId: string, messageId: string): Promise<void>
+  /** Retry (`BotSummary.retry`): the bot answers the owner's last messages, which got no answer. */
+  retry(botId: string): Promise<void>
   /** Sends a message shown as not sent (`unsent`) again, with its request id, so a copy that arrived is not doubled. */
   retryUnsent(botId: string, bubbleId: string): Promise<void>
   /** Stops the turn the chat shows (`BotSummary.chat`'s `activationId`), or the owner's reply without it. */
@@ -451,8 +447,6 @@ let unsubscribe: Array<() => void> = []
  * reuse its request id. A different (or cleared) quote is a different message, with its own id.
  */
 const failedSends = new Map<string, { text: string; replyToId?: string; clientRequestId: string; quotes?: SentQuoteSource[] }>()
-/** Each failed message's Retry, by its id: the request id it sends with, so a second press is the same send. */
-const retrySends = new Map<string, string>()
 /** The id of the bubble shown while the message sent with `clientRequestId` is on its way. */
 export const pendingId = (clientRequestId: string) => `pending:${clientRequestId}`
 /** The owner's messages among `incoming` that carry the request id they were sent with. */
@@ -1507,22 +1501,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }
     },
 
-    async retry(botId, messageId) {
-      const messages = cacheOf(botId).messages
-      const failed = messages.find((message) => message.id === messageId)
-      const again = failed ? botRetryOf(messages, failed) : null
-      if (!again) return
+    async retry(botId) {
       const owner = epoch
-      const clientRequestId = retrySends.get(messageId) ?? crypto.randomUUID()
-      retrySends.set(messageId, clientRequestId)
       set({ error: null })
-      try {
-        // A file of a bot of another computer is sent again from its copy here, read first when there is none.
-        const files = await filesToSend(botId, again.attachments, readRemoteFile)
-        const message = await bots().send(botId, again.text, clientRequestId, files, again.replyTo, ...(again.quotes ? [{ quotes: again.quotes }] as const : []))
-        if (owner !== epoch) return
-        putMessages(botId, [message])
-      } catch (cause) { fail(owner, cause, botId) }
+      try { await bots().retry(botId); if (owner === epoch) void get().refresh() } catch (cause) { fail(owner, cause, botId) }
     },
 
     async stop(botId, activationId) {

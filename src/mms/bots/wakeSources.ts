@@ -17,7 +17,7 @@ import { wakeCheckNames, wakeOnFits, type BotWakeEvent, type BotWakeFired } from
  * `runId`: the run it works on now, when running; a wake set then waits for that run's end. `busy`, when running or idle
  * and the reader can tell (`WakeThreadDeps.busy`): whether the thread is still busy, for a wake on its being done.
  */
-export type WakeThreadState = { state: 'running' | 'idle' | 'archived' | 'deleted' | 'unreachable'; title?: string; runId?: string; lastRun?: { status: string; endedAt?: string }; busy?: boolean }
+export type WakeThreadState = { state: 'running' | 'idle' | 'archived' | 'deleted' | 'unreachable'; title?: string; runId?: string; lastRun?: { status: string; endedAt?: string; runId?: string }; busy?: boolean }
 
 export interface WakeThreadDeps {
   /** The thread's record; undefined when it is gone. */
@@ -248,14 +248,14 @@ export function threadWakeOutcome(event: ThreadWakeEvent, seen: WakeThreadState 
     if (seen.state === 'archived') return { kind: 'thread', threadId: event.threadId, status: 'archived', archived: true, ...named }
     if (seen.state === 'running' || seen.state === 'idle') {
       if (event.on === 'archived' || !threadDone(seen)) return undefined
-      return { kind: 'thread', threadId: event.threadId, status: seen.lastRun?.status ?? 'completed', settled: true, ...named }
+      return { kind: 'thread', threadId: event.threadId, status: seen.lastRun?.status ?? 'completed', settled: true, ...(seen.lastRun?.runId ? { runId: seen.lastRun.runId } : {}), ...named }
     }
   }
   if (seen.state === 'running') return undefined
   if (seen.state === 'unreachable') return { kind: 'ended', reason: 'unreachable' }
   if (seen.state === 'archived') return { kind: 'ended', reason: 'thread_archived' }
   if (seen.state === 'deleted') return { kind: 'ended', reason: 'thread_deleted' }
-  return { kind: 'thread', threadId: event.threadId, status: seen.lastRun?.status ?? 'completed', ...(title ? { title: title.slice(0, 120) } : {}) }
+  return { kind: 'thread', threadId: event.threadId, status: seen.lastRun?.status ?? 'completed', ...(seen.lastRun?.runId ? { runId: seen.lastRun.runId } : {}), ...(title ? { title: title.slice(0, 120) } : {}) }
 }
 
 /**

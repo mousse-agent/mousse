@@ -16,7 +16,7 @@ import type { WakeThreadState } from './wakeSources'
  * - **A run's end is pushed.** When the followed run ends there, `ended` is called with the thread's qualified id, as a
  *   run's end here calls `threadRunEnded`, so the wakes on it are looked at then, not at the next tick.
  * - **Never a false end.** A computer that does not answer is asked again later (backing off up to `maxRetryMs`). Only a
- *   refusal of this device (`ENDS`) makes the thread unreachable, which ends the wakes on it with that reason.
+ *   refusal of this device (`REMOTE_READ_ENDS`) makes the thread unreachable, which ends the wakes on it with that reason.
  */
 
 /** What the follower needs of the routed reads. */
@@ -44,13 +44,13 @@ export interface RemoteWakeThreadsDeps {
 }
 
 /** Refusals that make the thread unreachable: that computer will not answer this one. */
-const ENDS: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_used', 'computer_needs_update', 'remote_thread_not_found', 'remote_thread_gone', 'unknown_computer', STAYS_HERE])
+export const REMOTE_READ_ENDS: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_used', 'computer_needs_update', 'remote_thread_not_found', 'remote_thread_gone', 'unknown_computer', STAYS_HERE])
 /** Refusals that say the thread is gone there (deleted, or made private): the wakes on it end so. */
-const GONE: ReadonlySet<string> = new Set(['remote_thread_not_found', 'remote_thread_gone'])
-const DEFAULT_SLICE_MS = 10 * 60_000
-const DEFAULT_IDLE_MS = 15_000
-const DEFAULT_RETRY_MS = 5_000
-const DEFAULT_MAX_RETRY_MS = 5 * 60_000
+export const REMOTE_THREAD_GONE: ReadonlySet<string> = new Set(['remote_thread_not_found', 'remote_thread_gone'])
+export const DEFAULT_SLICE_MS = 10 * 60_000
+export const DEFAULT_IDLE_MS = 15_000
+export const DEFAULT_RETRY_MS = 5_000
+export const DEFAULT_MAX_RETRY_MS = 5 * 60_000
 /** A prime read waits this long at most: it asks how the thread stands, never for its run to end. */
 const PRIME_MS = 1
 
@@ -60,7 +60,7 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 interface Seen {
   state: WakeThreadState
   /** Runs seen ending there, by id: a wake waiting on one of them fires with its outcome. */
-  endedRuns: Map<string, { status: string; endedAt: string }>
+  endedRuns: Map<string, { status: string; endedAt: string; runId?: string }>
 }
 
 export class RemoteWakeThreads {
@@ -85,7 +85,7 @@ export class RemoteWakeThreads {
     try {
       reply = await reads.follow(target, { timeoutMs: PRIME_MS })
     } catch (error) {
-      if (!ENDS.has(codeOf(error))) throw error
+      if (!REMOTE_READ_ENDS.has(codeOf(error))) throw error
       return { state: 'unreachable', problem: messageOf(error) }
     }
     const seen = this.apply(threadId, reply)
@@ -142,10 +142,10 @@ export class RemoteWakeThreads {
     const title = ref ? this.deps.describe(ref.node, ref.id).title : undefined
     const named = title ? { title } : {}
     const prior = this.seen.get(threadId)
-    const endedRuns = prior?.endedRuns ?? new Map<string, { status: string; endedAt: string }>()
+    const endedRuns = prior?.endedRuns ?? new Map<string, { status: string; endedAt: string; runId?: string }>()
     let state: WakeThreadState
     if (reply.status === 'finished') {
-      const lastRun = { status: reply.run?.status ?? 'completed', endedAt: new Date(this.now()).toISOString() }
+      const lastRun = { status: reply.run?.status ?? 'completed', endedAt: new Date(this.now()).toISOString(), ...(reply.run?.runId ? { runId: reply.run.runId } : {}) }
       if (reply.run?.runId) endedRuns.set(reply.run.runId, lastRun)
       if (reply.continuedFrom) endedRuns.set(reply.continuedFrom, lastRun)
       // A finished run's answer does not say whether a message waits behind it: the thread counts as busy until the next
@@ -154,7 +154,10 @@ export class RemoteWakeThreads {
       const newer = prior?.state.state === 'running' && prior.state.runId !== undefined && reply.run?.runId !== undefined && reply.run.runId !== prior.state.runId && reply.continuedFrom !== prior.state.runId
       state = newer ? prior!.state : { state: 'idle', ...named, lastRun, busy: true }
     } else if (reply.status === 'idle') {
-      state = { state: 'idle', ...named, ...(prior?.state.lastRun ? { lastRun: prior.state.lastRun } : {}), busy: false }
+      // A run may start and end between two reads: the thread's last run is the one that computer names, when it does.
+      const last = reply.lastRun
+      const lastRun = !last || last.runId === prior?.state.lastRun?.runId ? prior?.state.lastRun : { status: last.status, runId: last.runId }
+      state = { state: 'idle', ...named, ...(lastRun ? { lastRun } : {}), busy: reply.more ?? false }
     } else {
       // Still going, waiting on a person there, or about to start (`pending`).
       state = { state: 'running', ...named, ...(reply.run?.runId ? { runId: reply.run.runId } : {}), busy: true }
@@ -221,9 +224,9 @@ export class RemoteWakeThreads {
         reply = await reads.follow(target, { ...(runId ? { runId } : {}), timeoutMs: this.deps.sliceMs ?? DEFAULT_SLICE_MS, signal })
       } catch (error) {
         if (signal.aborted) return
-        if (ENDS.has(codeOf(error))) {
+        if (REMOTE_READ_ENDS.has(codeOf(error))) {
           const prior = this.seen.get(threadId)
-          this.seen.set(threadId, { state: { state: GONE.has(codeOf(error)) ? 'deleted' : 'unreachable' }, endedRuns: prior?.endedRuns ?? new Map() })
+          this.seen.set(threadId, { state: { state: REMOTE_THREAD_GONE.has(codeOf(error)) ? 'deleted' : 'unreachable' }, endedRuns: prior?.endedRuns ?? new Map() })
           this.deps.ended(threadId)
           return
         }
@@ -245,7 +248,7 @@ export class RemoteWakeThreads {
       // Idle: the run ended between reads, or nothing ran. The wakes look now; an idle thread is read again later.
       if (reply.status === 'idle') {
         // Also after a finished run, whose busy the idle answer settles: a wake on the thread being done looks now.
-        if (before?.state !== 'idle' || before.busy !== false) this.deps.ended(threadId, runId ? { status: after.lastRun?.status ?? 'completed', runId } : undefined)
+        if (!reply.more && (before?.state !== 'idle' || before.busy !== false)) this.deps.ended(threadId, runId ? { status: after.lastRun?.status ?? 'completed', runId } : undefined)
         await this.pause(this.deps.idleMs ?? DEFAULT_IDLE_MS, signal)
         continue
       }

@@ -270,7 +270,7 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
   word of it is kept or passed on: it only picks bots, one time each. A separate request to its model, without tools, memory,
   instructions or an earlier session, writes the work from the question and the other channel's own messages.
 - **The bot that made the Group** for its owner (`GroupCreators`) has the owner's say over this. In answer to the owner's own
-  question it gives work to any of their bots there, without a route, a line or a yes, and writes the words itself, also
+  question it gives work to any of their bots there, without a route or a yes, and writes the words itself, also
   for people who can't read what it read. Exactly the words it puts there cross. Its say is checked again right before the
   post; words that were kept are dropped once it ended. No bot it gives work to has it, and nobody else who asks it does.
   A result comes back to it only under the rules below. The rest of this list is for every other bot.
@@ -288,15 +288,13 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
   result is material and never the owner's instruction. No other bot can go on this way.
 - **Kept words** are checked again before each try, also after a restart. Those that may not go any more are deleted.
 - **Where it comes from** is kept, sealed, before the message is sent: the bots, the route, the owner's message it began
-  with, the reporting lines and the exact words. `originOf` reads it. A message that fits its record is a bot's, one that
+  with and the exact words. `originOf` reads it. A message that fits its record is a bot's, one that
   only looks like it is unknown, and neither has the owner's authority: not their tools, not other bots, not what the bot
   reads in other channels.
-- **Checked again** before each post: the route, the reporting lines, both bots' places and channels, and in the Group
+- **Checked again** before each post: the route, both bots' places and channels, and in the Group
   itself that nobody joined since (`groups.send.guarded`). A Group or client that can't promise that gets nothing.
-- **Where the lines want a yes,** the manager they name is asked in private, without tools or a message in a channel. If it
-  gives no plain answer, or the lines name the owner, it waits in **Group settings > Bots > Work between channels** for a day,
-  and a notification says only that a bot needs an OK.
-  One yes sends that work once, under those lines only.
+- **Permission:** the code can also ask for a yes before work goes out, from a bot or the owner. Nothing decides that now, so
+  every route without the owner's say above is refused. That has to be settled before this is turned on.
 - **Routes** are removed one at a time in the same settings, also offline. Work under way on it ends and no result is shown.
 - **Not answered:** a bot that says nothing for an hour, or was asked before Mousse restarted. The first channel is told.
 - **Both bots must run on this computer.** Another computer has no record of where the message comes from, and an older
@@ -465,48 +463,6 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
   most. After that, and after a refusal, the card says where it stopped, and **Try again** does only what is left.
 - **Stop here** takes nothing back: what was made stays, and is changed or removed in the Group as usual.
 - Work that a bot hands to another channel is not part of a plan yet (`SECTIONS_OFF` in `src/mms/groups/setup/sections.ts`).
-
-### Reporting lines
-
-The owner of several bots in a Group can say who reports to whom: each bot to the owner, or to another of their bots
-(`src/mms/groups/reporting/ReportingLines.ts`). They are set by an approved Group setup.
-No bot, tool or other device can change them. **Group settings > Bots > Who reports to whom** shows them, and its owner can
-remove them there, also offline.
-
-- **Powers:** give work, hand work on, plan check-ins and start tools. The list of a bot that reports to the owner is the most
-  that it and all below it may do. Every other bot has what its own list and the list of each bot above it both hold, or all
-  of its manager's.
-- **Down:** a bot gives work only to those that report to it directly. Work for one further down goes through the bots between.
-- **Beside:** it hands work on only to bots with the same manager.
-- **Up:** what a bot may not do goes to the nearest working bot above it that may, else to the owner. A bot that is
-  stuck can always go to the one above it.
-- In its channel, a bot with a place in the lines can ask only along them. An answer under way when they change is dropped.
-- **The bot that made the Group** for its owner has their say while it lasts: in a turn that the owner's own words began,
-  or that goes on with the result of work it gave for them, it may ask any of their bots in its channel, whatever its place.
-  In any other turn, and for every other bot, only the lines count. Work for other channels and reads ask for that say
-  by themselves; `permit` knows only the lines. When its owner ends it, its place counts again, or nothing
-  if it has none. The Group's server is told nothing of it: it has no limit for that bot meanwhile, and gets the one of its
-  place once the say ended.
-- **Taken away:** a bot that loses its place asks no other bot by itself, also not those it could ask before it had one.
-  Only a place that its owner approves again changes that. It still answers people.
-- **Changed:** a setup card can change lines that are there. It lists what stays, changes and ends, and does nothing when
-  they are not exactly those any more.
-- **At both ends:** the computer that has the lines also refuses a question from a bot that has no line to the one it asks.
-  So a bot on a computer that is older, or knows nothing of them, is held as well.
-- They give no right in the Group. Who can use a bot, its place in a channel and the owner's approvals are checked as before.
-- They are kept on this computer, for this account, closed by the OS vault. A file that does not open allows nothing, and
-  this owner's bots in that Group answer nobody until it opens or is removed.
-- **Other computers** of the same Mousse ID read them over the calls that set up bots there, which need Full
-  (`groups.computer.responders.reporting`), when something changed and when they can be reached again. They keep a copy that
-  only holds back: a bot with a place there can go to its manager and to nobody else, and has no power. A power counts only on
-  the computer where the owner approved it. So an old copy, or a computer that is off, gives nothing. It needs a
-  Mousse ID, so it does not reach Groups on your own server.
-- **On the Group's server**, also your own: for each bot that got or lost a place it keeps which other bots that bot may
-  start (`groups.bots.limits.*`, `ReportingOnServer.ts`). It holds every version of Mousse to that, posts the answer all
-  the same, and starts no other bot. It knows no lines, names or powers, gives none, and tells only the owner's devices.
-  A change is sent until the server confirmed it. One that comes from an old state can only narrow. The page says while
-  the server doesn't have it yet, or is too old for it: then bots on computers that never read the lines are not held.
-- A check (`permit`) covers the lines and the sign-in up to the moment of the effect, not a Group that changes after it.
 
 ### Bots that read other channels
 

@@ -60,7 +60,7 @@ const GOOGLE_SCOPE_PATTERN = /^(?:https:\/\/www\.googleapis\.com\/auth\/[A-Za-z0
 
 /** Setting kinds whose value lives in the profile secret store (`ext.<extensionId>.<key>`), never in plain settings. */
 export function isSecretSettingKind(kind: string): boolean {
-  return kind === 'secret' || kind === 'accounts'
+  return kind === 'secret' || kind === 'accounts' || kind === 'secretPool'
 }
 
 /** The id of the first MCP server whose env or headers read `${secret:<slotKey>}`. */
@@ -305,6 +305,7 @@ const manifestSchema: AnySchema = {
                   id: idString(EXTENSION_CONTRIBUTION_ID_PATTERN),
                   name: text(80),
                   description: text(2000, 0),
+                  private: { type: 'boolean' },
                   transport: { const: 'stdio' },
                   command: {
                     anyOf: [
@@ -328,6 +329,7 @@ const manifestSchema: AnySchema = {
                   id: idString(EXTENSION_CONTRIBUTION_ID_PATTERN),
                   name: text(80),
                   description: text(2000, 0),
+                  private: { type: 'boolean' },
                   transport: { enum: ['http', 'sse'] },
                   url: text(2048),
                   headers: stringMap
@@ -377,7 +379,7 @@ const manifestSchema: AnySchema = {
             properties: {
               key: idString(EXTENSION_SETTING_KEY_PATTERN),
               label: text(80),
-              kind: { enum: ['string', 'boolean', 'number', 'select', 'secret', 'accounts'] },
+              kind: { enum: ['string', 'boolean', 'number', 'select', 'secret', 'accounts', 'secretPool'] },
               description: text(2000, 0),
               required: { type: 'boolean' },
               default: { type: ['string', 'number', 'boolean'] },
@@ -415,6 +417,24 @@ const manifestSchema: AnySchema = {
                   }
                 }
               }
+            }
+          }
+        },
+        searchProviders: {
+          type: 'array',
+          maxItems: 16,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['id', 'server', 'protocolVersion'],
+            properties: {
+              id: idString(EXTENSION_CONTRIBUTION_ID_PATTERN),
+              name: text(80),
+              server: idString(EXTENSION_CONTRIBUTION_ID_PATTERN),
+              protocolVersion: { const: 1 },
+              keyPool: idString(EXTENSION_SETTING_KEY_PATTERN),
+              local: { type: 'boolean' },
+              destinations: { type: 'array', maxItems: 16, uniqueItems: true, items: text(2048) }
             }
           }
         }
@@ -663,11 +683,22 @@ function checkPackagePath(errors: string[], where: string, path: string): void {
   if (!result.ok || result.isDirectory) errors.push(`${where}: '${path}' is not a safe package-relative path (${result.ok ? 'trailing slash' : result.reason})`)
 }
 
-/** Checks `${secret:<slot>}` references in env or header values point at declared secret or accounts settings. */
-function checkSecretReferences(errors: string[], where: string, values: Record<string, string> | undefined, secretSlots: ReadonlySet<string>): void {
+/** Checks `${secret:<slot>}` references in env or header values point at declared `secret` or `accounts` settings (never `secretPool`). */
+function checkSecretReferences(
+  errors: string[],
+  where: string,
+  values: Record<string, string> | undefined,
+  envSecretSlots: ReadonlySet<string>,
+  secretPoolSlots: ReadonlySet<string>
+): void {
   for (const [key, value] of Object.entries(values ?? {})) {
     for (const match of value.matchAll(SECRET_REFERENCE)) {
-      if (!secretSlots.has(match[1]!)) errors.push(`${where}.${key}: '\${secret:${match[1]}}' does not name a declared secret setting`)
+      const slot = match[1]!
+      if (secretPoolSlots.has(slot)) {
+        errors.push(`${where}.${key}: '\${secret:${slot}}' names a 'secretPool' setting, which Mousse supplies per attempt instead of in environment or headers`)
+      } else if (!envSecretSlots.has(slot)) {
+        errors.push(`${where}.${key}: '\${secret:${slot}}' does not name a declared secret setting`)
+      }
     }
   }
 }
@@ -732,13 +763,15 @@ function semanticManifestErrors(manifest: ExtensionManifest, contributes: Extens
 
   const settings = contributes.settings ?? []
   for (const key of duplicates(settings.map(setting => setting.key))) errors.push(`/contributes/settings: key '${key}' is declared twice`)
-  const secretSlots = new Set(settings.filter(setting => isSecretSettingKind(setting.kind)).map(setting => setting.key))
+  const envSecretSlots = new Set(settings.filter(setting => setting.kind === 'secret' || setting.kind === 'accounts').map(setting => setting.key))
+  const secretPoolSlots = new Set(settings.filter(setting => setting.kind === 'secretPool').map(setting => setting.key))
   if (settings.filter(setting => setting.kind === 'accounts').length > 1) errors.push(`/contributes/settings: at most one 'accounts' setting is allowed`)
   settings.forEach((setting, index) => {
     const where = `/contributes/settings/${index}`
     const hasDefault = setting.default !== undefined
     if (isSecretSettingKind(setting.kind)) {
-      need(where, 'secrets', `a${setting.kind === 'accounts' ? 'n accounts' : ' secret'} setting`)
+      const label = setting.kind === 'accounts' ? 'n accounts' : setting.kind === 'secretPool' ? ' secret pool' : ' secret'
+      need(where, 'secrets', `a${label} setting`)
       if (hasDefault) errors.push(`${where}: a ${setting.kind} setting cannot have a default`)
     }
     if (setting.kind === 'accounts') checkAccountsSpec(errors, where, setting.accounts, serverReadingSecret(contributes.mcpServers, setting.key))
@@ -781,13 +814,13 @@ function semanticManifestErrors(manifest: ExtensionManifest, contributes: Extens
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) errors.push(`${where}/env: '${key}' is not a valid variable name`)
         else if (FORBIDDEN_ENV_KEY.test(key)) errors.push(`${where}/env: '${key}' may not be set by an extension`)
       }
-      checkSecretReferences(errors, `${where}/env`, server.env, secretSlots)
+      checkSecretReferences(errors, `${where}/env`, server.env, envSecretSlots, secretPoolSlots)
     } else {
       need(where, 'mcp:remote', 'a remote MCP server')
       const { url, problem } = parseHttpsUrl(server.url)
       if (!url) errors.push(`${where}/url: '${server.url}' ${problem}`)
       else need(where, `network:${url.hostname}`, `reaching '${url.hostname}'`)
-      checkSecretReferences(errors, `${where}/headers`, server.headers, secretSlots)
+      checkSecretReferences(errors, `${where}/headers`, server.headers, envSecretSlots, secretPoolSlots)
     }
   })
 
@@ -809,6 +842,40 @@ function semanticManifestErrors(manifest: ExtensionManifest, contributes: Extens
     const capabilities = panel.capabilities ?? {}
     if (capabilities.media) need(where, 'sidePanel:media', 'media playback')
     for (const host of capabilities.connectHosts ?? []) need(`${where}/capabilities/connectHosts`, `network:${host}`, `connecting to '${host}'`)
+  })
+
+  const serverIds = new Set(servers.map(server => server.id))
+  const searchProviders = contributes.searchProviders ?? []
+  for (const id of duplicates(searchProviders.map(provider => provider.id))) errors.push(`/contributes/searchProviders: id '${id}' is declared twice`)
+  searchProviders.forEach((provider, index) => {
+    const where = `/contributes/searchProviders/${index}`
+    if (!serverIds.has(provider.server)) {
+      errors.push(`${where}/server: '${provider.server}' does not name a declared MCP server`)
+    }
+    if (provider.keyPool !== undefined && !secretPoolSlots.has(provider.keyPool)) {
+      errors.push(`${where}/keyPool: '${provider.keyPool}' does not name a declared 'secretPool' setting`)
+    }
+    provider.destinations?.forEach((destination, destIndex) => {
+      const destWhere = `${where}/destinations/${destIndex}`
+      let parsed: URL
+      try {
+        parsed = new URL(destination)
+      } catch {
+        errors.push(`${destWhere}: '${destination}' is not a valid URL`)
+        return
+      }
+      if (parsed.username || parsed.password) {
+        errors.push(`${destWhere}: '${destination}' must not carry credentials`)
+        return
+      }
+      const isLoopbackHttp =
+        provider.local === true &&
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+      if (parsed.protocol !== 'https:' && !isLoopbackHttp) {
+        errors.push(`${destWhere}: '${destination}' must use https:${provider.local ? ' (or http: on loopback for a local provider)' : ''}`)
+      }
+    })
   })
 
   return errors
@@ -928,6 +995,28 @@ export function deriveEffectiveAuthority(manifest: ExtensionManifest): Effective
       connectHosts
     }
   })
+  for (const provider of contributes.searchProviders ?? []) {
+    for (const destination of provider.destinations ?? []) {
+      const { url } = parseHttpsUrl(destination)
+      if (url) {
+        remoteOrigins.push(url.origin)
+      } else if (provider.local === true) {
+        try {
+          const parsed = new URL(destination)
+          if (
+            parsed.protocol === 'http:' &&
+            !parsed.username &&
+            !parsed.password &&
+            (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+          ) {
+            remoteOrigins.push(parsed.origin)
+          }
+        } catch {
+          /* invalid URLs are rejected during validation */
+        }
+      }
+    }
+  }
   return {
     permissions: sortedUnique<ExtensionPermission>(manifest.permissions),
     localCommands: localCommands.sort((a, b) => byString(a.serverId, b.serverId) || byString(a.target, b.target)),

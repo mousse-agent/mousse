@@ -1408,7 +1408,7 @@ export class BotMemoryStore {
         if (row.activation_id && quote !== undefined) {
           const journal = this.get('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?', botId, `bm:${source.messageId}`)
           const ref = journal && `j${String(journal.seq)}`
-          replaceQuoteLine(this.db, botId, row.id as string, row.activation_id as string, quoteSourceLine(source, quote, ref), quoteSourceLine(place, quote, ref))
+          replaceQuoteLine(this.db, botId, row.id as string, quoteSourceLine(source, quote, ref), quoteSourceLine(place, quote, ref))
         }
         return place
       })
@@ -1865,13 +1865,14 @@ function redactQuestionCopies(tx: BotStoreTx, has: (table: string) => boolean, b
   if (question.message_id === messageId && typeof asked === 'string') for (const tool of ['question_ask', 'ask_owner']) redactCalls(tool, "activation_id = ? AND json_extract(json, '$.input.question') = ?", question.activation_id, asked)
 }
 
-// The same quote can be in the initial prompt, a joined turn or its journal copy.
-function replaceQuoteLine(tx: BotStoreTx, botId: string, rowId: string, activationId: string, line: string, text: string): void {
+// The same quote can be in the initial prompt, a joined turn, its journal copy, or a turn that ended before another
+// answered its message again (`BotEngine.answerAgainInTx`).
+function replaceQuoteLine(tx: BotStoreTx, botId: string, rowId: string, line: string, text: string): void {
   const has = (table: string) => Boolean(tx.statement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
-  if (has('bot_activations')) tx.statement("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.input', replace(json_extract(trigger_json, '$.input'), ?, ?)) WHERE id = ? AND instr(json_extract(trigger_json, '$.input'), ?) > 0").run(line, text, activationId, line)
-  if (has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', replace(json_extract(prompt_json, '$.text'), ?, ?)) WHERE activation_id = ? AND instr(json_extract(prompt_json, '$.text'), ?) > 0").run(line, text, activationId, line)
+  if (has('bot_activations')) tx.statement("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.input', replace(json_extract(trigger_json, '$.input'), ?, ?)) WHERE bot_id = ? AND instr(json_extract(trigger_json, '$.input'), ?) > 0").run(line, text, botId, line)
+  if (has('bot_activations') && has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', replace(json_extract(prompt_json, '$.text'), ?, ?)) WHERE activation_id IN (SELECT id FROM bot_activations WHERE bot_id = ?) AND instr(json_extract(prompt_json, '$.text'), ?) > 0").run(line, text, botId, line)
   if (has('bot_work_notes')) tx.statement('UPDATE bot_work_notes SET text = replace(text, ?, ?) WHERE bot_id = ? AND from_message = ?').run(line, text, botId, rowId)
-  if (has('bot_journal')) tx.statement('UPDATE bot_journal SET text = replace(text, ?, ?) WHERE bot_id = ? AND activation_id = ? AND instr(text, ?) > 0').run(line, text, botId, activationId, line)
+  if (has('bot_journal')) tx.statement('UPDATE bot_journal SET text = replace(text, ?, ?) WHERE bot_id = ? AND instr(text, ?) > 0').run(line, text, botId, line)
 }
 
 function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, text: string): void {
@@ -1909,7 +1910,7 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
       for (const source of sources) {
         const line = source.messageId === messageId && row.activation_id && words[source.quote] !== undefined ? quoteSourceLine(source, words[source.quote]!, journaled && `j${journaled.seq}`) : undefined
         if (!line) continue
-        replaceQuoteLine(tx, botId, row.id, row.activation_id!, line, text)
+        replaceQuoteLine(tx, botId, row.id, line, text)
       }
     }
   }

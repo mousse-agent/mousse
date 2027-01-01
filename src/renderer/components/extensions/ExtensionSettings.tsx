@@ -29,7 +29,7 @@ export function ExtensionSettings({ summary }: { summary: ExtensionSummary }) {
 
   const settings = manifest.contributes?.settings ?? []
   const accounts = settings.find(isAccountsSetting)
-  const others = settings.filter((setting) => setting.kind !== 'accounts')
+  const others = settings.filter((setting) => setting.kind !== 'accounts' && setting.kind !== 'secretPool')
   const missing = missingSettingsOf(summary)
   // The step leads to the fields; they stay until every one that is needed is filled in.
   const showFields = missing.length === 0 || (filling && missing[0]!.kind !== 'accounts')
@@ -50,7 +50,7 @@ function SetupCard({ summary, missing, onFill }: { summary: ExtensionSummary; mi
   const next = missing[0]!
   const off = status === 'disabled' && next.kind === 'accounts'
   const [title, button] = next.kind === 'accounts' ? [`Connect your ${name} to start`, `Connect ${name}`]
-    : missing.some((setting) => setting.kind !== 'secret') ? ['Set it up to start', 'Set up']
+    : missing.some((setting) => setting.kind !== 'secret' && setting.kind !== 'secretPool') ? ['Set it up to start', 'Set up']
       : missing.length === 1 ? ['Add your key to start', 'Add key'] : ['Add your keys to start', 'Add keys']
   return <section className="extension-setup" aria-label={title}>
     <div className="extension-setup-text">

@@ -202,7 +202,6 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.hosted.sync' && options.hosted) return { synced: true, active: 0, pruned: 0 }
     if (live === 'groups.bots.notes') return { bots: [] }
     if (live === 'groups.handoffs.read') return { routes: [], requests: [] }
-    if (live === 'groups.reporting.read') return {}
     if (live === 'groups.creator.read') return { account: 'local' }
     // A service from before Group bots; tests/renderer/groupResponders.test.ts has one that runs them.
     if (live.startsWith('groups.responders.')) throw Object.assign(new Error('Domain method is unavailable'), { code: 'method_not_available' })

@@ -6,7 +6,6 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/shared/net/errors'
 import { give } from '../access/modes'
 import { eventually, REAL_HELPER, type Computer } from './checks/harness'
-import { give } from '../access/modes'
 import { computer, crashOnce, device, fabricOf, sleep, stopsLettingIn, stored } from './linkStateKit'
 
 vi.hoisted(() => {

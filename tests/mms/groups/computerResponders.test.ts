@@ -62,20 +62,6 @@ it.each<[string, Record<string, unknown>]>([
   expect(responders.save).not.toHaveBeenCalled()
 })
 
-it('tells who reports to whom only to who may ask, of its own Group', async () => {
-  const { responders, peer, state } = served()
-  const said = { seats: [], held: [id('7')] }
-  const reporting = vi.fn(() => said)
-  const service = new ServedResponders({ responders, joined: () => state.here, account: () => state.account, reporting })
-  const ask = (raw: unknown = { spaceId: SPACE }) => service.request('groups.computer.responders.reporting', raw, peer)
-  expect(await ask()).toEqual(said)
-  expect(reporting).toHaveBeenCalledWith(id('d'))
-  await expect(ask({ spaceId: SPACE, seats: [] })).rejects.toMatchObject({ code: 'invalid_params' })
-  state.may = false
-  await expect(ask()).rejects.toMatchObject({ code: 'not_available' })
-  expect(reporting).toHaveBeenCalledTimes(1)
-})
-
 it('refuses who may not ask, an agent, and a Group it is not in', async () => {
   const { service, responders, peer, state } = served()
   await expect(service.request(SAVE, { ...wire, ...bot }, { ...peer, agent: true })).rejects.toMatchObject({ code: 'not_available' })
