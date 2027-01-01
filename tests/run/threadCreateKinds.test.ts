@@ -37,6 +37,7 @@ describe('thread_create kinds', () => {
       createThread,
       createRemoteThread,
       watchSettle,
+      listProjects: () => [{ id: 'home', name: 'Mousse' }, { id: 'other', name: 'Release notes' }],
       threadMeta: (id) => ({ id, name: id, ...(callerProjectId !== null ? { projectId: callerProjectId } : {}) }) as never,
       ...(options.readOnly ? { readOnlyThread: () => true } : {})
     })
@@ -101,6 +102,7 @@ describe('thread_create kinds', () => {
     it.each([
       { name: 'same project with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', title: 'Side bug', message: 'Investigate rate limit', notify: true }, allow: false },
       { name: 'same project (whitespace) with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: ' home ', message: 'Investigate rate limit', notify: true }, allow: false },
+      { name: 'same project (by its name) with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: 'mousse', message: 'Investigate rate limit', notify: true }, allow: false },
       { name: 'same project with notify and userRequestedThread: false', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', message: 'Side bug', notify: true, userRequestedThread: false }, allow: false },
       { name: 'same project with notify and userRequestedThread: true', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', title: 'User threads', message: 'Start first draft', notify: true, userRequestedThread: true }, allow: true },
       { name: 'both No project with notify', callerProjectId: null, args: { kind: 'thread', projectId: null, message: 'Side task', notify: true }, allow: false },
