@@ -2,18 +2,17 @@
   "version": 1,
   "claims": [
     {
-      "task": "fix/phone-voice-waiting-sound",
-      "session": "pc-edd4ed-eaa1c4",
-      "machine": "pc-edd4ed",
-      "branch": "fix/phone-voice-waiting-sound",
+      "task": "bot-job-list-truth",
+      "session": "pc-0db3bc-fefaa2",
+      "machine": "pc-0db3bc",
+      "branch": "bot-job-list-truth",
       "paths": [
-        "src/shared/speechRelay.ts",
-        "src/renderer/speechRelay/phoneSpeechJobs.ts",
-        "src/renderer/speechRelay/PhoneSpeechHost.tsx",
-        "tests/phoneSpeechJobs.test.ts"
+        "src/mms/bots",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/orchestrator/OrchestratorService.ts"
       ],
-      "claimedAt": "2026-12-31T04:53:01.456Z",
-      "expiresAt": "2026-12-31T06:53:01.456Z"
+      "claimedAt": "2027-01-01T08:53:13.687Z",
+      "expiresAt": "2027-01-01T10:53:13.687Z"
     },
     {
       "task": "groups-bot-setup",
@@ -26,20 +25,6 @@
       ],
       "claimedAt": "2026-12-31T11:58:21.602Z",
       "expiresAt": "2026-12-31T13:58:21.602Z"
-    },
-    {
-      "task": "groups-formatted-messages",
-      "session": "pc-0db3bc-fbd471",
-      "machine": "pc-0db3bc",
-      "branch": "groups-formatted-messages",
-      "paths": [
-        "src/renderer/components/groups/GroupMessageText.tsx",
-        "src/renderer/styles/group-rows.css",
-        "src/renderer/chat/components/agent-elements/markdown.tsx",
-        "src/shared/previewText.ts"
-      ],
-      "claimedAt": "2026-12-31T06:09:33.938Z",
-      "expiresAt": "2026-12-31T08:09:33.938Z"
     }
   ]
 }
