@@ -152,6 +152,17 @@ it('sums up other channels only while that can be posted, and keeps one that is 
   await click('Post rollups on a schedule')
   expect(dialog()!.textContent).not.toContain('Channels to sum up')
   await click('Close')
+  // Edited, it promises nothing, and only one of this channel alone can be saved.
+  await click('Edit schedule: Summary of #design')
+  const save = () => [...dialog()!.querySelectorAll('button')].find((button) => button.textContent === 'Save changes')!
+  expect(dialog()!.textContent).toContain('posts nothing now')
+  expect(dialog()!.textContent).not.toContain('At each time Mousse posts')
+  expect(save().disabled).toBe(true)
+  await click('Remove #design')
+  expect(dialog()!.textContent).toContain('At each time Mousse posts')
+  expect(save().disabled).toBe(false)
+  await click('Close')
+  expect(service.state.rollupSaves).toEqual([])
   await click('Pause schedule: Summary of #design')
   expect(service.state.rollups.get('general')![0]!.paused).toBe(true)
   expect(host.textContent).not.toContain('Doesn’t post now')

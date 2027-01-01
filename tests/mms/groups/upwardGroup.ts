@@ -31,6 +31,9 @@ export class FakeGroup {
   async capabilities() {
     return this.offers
   }
+  async offersIn(_groupId: string, op: string) {
+    return this.offers.includes(op)
+  }
   async call(method: string, input: Record<string, any>, _signal?: AbortSignal, _chat?: boolean, guard?: { still(): boolean }): Promise<any> {
     await this.before(method, input)
     if (guard && !guard.still()) throw no('withdrawn')

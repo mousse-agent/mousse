@@ -126,7 +126,7 @@ function Rollups({ view, listed, state, scheduled }: { view: GroupView; listed: 
           one={one}
           title={one.from ? 'Summary of ' + channelsOf(view, one.from) : 'Scheduled summary'}
           about={models.find((m) => keyOf(m) === keyOf(one))?.label}
-          blocked={one.from && !state.listed?.others ? 'Doesn’t post now: summaries of other channels don’t work with this version of Mousse yet.' : undefined}
+          blocked={one.from && !state.listed?.others ? 'Doesn’t post now: summaries of other channels don’t work with this version of Mousse or this Group’s server yet.' : undefined}
           state={state}
           canEdit={models.length > 0 && canPost}
           onEdit={() => setOpen({ schedule: one })}
@@ -175,9 +175,11 @@ function RollupScheduleDialog({
   const [sent, setSent] = useState<RollupScheduleChange>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  /** It sums up others, and that can't be posted now: it can only be made one of this channel, paused or deleted. */
+  const blocked = from.length > 0 && !state.listed?.others
   const locked = saving || !!sent
   const model = models.find((m) => keyOf(m) === picked)
-  const ready = !saving && state.online && (!!sent || (!!model && wholeTime(when)))
+  const ready = !saving && state.online && !blocked && (!!sent || (!!model && wholeTime(when)))
   async function submit() {
     if (!ready) return
     const change: RollupScheduleChange | undefined = sent ?? (model && {
@@ -214,17 +216,25 @@ function RollupScheduleDialog({
       <GroupPane
         about={
           <>
-            <GroupFact icon={Clock}>
-              At each time Mousse posts a summary of the new messages in {from.length ? channelsOf(view, from) : '#' + channel.name}
-              {from.length > 0 && ` here in #${channel.name}`} as <strong>your message</strong>, marked “Scheduled summary”. It posts
-              nothing when nothing is new.
-            </GroupFact>
-            <GroupFact icon={Eye}>
+            {blocked ? (
+              <GroupFact icon={Clock}>
+                This summary of {channelsOf(view, from)} posts nothing now: summaries of other channels don’t work with this version of
+                Mousse or this Group’s server yet. Take the other channels out to sum up #{channel.name} instead, or close this and
+                keep it as it is.
+              </GroupFact>
+            ) : (
+              <GroupFact icon={Clock}>
+                At each time Mousse posts a summary of the new messages in {from.length ? channelsOf(view, from) : '#' + channel.name}
+                {from.length > 0 && ` here in #${channel.name}`} as <strong>your message</strong>, marked “Scheduled summary”. It posts
+                nothing when nothing is new.
+              </GroupFact>
+            )}
+            {!blocked && <GroupFact icon={Eye}>
               Everyone who can read #{channel.name} sees it. Private conversations are never part of it.
               {from.length > 0 && ' It pauses when somebody here can’t read one of the channels it sums up.'}
-            </GroupFact>
-            <GroupFact icon={Send}>The messages go to {model ? <strong>{model.label}</strong> : 'the model'}, on your account.</GroupFact>
-            <GroupFact icon={Monitor}>It runs while Mousse is open on this computer.</GroupFact>
+            </GroupFact>}
+            {!blocked && <GroupFact icon={Send}>The messages go to {model ? <strong>{model.label}</strong> : 'the model'}, on your account.</GroupFact>}
+            {!blocked && <GroupFact icon={Monitor}>It runs while Mousse is open on this computer.</GroupFact>}
           </>
         }
         footer={

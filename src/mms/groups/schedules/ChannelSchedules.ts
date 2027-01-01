@@ -13,7 +13,7 @@ import type { GroupService } from '../GroupService'
 import type { RollupNames, ScheduledRollups } from '../rollups/ScheduledRollups'
 
 export interface ChannelSchedulesDeps {
-  groups: Pick<GroupService, 'call' | 'capabilities'>
+  groups: Pick<GroupService, 'call' | 'capabilities' | 'offersIn'>
   jobs: ScheduledJobService['channels']
   /** Whose Groups the client holds now (`ManagedHosted.groupsOwner`). Undefined while that can't be told. */
   owner: () => string | undefined
@@ -65,7 +65,7 @@ const LOST = 'You can no longer post in this channel.'
 const LOST_SOURCE = 'You can no longer read a channel it sums up.'
 /** Why a run ended is kept outside the vault, so it never names a channel. */
 const NOT_FOR_ALL = 'Not everyone who reads this channel can read every channel it sums up.'
-const NOT_GUARDED = 'Summaries of other channels need an update of Mousse.'
+const NOT_GUARDED = 'Summaries of other channels don’t work with this version of Mousse or this Group’s server yet.'
 const GROUP_NOT_GUARDED = 'This Group’s server can’t take summaries of other channels yet.'
 const LOOP = 'These channels would sum each other up without end.'
 /**
@@ -166,8 +166,16 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const schedules = this.listed(account, place).flatMap(({ kept, ...shown }): RollupSchedule[] =>
       kept.rollup ? [{ ...shown, ...kept.rollup }] : [])
     // Not known counts as no.
-    const others = await this.deps.groups.capabilities().then((all) => all.includes('groups.send.guarded'), () => false)
+    const others = await this.others(place.groupId, false).catch(() => false)
     return { account, schedules, ...(others ? { others } : {}) }
+  }
+
+  /**
+   * Whether a summary of other channels can be posted in that Group only to who was checked. Rejects while that can't be told;
+   * `waits`: a run or a setup's step then goes on at the next word that it may.
+   */
+  private async others(groupId: string, waits: boolean): Promise<boolean> {
+    return this.deps.groups.offersIn(groupId, 'groups.send.guarded', waits)
   }
 
   private listed(account: string, place: SchedulePlace) {
@@ -204,6 +212,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const { account, instanceId, model, from, ...rest } = change
     this.mine(account)
     if (!this.deps.rollups?.offers({ instanceId, model })) throw new Refused('skipped', NO_MODEL)
+    if (from && !(await this.others(change.groupId, true))) throw new Refused('skipped', NOT_GUARDED)
     const rollup = { instanceId, model, ...(from ? { from } : {}) }
     await this.checked({ ...change, rollup }, () => this.owner() === account && wanted())
     if (from && this.loops(change, from)) throw new Refused('skipped', LOOP)
@@ -328,7 +337,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
       const capabilities = await this.deps.groups.capabilities()
       const from = kept.rollup?.from
       // What was read elsewhere may reach only those who were checked. Without that promise nothing is read at all.
-      if (from && !capabilities.includes('groups.send.guarded')) throw new Refused('skipped', NOT_GUARDED)
+      if (from && !(await this.others(groupId, true))) throw new Refused('skipped', NOT_GUARDED)
       const names = await this.checked(place, live)
       const words = await this.words(jobId, at, place, account, names, live)
       if ('nothing' in words) return this.done(jobId, { kind: 'nothing' })

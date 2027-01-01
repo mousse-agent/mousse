@@ -329,7 +329,25 @@ describe('the Group changes between the last check and the send', () => {
     await scheduler.tickNow()
     expect(asked.filter((one) => one.includes(DESIGN) || one.includes(SITE) || one.startsWith('groups.send'))).toEqual([])
     expect(read).toEqual([])
-    expect((await only()).skipped?.reason).toMatch(/update/)
+    expect((await only()).skipped?.reason).toMatch(/this Group’s server/)
+  })
+
+  it('saves no selection of other channels while they can’t be posted, and lets one that is there be emptied, paused and deleted', async () => {
+    await schedules.saveRollup(change())
+    group.offers = ['groups.send.recoverable']
+    const before = await only()
+    const edit = { change: { id: before.id, revision: before.revision } }
+    for (const from of [[DESIGN, SITE], [SITE]]) await expect(schedules.saveRollup(change({ ...edit, from }))).rejects.toMatchObject({ code: 'schedule_refused' })
+    await expect(schedules.saveRollup(change({ opId: hex(31) }))).rejects.toMatchObject({ code: 'schedule_refused' })
+    expect(await only()).toEqual(before)
+    const at = { groupId: GROUP, channelId: LEAD, memberId: ME, account: 'local', id: before.id }
+    await schedules.pause({ ...at, paused: true })
+    expect((await only()).paused).toBe(true)
+    const { from: _, ...own } = change({ change: { id: before.id, revision: (await only()).revision } })
+    await schedules.saveRollup(own)
+    expect((await only()).from).toBeUndefined()
+    await schedules.remove(at)
+    expect((await schedules.listRollups({ groupId: GROUP, channelId: LEAD, memberId: ME })).schedules).toEqual([])
   })
 
   it('does not ask a Group again that can’t promise it', async () => {
