@@ -97,7 +97,8 @@ function reply(s: Server, op: string, input: Record<string, string>): unknown {
     channels: s.groups.get(groupId)!.map(channel)
   })
   if (op === 'hello')
-    return { result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.history', 'groups.leave', 'groups.watch'] } }
+    // `abilities` is asked only where this checkout has the built client. It answers with those it takes, as the real one does.
+    return { result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.history', 'groups.leave', 'groups.watch'], ...(input.abilities ? { abilities: input.abilities } : {}) } }
   s.asked.push(op)
   s.reached?.(op)
   if (s.denied.has(op)) return refuse('access_denied')
