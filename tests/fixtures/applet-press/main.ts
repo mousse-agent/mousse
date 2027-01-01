@@ -29,10 +29,11 @@ const source = {
     <button id="late">Look up the weather</button><div id="weather"></div>
     <div id="rows"></div><button id="add">Add a row</button>`,
   css: 'button{display:block;height:28px}',
-  // The list opens and closes as an animation, which changes nothing in the page's own markup on the way; the weather
-  // comes long after its press; a row pushes the button that added it down.
+  // The list opens and closes as a slow animation: nothing changes in the page's own markup on the way, and its height
+  // is reported more often than a page may send anything else. The weather comes long after its press; a row pushes the
+  // button that added it down.
   js: `const by=id=>document.getElementById(id);let open=false;
-    by('list').onclick=()=>{open=!open;const to=open?'240px':'0px';by('packed').animate([{height:by('packed').style.height},{height:to}],200);by('packed').style.height=to};
+    by('list').onclick=()=>{open=!open;const to=open?'240px':'0px';by('packed').animate([{height:by('packed').style.height},{height:to}],900);by('packed').style.height=to};
     by('note').onclick=()=>{by('noted').style.height=by('noted').offsetHeight?'0':'30px'};
     by('late').onclick=()=>setTimeout(()=>{by('weather').style.height='180px'},1500);
     by('add').onclick=()=>{const row=document.createElement('div');row.style.height='60px';by('rows').append(row)};

@@ -26,10 +26,10 @@ const REST_CPU_SHARE = 0.01
 const WHEEL_PREFIX = `${APPLET_EVENT_PREFIX}{"type":"wheel"`
 const RESIZE_PREFIX = `${APPLET_EVENT_PREFIX}{"type":"resize"`
 /**
- * How many reports a page may send a second. Wheel turns come at the display's rate during a gesture, and heights come
- * up to 60 times a second as what was pressed opens; each has its own budget, so neither is lost to the others.
+ * How many reports a page may send a second. Wheel turns come at the display's rate during a gesture, and heights up to
+ * 60 times a second as what was pressed opens; each has its own budget, so neither is lost to the others.
  */
-const REPORTS_PER_SECOND = { wheel: 120, resize: 90, other: 30 }
+const REPORTS_PER_SECOND = { wheel: 120, resize: 120, other: 30 }
 
 /** A `<webview>` that asks for an applet page; such a webview never takes the browser's path. */
 export function isAppletWebviewSource(src: unknown): boolean {
