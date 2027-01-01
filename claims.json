@@ -12,21 +12,6 @@
       ],
       "claimedAt": "2026-12-31T11:58:21.602Z",
       "expiresAt": "2026-12-31T13:58:21.602Z"
-    },
-    {
-      "task": "mousse/fix-bots-applet-interaction-visibility",
-      "session": "pc-0db3bc-26c0e7",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/fix-bots-applet-interaction-visibility",
-      "paths": [
-        "src/mms/run/mcp/appTools/applets.ts",
-        "src/mms/applets",
-        "src/main/applets/preview",
-        "src/shared/appletPreview.ts",
-        "src/shared/appletGuidance.ts"
-      ],
-      "claimedAt": "2027-01-01T11:58:22.792Z",
-      "expiresAt": "2027-01-01T15:01:19.282Z"
     }
   ]
 }
