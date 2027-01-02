@@ -1,18 +1,4 @@
 {
   "version": 1,
-  "claims": [
-    {
-      "task": "pill-bot-picker-other-computers",
-      "session": "pc-edd4ed-2ee7b0",
-      "machine": "pc-edd4ed",
-      "branch": "pill-bot-picker-other-computers",
-      "paths": [
-        "src/renderer/pill",
-        "src/renderer/components/settings/PillSettings.tsx",
-        "src/main/pill/pillEvents.ts"
-      ],
-      "claimedAt": "2027-01-02T07:56:38.264Z",
-      "expiresAt": "2027-01-02T09:56:38.264Z"
-    }
-  ]
+  "claims": []
 }
