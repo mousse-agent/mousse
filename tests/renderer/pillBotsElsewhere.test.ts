@@ -11,7 +11,7 @@ import { forwardPillEvent } from '../../src/main/pill/pillEvents'
 import { PillApp } from '../../src/renderer/pill/PillApp'
 import { botIdToStore, currentPillBot, pillBotsOf, readPillBots } from '../../src/renderer/pill/pillBots'
 import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
-import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
+import { resetQuickChat, startQuickChatVoice } from '../../src/renderer/pill/quickChatStore'
 import { startPill } from '../../src/renderer/pill/startPill'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { clearBotLiveReplies } from '../../src/renderer/stores/botLiveReplies'
@@ -358,5 +358,89 @@ describe('the pill with a bot of another computer', () => {
     await settle()
     expect(field()).toBeNull()
     expect(usePillStore.getState().bots.map((bot) => bot.id)).toEqual(['b-mousse'])
+    // Its chat is let go, so the bead does not stay busy waiting for a reply that can't come.
+    expect(focusCalls()).toEqual([[FAR, true], [FAR, false]])
+    expect(bridge.pill.followBot).toHaveBeenLastCalledWith(null)
+    expect(usePillStore.getState().signs.working).toBe(false)
+  })
+
+  it('sends nothing to an earlier local chat once the pill’s bot is one that can’t be listed', async () => {
+    const bots = fakeBots({ bots: [MOUSSE] })
+    vi.mocked(bots.client.remoteList).mockImplementation(async () => ({ bots: [], unavailable: true }))
+    await mount(null, bots)
+    const orchestrator = (window.mousse as unknown as { orchestrator: { sendToThread: ReturnType<typeof vi.fn> } }).orchestrator
+    orchestrator.sendToThread.mockResolvedValue({ message: '', actions: [], requestAcknowledged: true })
+    await openQuickChat()
+    await send('For Voice bot')
+    expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
+
+    await bridge.pick(FAR)
+    await settle()
+    await openQuickChat()
+    await send('For Scout')
+    expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
+    expect(toast()?.textContent).toContain('not ready yet')
+    expect(field()!.value).toBe('For Scout')
+    expect(sends()).toEqual([])
+  })
+
+  /** The bot's chat does not open until the returned function is called. */
+  const holdOpening = () => {
+    const profiles = (window.mousse as unknown as { profiles: { status: () => Promise<unknown> } }).profiles
+    const real = profiles.status
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    profiles.status = async () => { await held; return real() }
+    return async () => {
+      await act(async () => { release() })
+      await settle()
+    }
+  }
+
+  it('sends nothing when stopped while the bot’s chat still opens, and gives the words back', async () => {
+    await mount()
+    const opened = holdOpening()
+    await openQuickChat()
+    await send('Never mind')
+    await click(button('Stop'))
+    expect(field()!.value).toBe('Never mind')
+    await opened()
+    expect(sends()).toEqual([])
+    expect(bridge.pill.followBot).not.toHaveBeenCalled()
+  })
+
+  it('does not take the follow from a voice chat that began while its chat still opened', async () => {
+    await mount()
+    const opened = holdOpening()
+    await openQuickChat()
+    await send('Too slow')
+    await act(async () => { startQuickChatVoice('b-mousse') })
+    await opened()
+    expect(bridge.pill.followBot).not.toHaveBeenCalled()
+    expect(sends()).toEqual([])
+  })
+
+  it('keeps waiting for a reply that is slow to start, also with Quick chat closed', async () => {
+    await mount()
+    await openQuickChat()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await send('Take your time')
+      await act(async () => { await vi.dynamicImportSettled() })
+      await settle()
+      expect(sends()).toHaveLength(1)
+      await click(button('End Quick chat'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      expect(usePillStore.getState().signs.working).toBe(true)
+      expect(focusCalls()).toEqual([[FAR, true]])
+    } finally {
+      vi.useRealTimers()
+    }
+    await turn('run-1')
+    await act(async () => { bridge.bots.emit.reply({ botId: FAR, messageId: 'a1', role: 'assistant', text: 'Done now.', added: true }) })
+    await posts('Done now.')
+    await turn(null)
+    await vi.waitFor(() => expect(reply()).toBe('Done now.'))
+    expect(usePillStore.getState().signs.replyReady).toBe(true)
   })
 })
