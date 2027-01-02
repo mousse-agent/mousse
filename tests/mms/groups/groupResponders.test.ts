@@ -1258,7 +1258,8 @@ describe('a question in the words of another bot of the owner', () => {
       await settled()
       const own = replies().filter((one) => one.botId === botId)
       expect(own.map(({ mentions }) => mentions)).toEqual(over ? [] : [[target]])
-      expect(askedBots()).toEqual(over ? [] : ['Target'])
+      // Its own answer is a plain model reply (it has no tool), so it is listed first; Target only while the chain stands.
+      expect(askedBots()).toEqual(over ? ['Helper'] : ['Helper', 'Target'])
     })
 
     it.each<[string, () => void]>([
