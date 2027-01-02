@@ -1229,33 +1229,30 @@ describe('a question in the words of another bot of the owner', () => {
       }
     }
 
-    it("goes on for the bot that made the Group, with the Group's own tools and none of its owner's", async () => {
+    it("goes on for the bot that made the Group without a turn: none of the Group's own tools, none of its owner's", async () => {
       lend()
       comesBack()
-      const { botId, asked } = await withTools(() => new Promise(() => {}))
+      const { botId, asked } = await withTools(async () => 'with tools')
       group.mention(botId, ME, 'results')
       await settled()
-      expect(asked).toMatchObject([{ begun: { by: 'continued' }, ownTools: ['group_setup_read'] }])
-      expect([asked[0]!.granted, asked[0]!.byBot, lent]).toEqual([undefined, undefined, 0])
-      const { begun, stands } = asked[0]!
-      expect([begun!.still(), stands!()]).toEqual([true, true])
-      running = false
-      expect([begun!.still(), stands!()]).toEqual([false, false])
+      expect([asked, lent]).toEqual([[], 0])
+      expect(requests.map(({ text }) => text)).toEqual(['results'])
     })
 
     it.each([[false], [true]])('asks its owner’s bots with a result that came back, and none once that chain is over (over: %s)', async (over) => {
       lend()
       comesBack()
       let target = ''
-      const { botId, responders } = await withTools(async () => {
-        if (over) running = false
-        return `next <@${target}>`
-      })
+      const { botId, responders } = await withTools(async () => 'with tools')
       group.asks = true
       const made = [] as string[]
       for (const name of ['Lead', 'Target']) made.push((await responders.save(change({ opId: name, name }))).botId)
       target = made[1]!
-      think = async () => 'done'
+      think = async (text) => {
+        if (text !== 'results') return 'done'
+        if (over) running = false
+        return `next <@${target}>`
+      }
       group.mention(botId, ME, 'results')
       await settled()
       await settled()
@@ -1284,16 +1281,18 @@ describe('a question in the words of another bot of the owner', () => {
     it("is never the owner's own after a restart that lost all that was kept of it", async () => {
       lend()
       comesBack()
-      const { botId, asked, responders } = await withTools(() => new Promise(() => {}))
+      const { botId, asked, responders } = await withTools(async () => 'with tools')
+      think = () => new Promise(() => {})
       group.mention(botId, ME, 'results')
       await settled()
-      expect(asked).toHaveLength(1)
+      expect([asked, requests.length]).toEqual([[], 1])
       responders.stop()
       handoffs = ledger()
       turn = async (question) => (asked.push(question), "the owner's turn")
       open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
       await settled()
-      expect(asked).toHaveLength(1)
+      expect(asked).toEqual([])
+      expect(group.texts()).not.toContain("the owner's turn")
     })
   })
 
@@ -1527,19 +1526,10 @@ describe('work from another channel, on its whole way to a turn', () => {
     real.done({ groupId: GROUP, ...LEAD, ownerId: ME, memberId: ME, messageId: work.messageId, text: work.text }, ['4.20 a unit'])
     await real.kick(GROUP)
     await settled()
-    // It is a bot's answer either way, and never the owner's own question. Nor is it work that bot gave: no tool is lent for it.
-    expect(asked.map(({ begun }) => begun?.by)).toEqual(say ? ['owner', 'continued'] : ['owner'])
-    if (!say) {
-      expect(JSON.stringify(requests)).toContain('4.20 a unit')
-      return
-    }
-    const { text, byBot, granted, begun, stands } = asked[1]!
-    expect(text).toContain('4.20 a unit')
-    expect([byBot, granted]).toEqual([undefined, undefined])
-    expect(stands!()).toBe(true)
-    expect(begun!.still()).toBe(true)
-    real.stop()
-    expect(begun!.still()).toBe(false)
+    // It is a bot's answer either way, and never the owner's own question. Nor is it work that bot gave: no tool is lent for
+    // it, and the Group's own tools are for its owner's words. So it has no turn, and is answered as any bot without tools.
+    expect(asked.map(({ begun }) => begun?.by)).toEqual(['owner'])
+    expect(JSON.stringify(requests)).toContain('4.20 a unit')
   })
 
   it.each<[string, () => unknown]>([

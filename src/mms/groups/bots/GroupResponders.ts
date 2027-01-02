@@ -1561,8 +1561,10 @@ export class GroupResponders {
     const line = mine && byBot && !asks ? await untilStopped(this.toolsLine(mine.groupId, byBot.botId, mine.botId), run.over.signal) : undefined
     const lent = !!mine && !asks && (!delegated || !!line)
     const granted = lent && !elsewhere?.others ? await untilStopped(this.deps.tools?.forTurn(mine, permit) ?? Promise.resolve(undefined), run.over.signal) : undefined
-    // Never in a turn that holds what other people wrote.
-    const ownTools = mine && (lent || (goesOn && !asks)) && (!byBot || !!line) && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
+    // Never in a turn that holds what other people wrote, nor in one that goes on with what another bot said of work it gave:
+    // the Group's own tools are for its owner's words.
+    const ownTools = mine && lent && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
+    // One that goes on has none of them, so it is answered as any bot without tools is.
     const turn = mine && (!delegated || granted || ownTools.length) ? this.deps.turn : undefined
     // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
     // What one bot asks another is all that one gets. Nobody else's words come to a turn that has more than the web.
