@@ -781,7 +781,8 @@ export class ChannelHandoffs {
     for (const item of hand.items) {
       if (item.result === undefined) continue
       try {
-        const checked = await this.checked(kept, hand.from, item.to, 'result', still, item)
+        // A result of work given on the owner's say goes back only while what the owner began still stands, as the work did.
+        const checked = await this.checked(kept, hand.from, item.to, 'result', still, { ...item, chain: hand.chain })
         if (checked.needs) throw new Refused('the permission check does not allow it now')
         permits.push(checked.permitted)
         versions.push(checked.version)

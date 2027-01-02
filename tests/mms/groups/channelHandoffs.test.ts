@@ -1155,6 +1155,18 @@ describe('going on with results, without another word of the owner', () => {
     expect(told).toEqual([])
   })
 
+  it.each<[string, () => void]>([
+    ['the schedule was paused', () => { schedule = undefined }],
+    ['the schedule was changed', () => { schedule = { id: 'daily', revision: '2' } }]
+  ])('brings no result back once %s, though the bot still has its say', async (_, change) => {
+    await answer(question(LEAD, { text: CHECK_IN }), block(DESIGN, 'Make a page'))
+    expect(sentTo(DESIGN)).toBe(1)
+    change()
+    await answer(asQuestion(DESIGN), 'RESULTWORDS')
+    await handoffs.kick(GROUP)
+    expect(group.list().filter((one) => one.channelId === LEAD.channelId).map(({ text }) => text).join('\n')).not.toContain('RESULTWORDS')
+  })
+
   it('gives one follow-up for a result that is read twice', async () => {
     const q = await begin()
     await answer(q, block(SITE, 'Put it online'))
