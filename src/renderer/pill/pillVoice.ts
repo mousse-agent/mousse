@@ -88,7 +88,7 @@ export function startPillVoice(): void {
         stopWith({ text: MISSING_MODEL_TEXT[missing], openMousse: true })
         return
       }
-      const voice = await runtime.openPillVoiceTarget(bot.id)
+      const voice = await runtime.openPillVoiceTarget(bot.id, () => mine === generation)
       if (mine !== generation) {
         voice.release()
         return

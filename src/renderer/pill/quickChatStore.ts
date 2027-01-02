@@ -373,7 +373,7 @@ async function sendToBotChat(botId: string, text: string, options: { spoken?: tr
     if (botChat?.botId !== botId) {
       const { openPillBotChat } = await import('./pillBotChat')
       if (session !== mine) throw ended()
-      const chat = await openPillBotChat(botId, botChatToast(mine))
+      const chat = await openPillBotChat(botId, botChatToast(mine), () => session === mine)
       // The Quick chat it was opened for has ended meanwhile: the message is not sent.
       if (session !== mine) {
         chat.release()

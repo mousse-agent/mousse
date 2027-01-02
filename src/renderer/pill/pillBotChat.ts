@@ -25,9 +25,9 @@ export interface PillBotChat {
  * the bot's own chat there, as voice chat's words do, and the toast follows the reply. Loads the bots store, so only
  * when such a message is sent (rule 11).
  */
-export async function openPillBotChat(botId: string, toast: BotChatToastSink): Promise<PillBotChat> {
+export async function openPillBotChat(botId: string, toast: BotChatToastSink, wanted: () => boolean): Promise<PillBotChat> {
   await readBoundProfile()
-  const chat = await openPillBotVoice(botId, toast)
+  const chat = await openPillBotVoice(botId, toast, wanted)
   const open = () => useBotsStore.getState().chats[botId]?.open ?? []
   // A card that was already open when this began is not what the reply waits for.
   const before = new Set(open().map((message) => message.id))
