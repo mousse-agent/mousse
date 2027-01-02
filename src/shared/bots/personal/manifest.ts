@@ -119,7 +119,7 @@ export const BOT_IMAGE_TOOL = 'make_image'
  * grantable. A bot's main turns get it in both lanes; never a consult.
  */
 export const BOT_APPLET_TOOL = 'publish_applet'
-/** Reading the stored source of an applet its thread shows (`read_applet`), to revise it: with `publish_applet`, always. */
+/** Seeing an applet of its chat as the owner left it, or reading its stored source to revise it (`read_applet`): with `publish_applet`, always. */
 export const BOT_READ_APPLET_TOOL = 'read_applet'
 /** Rendering an applet off screen before publishing it (`preview_applet`), to catch layout faults and errors: with `publish_applet`, always. */
 export const BOT_PREVIEW_APPLET_TOOL = 'preview_applet'

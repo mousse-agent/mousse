@@ -12,6 +12,7 @@ import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionReque
 import { CUT_WORDS_MARK, type BotChatApplet, type BotChip, type BotError, type BotMessageKind } from '../../../shared/bots/personal/chat'
 import type { ProviderSelection } from '../../../shared/harness/types'
 import { readStarter, type Starter } from '../../../shared/access'
+import type { ShownApplet } from '../../../shared/applets'
 import type { BotStuckRows } from '../../../shared/bots/personal/modelSlots'
 import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
@@ -4346,6 +4347,13 @@ export class BotStore {
   deleteMessages(botId: string): void {
     this.dropSpokenWaits(botId)
     this.run('DELETE FROM bot_messages WHERE bot_id = ?', botId)
+  }
+
+  /** The applets the bot's chat shows, oldest first: those of its newest 200 messages that have any. */
+  chatApplets(botId: string): ShownApplet[] {
+    return this.all("SELECT attachments_json FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND instr(attachments_json, '\"applet\"') > 0 ORDER BY seq DESC LIMIT 200", botId).reverse()
+      .flatMap((row) => json<BotMessageRow['attachments']>(row.attachments_json) ?? [])
+      .flatMap(({ applet }) => (applet?.threadId ? [{ threadId: applet.threadId, reference: applet.reference }] : []))
   }
 
   /** The words, cards and files of the bot's messages that name `part`, as they are stored. */

@@ -7,6 +7,7 @@ import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 import { type AppletReference } from '../src/shared/applets'
+import type { AppToolTurn } from '../src/mms/run/mcp/appTools/types'
 
 const source = {
   schemaVersion: 1,
@@ -340,4 +341,33 @@ it('lets a forked thread read_applet and revise an inherited applet with publish
   expect(main.applets.load(thread.id, origRef.appletId, origRef.revisionId).source.html).toBe(
     '<main>Costs</main>'
   )
+})
+
+it('lists the applets here with the one used last first, and shows what was saved in it', async () => {
+  const { main, thread } = await fixture()
+  const orchestrator = main.orchestrator as unknown as { completeAppTurn: (turn: unknown, input: Pick<AppToolTurn, 'onReadApplet' | 'onSeeApplet'>) => Promise<unknown> }
+  const complete = orchestrator.completeAppTurn.bind(orchestrator)
+  let tools: Pick<AppToolTurn, 'onReadApplet' | 'onSeeApplet'> = {}
+  vi.spyOn(orchestrator, 'completeAppTurn').mockImplementation(async (turn, input) => { tools = input; return complete(turn, input) })
+  const replies = [fence({ ...source, title: 'Sudoku', js: 'window.mousseApplet.saveState({})' }), fence({ ...source, title: 'Chart' })]
+  let sudoku!: ReturnType<typeof reference>
+  let listed: unknown
+  let seen: unknown
+  vi.spyOn(main.claudeSubscription, 'chat').mockImplementation(async (input) => {
+    const reply = replies.shift()
+    if (!reply) {
+      listed = tools.onReadApplet!({})
+      seen = tools.onSeeApplet!({ part: 'screen' })
+      expect(() => tools.onSeeApplet!({ part: 'screen', appletId: 'sudoku' })).toThrow(`"Sudoku" (${sudoku.appletId}), "Chart" (`)
+    }
+    input.onText(reply ?? 'You could put a 4 there.')
+    return reply ?? 'You could put a 4 there.'
+  })
+  for (const content of ['Make a sudoku', 'Make a chart']) await main.orchestrator.send({ content, mode: 'agent' }, false, { threadId: thread.id })
+  sudoku = reference(main, thread.id)
+  expect(sudoku.title).toBe('Sudoku')
+  await request(main, 'applets.state.save', { threadId: thread.id, appletId: sudoku.appletId, revisionId: sudoku.revisionId, state: { rows: ['53..7....'] } })
+  await main.orchestrator.send({ content: 'I am stuck, help', mode: 'agent' }, false, { threadId: thread.id })
+  expect(listed).toMatchObject({ applets: [{ title: 'Sudoku', revisionId: sudoku.revisionId, lastSaved: expect.any(String) }, { title: 'Chart' }], hint: expect.stringContaining('part "screen"') })
+  expect(seen).toMatchObject({ threadId: thread.id, look: { appletId: sudoku.appletId, title: 'Sudoku', saves: true, saved: { state: { rows: ['53..7....'] } }, others: [{ title: 'Chart' }] } })
 })

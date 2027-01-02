@@ -437,7 +437,7 @@ function launchSites(source: string, fileName: string): Array<{ line: number; ta
     const target = started && !ts.isSpreadElement(started) ? literalPath(started) : undefined
     const asNode = node.arguments.slice(index + 1).some(runsAsNode)
     // On no display, or on one of its own.
-    const offTheDesktop = /\bOFF_THE_DESKTOP\b|^fullShellElectronArgs\(/.test(next?.getText(file) ?? '') || node.expression.getText(file) === 'launchInXvfb'
+    const offTheDesktop = /\bOFF_THE_DESKTOP\b|\bappletPreviewSwitches\(|^fullShellElectronArgs\(/.test(next?.getText(file) ?? '') || node.expression.getText(file) === 'launchInXvfb'
     sites.push({ line: lineOf(file, node), ...(target ? { target } : {}), text: started ? started.getText(file) : '(nothing)', ...(asNode ? { asNode: true as const } : {}), ...(asNode || offTheDesktop ? {} : { onDesktop: true as const }) })
   })
   return sites

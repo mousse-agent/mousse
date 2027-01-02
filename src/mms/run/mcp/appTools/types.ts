@@ -103,6 +103,13 @@ export interface ModeFacts {
   build: boolean
 }
 
+/** An applet to draw for a look: the thread it was published in, its source, and what was saved in it. */
+export interface SeenApplet {
+  threadId: string
+  source: import('../../../../shared/applets').AppletSubmission
+  look: import('../../../../shared/appletPreview').AppletLook
+}
+
 /**
  * One turn's app-tool context (`AppToolTurns`), registered by the `turn.start` executor before the
  * gateway starts the turn and dropped when it ends; an in-process loop builds its own for the
@@ -136,8 +143,10 @@ export interface AppToolTurn {
   actor: IntegrationActor
   /** Stages an applet for the response (a subagent's too, in its own thread); absent when applets are off. */
   onPublishApplet?: (source: unknown) => unknown
-  /** Reads a published applet's stored source in pages (`read_applet`); absent when applets are off. */
+  /** Lists the applets the conversation shows, or reads one's stored source in pages (`read_applet`); absent when applets are off. */
   onReadApplet?: (args: Record<string, unknown>) => unknown
+  /** One of those applets with what was saved in it, to draw it as the person left it (`read_applet`, part `screen`). */
+  onSeeApplet?: (args: Record<string, unknown>) => SeenApplet
   /**
    * The applet a `publish_applet` call with these arguments would stage, checked as publishing checks it, without
    * staging it (`preview_applet`); throws the refusal publishing would give. Absent when applets are off.

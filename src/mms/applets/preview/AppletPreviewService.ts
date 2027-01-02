@@ -14,8 +14,11 @@ import {
   type AppletPreviewRequest
 } from '../../../shared/appletPreview'
 
-/** What a preview gave: the host's result, or why this computer cannot render one (a line the agent reads). */
-export type AppletPreviewOutcome = { result: AppletPreviewHostResult } | { unavailable: string }
+/**
+ * What a preview gave: the host's result, or why there is none (a line the agent reads). `applet`: the applet's own
+ * fault, not this computer's.
+ */
+export type AppletPreviewOutcome = { result: AppletPreviewHostResult } | { unavailable: string; applet?: true }
 
 /** How to start the preview host: the program, its arguments and its environment. */
 export interface AppletPreviewLaunch {
@@ -31,13 +34,21 @@ const DEADLINE_MS = 25_000
 /** Bytes of result read back, a screenshot included. */
 const RESULT_LIMIT = 24 * 1024 * 1024
 
+/**
+ * The Chromium switches the host starts with. On Linux it always runs the headless platform, so it needs no display,
+ * and it is given a screen as tall as its window: that screen can otherwise be 1×1 px, and as no window is larger than
+ * its screen, the page would have no size to draw in and no picture could be taken.
+ */
+export const appletPreviewSwitches = (platform: NodeJS.Platform): string[] =>
+  platform === 'linux' ? ['--ozone-platform=headless', '--disable-gpu', '--ozone-override-screen-size=1920,4400'] : []
+
 /** Environment the host keeps: what Chromium needs to start and sandbox its pages, never credentials or loader flags. */
 const KEPT_ENV = ['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME', 'LANG', 'XDG_RUNTIME_DIR', 'CHROME_DEVEL_SANDBOX'] as const
 
 /**
  * The preview host is the app's own binary in its preview mode (`APPLET_PREVIEW_HOST_SWITCH`), started the way this
  * daemon was: in development the app's entry script comes first. A daemon on plain Node has no Electron to start, so
- * it cannot preview. On Linux the host always runs Chromium's headless platform: it never needs a display.
+ * it cannot preview.
  */
 export function appletPreviewLaunch(
   host: { electronMain: boolean; execPath: string; argv: readonly string[]; defaultApp: boolean; platform: NodeJS.Platform; env: NodeJS.ProcessEnv; exists?: (path: string) => boolean } = {
@@ -49,13 +60,13 @@ export function appletPreviewLaunch(
     env: process.env
   }
 ): AppletPreviewLaunch | { unavailable: string } {
-  if (!host.electronMain) return { unavailable: 'Preview is not available here: this Mousse service runs on plain Node, without the app to render with. Publish without it.' }
+  if (!host.electronMain) return { unavailable: 'Preview is not available here: this Mousse service runs on plain Node, without the app to render with.' }
   // In development the daemon runs the CLI's script (`electron out/cli/index.js service run`); the preview mode is in
   // the app's, beside it.
   let entry = host.defaultApp ? host.argv[1] : undefined
   if (entry && basename(entry) === 'index.js' && basename(dirname(entry)) === 'cli') {
     entry = join(dirname(dirname(entry)), 'main', 'index.js')
-    if (!(host.exists ?? existsSync)(entry)) return { unavailable: 'Preview is not available here: the app is not built beside this service. Publish without it.' }
+    if (!(host.exists ?? existsSync)(entry)) return { unavailable: 'Preview is not available here: the app is not built beside this service.' }
   }
   const env: NodeJS.ProcessEnv = {}
   for (const key of KEPT_ENV) if (host.env[key] !== undefined) env[key] = host.env[key]
@@ -64,7 +75,7 @@ export function appletPreviewLaunch(
     args: [
       ...(entry ? [entry] : []),
       APPLET_PREVIEW_HOST_SWITCH,
-      ...(host.platform === 'linux' ? ['--ozone-platform=headless', '--disable-gpu'] : [])
+      ...appletPreviewSwitches(host.platform)
     ],
     env
   }
@@ -93,7 +104,7 @@ export class AppletPreviewService {
     try {
       const cancelled = new Promise<'cancelled'>((resolve) => signal?.addEventListener('abort', () => resolve('cancelled'), { once: true }))
       const turn = signal?.aborted ? 'cancelled' : await Promise.race([before.then(() => 'go' as const), delay(this.limits.queueMs).then(() => 'busy' as const), cancelled])
-      if (turn === 'busy') return { unavailable: 'Preview is busy with other previews. Try again, or publish without it.' }
+      if (turn === 'busy') return { unavailable: 'Preview is busy with other previews. Try again later.' }
       if (turn === 'cancelled' || signal?.aborted) return { unavailable: 'The preview was cancelled.' }
       return await this.run(launch, request, signal)
     } finally {
@@ -119,7 +130,7 @@ export class AppletPreviewService {
       await Promise.race([gone, delay(5000)])
       return answer
     } catch (error) {
-      return { unavailable: `Preview could not prepare its folder (${error instanceof Error ? error.message : String(error)}). Publish without it.` }
+      return { unavailable: `Preview could not prepare its folder (${error instanceof Error ? error.message : String(error)}).` }
     } finally {
       if (directory) void rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch(() => {})
     }
@@ -136,7 +147,7 @@ export class AppletPreviewService {
         detached: process.platform !== 'win32'
       })
     } catch (error) {
-      return { outcome: Promise.resolve({ unavailable: `Preview could not start a renderer on this computer (${error instanceof Error ? error.message : String(error)}). Publish without it.` }), gone: Promise.resolve() }
+      return { outcome: Promise.resolve({ unavailable: `Preview could not start a renderer on this computer (${error instanceof Error ? error.message : String(error)}).` }), gone: Promise.resolve() }
     }
     const gone = new Promise<void>((resolve) => {
       child.once('exit', () => resolve())
@@ -153,24 +164,24 @@ export class AppletPreviewService {
         resolve(answer)
       }
       const onAbort = () => finish({ unavailable: 'The preview was cancelled.' })
-      const timer = setTimeout(() => finish({ unavailable: `Preview did not finish in ${Math.round(this.limits.deadlineMs / 1000)} s and was stopped. Publish without it, or simplify the applet and try again.` }), this.limits.deadlineMs)
+      const timer = setTimeout(() => finish({ unavailable: `Preview did not finish in ${Math.round(this.limits.deadlineMs / 1000)} s and was stopped.` }), this.limits.deadlineMs)
       signal?.addEventListener('abort', onAbort, { once: true })
-      child.on('error', (error) => finish({ unavailable: `Preview could not start a renderer on this computer (${error.message}). Publish without it.` }))
+      child.on('error', (error) => finish({ unavailable: `Preview could not start a renderer on this computer (${error.message}).` }))
       child.on('exit', (code) => {
         const file = join(directory, APPLET_PREVIEW_RESULT_FILE)
         let value: AppletPreviewHostResult | { error: string; applet?: true }
         try {
           if (statSync(file).size > RESULT_LIMIT) {
-            finish({ unavailable: 'The preview returned more than it may. Publish without it.' })
+            finish({ unavailable: 'The preview returned more than it may.' })
             return
           }
           value = JSON.parse(readFileSync(file, 'utf8')) as AppletPreviewHostResult | { error: string; applet?: true }
         } catch {
-          finish({ unavailable: `Preview could not start a renderer on this computer (it exited with code ${code}). Publish without it.` })
+          finish({ unavailable: `Preview could not start a renderer on this computer (it exited with code ${code}).` })
           return
         }
         // A fault of the applet's (too much memory) is said as it is; any other failure is this computer's.
-        if ('error' in value) finish({ unavailable: value.applet ? String(value.error).slice(0, 300) : `The preview failed: ${String(value.error).slice(0, 300)} Publish without it.` })
+        if ('error' in value) finish(value.applet ? { unavailable: String(value.error).slice(0, 300), applet: true } : { unavailable: `The preview failed: ${String(value.error).slice(0, 300)}` })
         else finish({ result: value })
       })
     })
