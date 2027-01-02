@@ -63,6 +63,14 @@ describe('pill settings on an existing profile', () => {
     expect(open().get().pill?.voice).not.toHaveProperty('interruptByVoice')
   })
 
+  it('saves a bot of another computer as the pill’s, also while the other computers are not connected', async () => {
+    const settings = open()
+    const ctx = { mms: { settings } } as HandlerContext
+    const botId = 'nod_bbbbbbbbbbbbbbbbbbbbbbbbbb:bot-scout'
+    await dispatchMethod(ctx, 'settings.set', { partial: { pill: { botId } } })
+    expect(open().get().pill?.botId).toBe(botId)
+  })
+
   it('keeps desktop shortcut overrides through an old build’s app shortcut rewrite and resets them independently', async () => {
     const settings = open()
     const ctx = { mms: { settings } } as HandlerContext
