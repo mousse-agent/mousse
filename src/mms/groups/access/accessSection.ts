@@ -71,9 +71,10 @@ function object(value: unknown, what: string, keys: string[]): Record<string, un
 }
 const list = (value: unknown, what: string): unknown[] => value === undefined ? [] : Array.isArray(value) ? value : fail(`${what} must be a list.`)
 
+/** The owner reads this name on the card: nothing in it may be hidden, turn the line around or break it. A joiner inside an emoji stays. */
 function readPerson({ memberId, name }: Record<string, unknown>, what: string): AccessPerson {
   if (typeof memberId !== 'string' || !/^[a-f0-9]{32}$/.test(memberId)) return fail(`${what} needs the memberId of someone in the Group.`)
-  if (typeof name !== 'string' || !name.trim() || [...name].length > 120 || /[\p{Cc}\p{Cs}]/u.test(name)) return fail(`${what} needs a name, exactly as the Group shows it.`)
+  if (typeof name !== 'string' || !name.trim() || [...name].length > 120 || /[\p{Cc}\p{Cs}\p{Cf}\p{Zl}\p{Zp}]/u.test(name.replace(/\u200d/g, ''))) return fail(`${what} needs a name, exactly as the Group shows it.`)
   return { memberId, name }
 }
 function once<T>(rows: T[], key: (row: T) => string, what: string): T[] {
