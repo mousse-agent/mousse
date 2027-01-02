@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { BOT_GROUP_SETUP_TOOLS } from '../../../src/shared/bots/personal/manifest'
-import type { GroupQuestion } from '../../../src/mms/bots/activation/BotEngine'
+import { BOT_GROUP_LACKS_TEXT, type GroupQuestion } from '../../../src/mms/bots/activation/BotEngine'
 import { groupTurnManifest } from '../../../src/mms/bots/grants/compile'
 import type { BotManifest } from '../../../src/shared/bots/personal/definition'
 import { appToolRegistry, fakeAppToolHost } from '../../run/appToolsFixture'
@@ -141,6 +141,25 @@ it.each([[true, true, 1], [false, false, undefined]] as const)("has the owner's 
   const { allow } = prepared.policy.tools as { allow: string[] }
   expect(allow.some((name) => name.includes('read_mail'))).toBe(holds)
   if (waited) expect(calls.at(-1)).toBe('read')
+})
+
+it("refuses the owner's servers, also to read, once the turn no longer stands as the owner's own", async () => {
+  const tool = { tool: 'read_mail', relayName: 'mail__read_mail', providerName: 'mcp__mail__read_mail', description: '', inputSchema: {}, readOnlyHint: true }
+  f.host.mcp = {
+    warm: async () => undefined,
+    listed: () => true,
+    servers: () => [{ serverId: 'mail.1', installationId: 'mail', name: 'Mail', tools: [tool], unusable: [], failing: false, starting: false }],
+    offered: () => []
+  } as never
+  let stands = true
+  const { prepared } = await ask(new AbortController().signal, { alone: true, begun: { by: 'owner', still: () => stands } })
+  const call = { kind: 'mcp', server: 'mail.1', tool: 'read_mail', serverName: 'Mail', args: {} } as const
+  expect(prepared.authority.check(call)).toEqual({ ok: true })
+  stands = false
+  expect(prepared.authority.check(call)).toEqual({ ok: false, refused: { text: BOT_GROUP_LACKS_TEXT, askId: '' } })
+  // It stands again: the check is read at each call, not once.
+  stands = true
+  expect(prepared.authority.check(call)).toEqual({ ok: true })
 })
 
 it.each([true, undefined] as const)('can propose changes to that Group only where it was given the tools for it, as the bot of that Group: %s', async (given) => {

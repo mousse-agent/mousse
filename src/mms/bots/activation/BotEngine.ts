@@ -6898,7 +6898,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const asked = this.groupQuestions.get(row.id)
       if (asked && groupTurnOfBots(asked) && asked.stands?.() !== true) return true
       if (call.kind !== 'mcp') return false
-      return !asked || (!groupTurnHasAll(asked) && asked.granted?.holds(call.server, call.tool) !== true)
+      if (!asked) return true
+      // All the owner's servers only while the turn still stands as the owner's own words: also a call that only reads.
+      return groupTurnHasAll(asked) ? asked.begun?.still() !== true : asked.granted?.holds(call.server, call.tool) !== true
     }
     const check = (call: NormalisedCall): BotCheck => {
       this.progress(row.id)
