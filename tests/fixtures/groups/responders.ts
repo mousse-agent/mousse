@@ -28,8 +28,8 @@ export function responders(api: ReturnType<typeof atlas>) {
     rollup: async (_request: RollupRequest): Promise<Rollup> => ({ text: '- Jo ships the poster on Friday.\n- Decided: the blue version.\n- Open: who prints it?', through: '42', messages: 42 }),
     /** The next save is kept and its answer lost. */
     loseAnswer: false,
-    /** Which personal bot of this person each of these Group bots is, for those this computer runs. */
-    personal: [] as { botId: string; mousseBotId: string }[]
+    /** Which personal bot of this person each of these Group bots is, for those this computer runs, and where it answers. */
+    personal: [] as { botId: string; mousseBotId: string; channelId: string }[]
   }
   const here = (channelId: string) => state.bots.get(channelId) ?? []
   const request = async (method: string, input: never): Promise<unknown> => {

@@ -676,9 +676,9 @@ it('discovers the same committed personal bot after a lost add, ignoring a previ
   const told: string[] = []
   ;(resumed as unknown as { deps: GroupRespondersDeps }).deps.changed = (groupId) => void told.push(groupId)
   await settled()
-  // The window is told once, and learns which of this person's bots it is, and nothing else of it.
+  // The window is told once, and learns which of this person's bots it is and where it answers, and nothing else of it.
   expect(told).toEqual([GROUP])
-  expect(await resumed.list(place)).toMatchObject({ bots: [], personal: [{ botId, mousseBotId: 'local' }] })
+  expect((await resumed.list(place)).personal).toEqual([{ botId, mousseBotId: 'local', channelId: HELP }])
   group.mention(botId, ANN, 'first')
   await settled()
   resumed.stop()

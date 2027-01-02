@@ -144,9 +144,13 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
   const own = bot.ownerMemberId === myMemberId
   const here = own ? local.listed?.bots.find((one) => one.botId === bot.botId) : undefined
   /** Which bot of this person it is, where that one is on this computer. */
-  const itself = local.listed?.personal?.find((one) => one.botId === bot.botId)?.mousseBotId
-  /** Its owner's tools are given per channel, to a personal bot this computer runs in this one. */
-  const tools = !!itself && channel.botIds.includes(bot.botId)
+  const personal = local.listed?.personal?.find((one) => one.botId === bot.botId)
+  const itself = personal?.mousseBotId
+  /**
+   * Its owner's tools are given to a personal bot in the channel it answers in, which this computer runs. #general lists every
+   * bot of the Group, also those that answer elsewhere: there is nothing to give them there.
+   */
+  const tools = !!personal && personal.channelId === channel.channelId
   const elsewhere = useBotElsewhere(view, bot.botId, own && !!local.listed && !here && !itself, local)
   /** Of the computer that runs it: nothing of this one's models stands in for it. */
   const responders: GroupResponders = elsewhere.remote ?? local

@@ -26,6 +26,7 @@ const { useProfileGroups } = await import('../../src/renderer/stores/profileGrou
 const { permissionsChanged } = await import('../../src/renderer/stores/groupPermissions')
 const { openReplies } = await import('../../src/renderer/stores/groupReplies')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
+const { openBotSheet } = await import('../../src/renderer/components/groups/groupDetails')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root
@@ -56,7 +57,7 @@ const chip = (text: string) => row(text).querySelector<HTMLElement>('.bot-tag')
 const KIM = 'I can take the notes on Friday.', LEO = 'The supplier call is moved', PRIYA = 'are you around on Thursday', LEDGER = 'what does the new supplier charge'
 
 /** Which bots of this person the personal ones in the Group are, as the service says it. Nothing: it can't be asked. */
-let personal: { botId: string; mousseBotId: string }[] | undefined
+let personal: { botId: string; mousseBotId: string; channelId?: string }[] | undefined
 /** What the service is asked waits for this first. */
 let hold: (method: string) => Promise<void> | undefined
 async function start(as: Person, prepare?: () => void) {
@@ -407,20 +408,40 @@ it('open the own settings of a bot of mine on this computer, and say where they 
   expect(says()).not.toContain('[Open its settings]')
 })
 
-it('show the Tools of a personal bot of mine in this channel, and take them away once it is not here or not in the channel', async () => {
-  personal = [{ botId: 'scout', mousseBotId: 'mine' }]
+it('show the Tools of a personal bot of mine only in the channel it answers in, also in #general, which lists every bot', async () => {
+  const again = async () => {
+    await act(async () => root.unmount())
+    root = createRoot(host)
+  }
+  const inGeneral = async () => {
+    await act(() => useGroupsStore.getState().open('atlas', 'general'))
+    await until(() => expect(useGroupsStore.getState().view?.channel.channelId).toBe('general'))
+    await act(async () => openBotSheet({ groupId: 'atlas', botId: 'scout' }))
+  }
+  // It answers in #design, open here.
+  personal = [{ botId: 'scout', mousseBotId: 'mine', channelId: 'design' }]
   await start('sam')
   await press(chip(PRIYA))
   await until(() => expect(says()).toContain('[Tools]'))
   await press([...details()!.querySelectorAll('button')].find((b) => b.textContent!.startsWith('Tools')))
   await until(() => expect(details()!.querySelector('#bot-about-tools')).toBeTruthy())
-  // Taken out of this channel while its Tools are open: nothing of them is left to change here.
-  const { view } = useGroupsStore.getState()
-  await act(async () => useGroupsStore.setState({ view: { ...view!, channel: { ...view!.channel, botIds: view!.channel.botIds.filter((id) => id !== 'scout') } } }))
-  await until(() => expect(details()!.querySelector('#bot-about-tools')).toBeNull())
+  // #general lists it too, but it answers elsewhere: nothing of its tools is there to give.
+  await inGeneral()
+  await until(() => expect(says()).toContain('[Open its settings]'))
   expect(says()).not.toContain('[Tools]')
-  await act(async () => root.unmount())
-  root = createRoot(host)
+  await again()
+  // It answers in #general.
+  personal = [{ botId: 'scout', mousseBotId: 'mine', channelId: 'general' }]
+  await start('sam')
+  await inGeneral()
+  await until(() => expect(says()).toContain('[Tools]'))
+  await again()
+  // Then not in #design, though that channel has it.
+  await start('sam')
+  await press(chip(PRIYA))
+  await until(() => expect(says()).toContain('[Open its settings]'))
+  expect(says()).not.toContain('[Tools]')
+  await again()
   // Not run on this computer: its tools are set where it runs.
   personal = []
   await start('sam')

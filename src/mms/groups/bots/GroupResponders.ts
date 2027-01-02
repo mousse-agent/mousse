@@ -523,7 +523,7 @@ export class GroupResponders {
     const unrun = await this.unrun(at, account, info, channel, still)
     if (!still()) throw refusal('unavailable')
     bots.push(...unrun)
-    const personal = [...this.runs.values()].flatMap(({ kept }) => (kept.personal && kept.groupId === at.groupId ? { botId: kept.botId, mousseBotId: kept.personal.mousseBotId } : []))
+    const personal = [...this.runs.values()].flatMap(({ kept }) => (kept.personal && kept.groupId === at.groupId ? { botId: kept.botId, mousseBotId: kept.personal.mousseBotId, channelId: kept.channelId } : []))
     const providers = this.deps.models.providers?.()
     return {
       account,

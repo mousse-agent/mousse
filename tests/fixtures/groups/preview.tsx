@@ -117,8 +117,8 @@ if (params.has('computers')) {
 const toolsShown = asked ? params.get('tools') : null
 const sampleTools = channelTools('sam', toolsShown === 'on' ? ['ana', 'sam'] : ['sam'])
 if (toolsShown) {
-  // A personal bot of Sam's that this computer runs: only that one has its owner's tools to give.
-  sampleBots.state.personal = [{ botId: 'scout', mousseBotId: 'scout-own' }]
+  // A personal bot of Sam's that this computer runs in #design: only there has it its owner's tools to give.
+  sampleBots.state.personal = [{ botId: 'scout', mousseBotId: 'scout-own', channelId: 'design' }]
   if (toolsShown !== 'empty') sampleTools.give('search_mail', 'read_sheet')
   if (toolsShown === 'changed') {
     sampleTools.state.available = sampleTools.state.available.filter(({ tool }) => tool !== 'read_sheet')
