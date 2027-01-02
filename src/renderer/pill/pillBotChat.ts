@@ -8,8 +8,6 @@ export type BotChatWait = 'answer' | 'offline' | 'paused'
 export interface BotChatToastSink extends VoiceToastSink {
   /** What the reply waits for, or undefined once nothing holds it. */
   wait(on: BotChatWait | undefined): void
-  /** Nothing runs or waits any more. */
-  idle(): void
 }
 
 export interface PillBotChat {
@@ -34,11 +32,10 @@ export async function openPillBotChat(botId: string, toast: BotChatToastSink, wa
   const report = () => {
     const status = chat.target.status()
     const asked = status.card && open().some((message) => !before.has(message.id))
-    // First: a reply that ends with a question still waits for its answer.
-    if (!status.awaiting) toast.idle()
     toast.wait(asked ? 'answer' : status.stalled === 'offline' || status.stalled === 'paused' ? status.stalled : undefined)
   }
-  // The toast follows the turns while somebody listens to the target.
+  // The toast follows the turns while somebody listens to the target. Only a turn's end ends it: another computer may
+  // take long to say that its turn began.
   const stops = [chat.target.onTurnEnd(() => undefined), chat.target.onStatus(report)]
   return {
     send: (text, options) => chat.target.send(text, { requestId: crypto.randomUUID(), ...options }),

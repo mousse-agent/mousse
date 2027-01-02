@@ -413,7 +413,6 @@ function botChatToast(mine: number): BotChatToastSink {
       if (toast() && toast()?.reply !== reply) patchToast({ reply })
     },
     end,
-    idle: () => end(),
     fail(question, error) {
       if (toast()) showError(question, errorText(error, 'The message could not be sent.'))
     },
