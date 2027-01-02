@@ -726,6 +726,8 @@ export class GroupSetups {
       if (there && there.channelId !== channelId) throw refusal('bot_elsewhere')
       if (there) return keepBot(there.botId)
     }
+    // The card said it stays as it is, so who can ask it and what it is told there were never shown: it is not added again.
+    if (run.kept.there.includes(key)) throw refusal('not_found')
     const added = await this.once(run, `bot:${key}`, async (opId): Promise<GroupPermissionCalls['groups.personal.add'][0]> => {
       const { snapshotId, bots, template } = await this.handled(run, groupId, 'groups.personal.list', { groupId })
       const bot = bots.find((one) => one.mousseBotId === mousseBotId)

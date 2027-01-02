@@ -280,6 +280,27 @@ describe('proposing', () => {
     await expect(setups.propose('lead', plan({ group: { groupId: GROUP }, channels: channels.slice(0, 1).concat({ key: 'new', name: 'new' }), bots: [{ ...there, channel: 'new' }] }))).rejects.toThrow('another channel')
   })
 
+  it('never adds back a bot the card said stays as it is, once it left the Group after the yes', async () => {
+    world.exists = true
+    world.bots.push({ botId: hex(300), mousseBotId: 'lead', channelId: GENERAL, to: [] })
+    const there = { key: 'lead', mousseBotId: 'lead', channel: 'all', about: 'Told nothing on the card', askedBy: 'everyone' }
+    await setups.propose('lead', plan({ group: { groupId: GROUP }, channels: [{ key: 'all', name: 'general', general: true }], bots: [there] }))
+    const { setupId, digest } = one()
+    // The yes reads the Group once; the bot leaves at the next read, before its step.
+    let reads = 0
+    world.before = (method) => { if (method === 'groups.info' && ++reads === 2) world.bots = [] }
+    await setups.approve({ setupId, digest })
+    const stopped = await settled()
+    expect(reads).toBeGreaterThanOrEqual(2)
+    expect(stopped.state).toBe('stopped')
+    expect(stopped.steps.find((step) => step.id === 'bot:lead')).toMatchObject({ state: 'refused', reason: 'not_found' })
+    // Try again does not add it either.
+    await setups.approve({ setupId, digest: one().digest })
+    expect((await settled()).state).toBe('stopped')
+    expect(world.writes).not.toContain('groups.personal.add')
+    expect(world.bots).toEqual([])
+  })
+
   it('takes the place of the one that waits', async () => {
     await setups.propose('lead', plan())
     const { setupId } = await setups.propose('lead', plan({ group: { name: 'Other' } }))
