@@ -8,7 +8,7 @@
 // made to fail from outside: Jo's way to the server is held or cut, or the server is stopped. Nothing in the app is
 // changed. SIMULATED, and only that: the days that messages are old for the end of the retention (`age`).
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -76,6 +76,86 @@ async function write(count, { from, long }) {
     return acks
   }))
   written = [...written, ...sent.flat()].sort((a, b) => Number(a.sequence) - Number(b.sequence))
+}
+/**
+ * MEASURED, for the run's record only: how long after the app goes on again its main process and its window first answer,
+ * and which of the app's processes and its service use the processor meanwhile (Linux `/proc`, every 2 s, for `ms`).
+ */
+function wakeRecord(ms = 60_000) {
+  const start = Date.now()
+  let end = start + ms
+  const lines = []
+  const note = (text) => lines.push(`${String(Math.round((Date.now() - start) / 100) / 10).padStart(5)} s  ${text}`)
+  const first = async (what, ask) => {
+    while (Date.now() < end) {
+      try {
+        await ask()
+        return note(`${what} answers`)
+      } catch {
+        await sleep(250)
+      }
+    }
+    note(`${what} did not answer`)
+  }
+  const stat = (pid) => {
+    try {
+      const text = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      const fields = text.slice(text.lastIndexOf(')') + 2).split(' ')
+      return { ppid: Number(fields[1]), ticks: Number(fields[11]) + Number(fields[12]) }
+    } catch {
+      return undefined
+    }
+  }
+  const kind = (pid) => {
+    try {
+      const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')
+      return args.find((arg) => arg.startsWith('--type='))?.slice(7) ?? (args.includes('service') ? 'service' : 'main')
+    } catch {
+      return '?'
+    }
+  }
+  /** Processor time so far of the app's processes and the service's, by pid. */
+  const tree = () => {
+    const roots = [desktop.app?.child.pid, desktop.service?.child.pid].filter(Boolean)
+    const all = new Map()
+    for (const name of readdirSync('/proc')) if (/^\d+$/.test(name)) {
+      const one = stat(name)
+      if (one) all.set(Number(name), one)
+    }
+    const mine = new Set(roots)
+    for (let grew = true; grew; ) {
+      grew = false
+      for (const [pid, { ppid }] of all)
+        if (!mine.has(pid) && mine.has(ppid)) {
+          mine.add(pid)
+          grew = true
+        }
+    }
+    return new Map([...mine].flatMap((pid) => (all.has(pid) ? [[pid, all.get(pid).ticks]] : [])))
+  }
+  const cpu = async () => {
+    let before = tree()
+    while (Date.now() < end) {
+      await sleep(2000)
+      const now = tree()
+      // Ticks are 1/100 s: a delta of 200 in 2 s is one whole core.
+      const busy = [...now].map(([pid, ticks]) => [pid, (ticks - (before.get(pid) ?? ticks)) / 2]).filter(([, load]) => load >= 5).sort((a, b) => b[1] - a[1])
+      note('cpu ' + (busy.map(([pid, load]) => `${kind(pid)}:${pid} ${Math.round(load)}%`).join(', ') || 'quiet'))
+      before = now
+    }
+  }
+  const done = Promise.all([
+    first('the main process', () => desktop.consentAnswers()),
+    first('the window', () => desktop.js('1')),
+    cpu()
+  ]).then(() => {
+    console.log(`        after the app went on again:\n${lines.map((line) => '          ' + line).join('\n')}`)
+  })
+  /** Ends the record once the check is over, and gives it when it is written. */
+  return () => {
+    end = Math.min(end, Date.now())
+    return done
+  }
 }
 /** Mina gives one message other words, and takes one of hers back. */
 async function change(edited, removed) {
@@ -250,8 +330,9 @@ try {
     } finally {
       child.kill('SIGCONT')
     }
+    const recorded = wakeRecord()
     // The part the reader is at comes first, and what came after it is read a page at a time.
-    await looks('the latest message shows', 60_000, ({ ids }) => ids.includes(before.id) && ids.at(-1) === all().at(-1))
+    await looks('the latest message shows', 60_000, ({ ids }) => ids.includes(before.id) && ids.at(-1) === all().at(-1)).finally(recorded)
     await stays(before)
     await changed(written.findLast((m) => m.edited))
     await picture('history-8-after-the-hang')
