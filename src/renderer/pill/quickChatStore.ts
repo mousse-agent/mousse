@@ -647,10 +647,15 @@ export function startQuickChat(): () => void {
     // answered as the new bot.
     usePillStore.subscribe((pill, previous) => {
       if (pill.look.botId === previous.look.botId && pill.bots === previous.bots) return
-      const { open, voice } = quick()
-      const botId = quick().voiceBotId ?? quick().botId ?? quick().chatBotId
-      const now = currentPillBot(pill.bots, pill.look.botId, pill.elsewhereUnread)?.id
-      if ((!open && !voice) || !botId || !now || now === botId) return
+      const { open, voice, chatBotId } = quick()
+      // This computer lost the bot whose chat Quick chat follows: nothing more of it comes, so it is let go.
+      if (chatBotId && !pill.elsewhereUnread && !pill.bots.some((bot) => bot.id === chatBotId)) {
+        if (open) closeQuickChat()
+        forgetThread()
+        return
+      }
+      const botId = quick().voiceBotId ?? quick().botId ?? chatBotId
+      if ((!open && !voice) || !quickChatBotChanged(botId, pill)) return
       // A run still going carries on, as when Quick chat is closed by hand.
       if (open) closeQuickChat()
       else endQuickChatVoice()
