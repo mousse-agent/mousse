@@ -4,7 +4,7 @@ import { useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { AppWindow, Check, EyeOff, Logout, NotebookPen } from '../lib/icons'
 import type { BotLook } from '../../shared/bots/personal/look'
 import { botListGroups, type PillBot } from './pillBots'
-import { BOT_MENU_WIDTH, MORE_MENU_WIDTH } from './pillLayout'
+import { BOT_MENU_MAX_HEIGHT, BOT_MENU_WIDTH, MORE_MENU_WIDTH } from './pillLayout'
 
 /** A bot's 16 px face, still: the Threads filter's bot mark. */
 function FaceMark({ look }: { look: BotLook }) {
@@ -33,7 +33,10 @@ function PillMenu({ label, width, style, onClose, children }: { label: string; w
   )
 }
 
-/** The bot list: every bot of this profile on this computer, with its face and name, and a check on the pill's bot. */
+/**
+ * The bot list: every bot the pill can be, with its face and name, the computer of one that lives on another, and a
+ * check on the pill's bot.
+ */
 export function PillBotMenu({ bots, currentId, style, onChoose, onClose }: {
   bots: readonly PillBot[]
   currentId: string | null
@@ -41,7 +44,8 @@ export function PillBotMenu({ bots, currentId, style, onChoose, onClose }: {
   onChoose(bot: PillBot): void
   onClose(): void
 }) {
-  const { own, builtIn } = botListGroups(bots)
+  const { own, builtIn, elsewhere } = botListGroups(bots)
+  const separator = <div className="threads-context-menu-separator thread-filter-menu-separator" role="separator" />
   const row = (bot: PillBot) => {
     const checked = bot.id === currentId
     return (
@@ -49,14 +53,17 @@ export function PillBotMenu({ bots, currentId, style, onChoose, onClose }: {
         <span className="thread-filter-check" aria-hidden="true">{checked && <Check size={14} strokeWidth={2.2} />}</span>
         <FaceMark look={bot.look} />
         <span className="thread-filter-option-name">{bot.name}</span>
+        {bot.lives && <span className="pill-bot-computer">{bot.lives.offline ? `${bot.lives.name} · Offline` : bot.lives.name}</span>}
       </button>
     )
   }
   return (
-    <PillMenu label="Bot for the pill" width={BOT_MENU_WIDTH} style={style} onClose={onClose}>
+    <PillMenu label="Bot for the pill" width={BOT_MENU_WIDTH} style={{ ...style, maxHeight: BOT_MENU_MAX_HEIGHT, overflowY: 'auto' }} onClose={onClose}>
       {own.map(row)}
-      {own.length > 0 && builtIn.length > 0 && <div className="threads-context-menu-separator thread-filter-menu-separator" role="separator" />}
+      {own.length > 0 && builtIn.length > 0 && separator}
       {builtIn.map(row)}
+      {elsewhere.length > 0 && own.length + builtIn.length > 0 && separator}
+      {elsewhere.map(row)}
     </PillMenu>
   )
 }
