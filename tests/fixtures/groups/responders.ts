@@ -27,13 +27,15 @@ export function responders(api: ReturnType<typeof atlas>) {
     saves: [] as ResponderComputerCalls['groups.responders.save'][0][],
     rollup: async (_request: RollupRequest): Promise<Rollup> => ({ text: '- Jo ships the poster on Friday.\n- Decided: the blue version.\n- Open: who prints it?', through: '42', messages: 42 }),
     /** The next save is kept and its answer lost. */
-    loseAnswer: false
+    loseAnswer: false,
+    /** Which personal bot of this person each of these Group bots is, for those this computer runs. */
+    personal: [] as { botId: string; mousseBotId: string }[]
   }
   const here = (channelId: string) => state.bots.get(channelId) ?? []
   const request = async (method: string, input: never): Promise<unknown> => {
     if (method === 'groups.responders.list') {
       const { channelId } = input as ResponderCalls['groups.responders.list'][0]
-      return structuredClone({ account: state.account, models: state.models, bots: here(channelId) })
+      return structuredClone({ account: state.account, models: state.models, bots: here(channelId), ...(state.personal.length ? { personal: state.personal } : {}) })
     }
     if (method === 'groups.responders.computers') return structuredClone({ computers: state.computers })
     if (method === 'groups.responders.choices') {
