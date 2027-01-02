@@ -259,6 +259,13 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   font-size: 11px;
 }
 
+/* Outside the computer's name, so a long one never cuts it off. */
+.pill-page .pill-bot-offline {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .pill-page .pill-menu-heading {
   display: flex;
   align-items: center;

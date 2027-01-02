@@ -53,7 +53,8 @@ export function PillBotMenu({ bots, currentId, style, onChoose, onClose }: {
         <span className="thread-filter-check" aria-hidden="true">{checked && <Check size={14} strokeWidth={2.2} />}</span>
         <FaceMark look={bot.look} />
         <span className="thread-filter-option-name">{bot.name}</span>
-        {bot.lives && <span className="pill-bot-computer">{bot.lives.offline ? `${bot.lives.name} · Offline` : bot.lives.name}</span>}
+        {bot.lives && <span className="pill-bot-computer">{bot.lives.name}</span>}
+        {bot.lives?.offline && <span className="pill-bot-offline">· Offline</span>}
       </button>
     )
   }
