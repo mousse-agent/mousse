@@ -2,16 +2,17 @@
   "version": 1,
   "claims": [
     {
-      "task": "groups-bot-setup",
-      "session": "pc-edd4ed-7515e8",
+      "task": "pill-bot-picker-other-computers",
+      "session": "pc-edd4ed-2ee7b0",
       "machine": "pc-edd4ed",
-      "branch": "groups-bot-setup",
+      "branch": "pill-bot-picker-other-computers",
       "paths": [
-        "src/mms/groups/setup",
-        "src/shared/groupSetup.ts"
+        "src/renderer/pill",
+        "src/renderer/components/settings/PillSettings.tsx",
+        "src/main/pill/pillEvents.ts"
       ],
-      "claimedAt": "2026-12-31T11:58:21.602Z",
-      "expiresAt": "2026-12-31T13:58:21.602Z"
+      "claimedAt": "2027-01-02T07:56:38.264Z",
+      "expiresAt": "2027-01-02T09:56:38.264Z"
     }
   ]
 }
