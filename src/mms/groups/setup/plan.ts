@@ -32,6 +32,9 @@ function nameOf(value: unknown, where: string): string {
   return name
 }
 
+/** Lines of text with no mark that is not shown, or that could turn the card's words around. A joiner inside an emoji stays. */
+export const isPlainText = (text: string) => !/[\p{Cs}\p{Cn}\p{Co}\p{Cf}]|[^\P{Cc}\n]/u.test(text.replace(/\u200d/g, ''))
+
 function rows(value: unknown, where: string): unknown[] {
   return Array.isArray(value) ? value : fail(`${where} must be a list.`)
 }
@@ -78,7 +81,7 @@ export function readPlan(value: unknown, sections: readonly GroupSetupSection[])
     if (!isSetupKey(key)) return fail(`${where}.key must be lower case letters, digits and dashes.`)
     if (mousseBotId !== undefined && (typeof mousseBotId !== 'string' || !MOUSSE_BOT.test(mousseBotId))) return fail(`${where}.mousseBotId is not a bot ID from group_setup_read.`)
     if (!channels.some((c) => c.key === channel)) return fail(`${where}.channel must be the key of a channel in this plan.`)
-    if (typeof about !== 'string' || about.length > ABOUT || /[\p{Cs}\p{Cn}\p{Co}\p{Cf}]|[^\P{Cc}\n]/u.test(about.replace(/\u200d/g, '')))
+    if (typeof about !== 'string' || about.length > ABOUT || !isPlainText(about))
       return fail(`${where}.about must be plain text of at most ${ABOUT} characters.`)
     if (askedBy !== undefined && askedBy !== 'owner' && askedBy !== 'everyone') return fail(`${where}.askedBy is "owner" or "everyone".`)
     let made: SetupBot['make']

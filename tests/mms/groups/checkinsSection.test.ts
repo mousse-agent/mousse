@@ -52,6 +52,22 @@ it('schedules exactly that, and a repeated step is the same request', async () =
   expect(saved[2]).toEqual({ ...place, channelId: 'id-lead', opId: 'op2', from: ['id-design', 'id-site'], ...model, when: rollup.when })
 })
 
+it.each([
+  ['a right-to-left override', 'Ship it\u202Egnihton'],
+  ['a word joiner', 'Post\u2060 this'],
+  ['a soft hyphen', 'in\u00ADvisible'],
+  ['a control character', 'line\u0007bell'],
+  ['a private-use character', 'odd \uE000'],
+  ['a mark no character has yet', 'odd \u0378']
+])('refuses check-in words with %s, which the card could not show as they are', (_, text) => {
+  expect(() => section().read({ checkins: [{ ...checkin, text }] }, plan)).toThrow(/must be plain text/)
+})
+
+it('keeps check-in words on several lines and emoji made of joined characters', () => {
+  const text = 'What is blocked?\nAnd who waits \u{1F469}\u200D\u{1F4BB}'
+  expect(section().read({ checkins: [{ ...checkin, text }] }, plan).checkins[0]!.text).toBe(text)
+})
+
 it.each([['withdrawn', 'cannot_check'], ['unprotected', 'cannot_check'], ['offline', 'offline'], ['schedule_refused', 'schedule_refused']])(
   'a step that ends with %s ends the setup’s step with %s', async (code, told) => {
     const { read, steps } = section(() => { throw new DomainRpcError(code, code) })

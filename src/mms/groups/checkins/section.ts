@@ -5,6 +5,7 @@ import type { ScheduleTime } from '../../../shared/groupSchedules'
 import { isSetupKey, type SetupBot, type SetupKey, type SetupLine } from '../../../shared/groupSetup'
 import { refusal } from '../bots/responderWire'
 import type { ChannelSchedules } from '../schedules/ChannelSchedules'
+import { isPlainText } from '../setup/plan'
 import { NOT_NOW, type GroupSetupSection, type SectionStep, type SetupNames } from '../setup/section'
 import { validScheduleTime } from '../validation'
 
@@ -116,6 +117,8 @@ function read(part: unknown, plan: { channels: readonly { key: SetupKey }[]; bot
     if (!bot) throw new Error(`${name} names the bot ${JSON.stringify(one.bot)}, which this plan does not have.`)
     const text = typeof one.text === 'string' ? one.text.trim() : ''
     if (!isGroupMessageText(text)) throw new Error(`The \`text\` of ${name} is empty or too long.`)
+    // It is shown on the card as the owner's own words: nothing in it may be hidden there.
+    if (!isPlainText(text)) throw new Error(`The \`text\` of ${name} must be plain text.`)
     return { key: name, bot: bot.key, channel: bot.channel, text, when: timeOf(one.when, name) }
   })
   const rollups = listOf(part.rollups, 'rollups').map((one): Read['rollups'][number] => {
