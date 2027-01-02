@@ -1873,6 +1873,16 @@ html[data-theme='high-contrast'] .notification-channel.on {
   min-width: 0;
 }
 
+/* The computer of a bot that lives on another one, after its name. */
+.pill-bot-choice-computer {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
 .pill-bot-face {
   display: inline-grid;
   flex: none;
