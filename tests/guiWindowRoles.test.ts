@@ -836,6 +836,27 @@ describe('a message in a Group', () => {
     })
   })
 
+  it.each<[string, object]>([
+    ['groups.access.list', { groupId: at.groupId }],
+    ['groups.access.revoke', { groupId: at.groupId, account: 'me', botId: 'c'.repeat(32), channelId: at.channelId }]
+  ])('%s is answered only in the main window that is still open', async (method, params) => {
+    const asked: unknown[] = []
+    request.mockImplementation(async (op, input): Promise<any> => {
+      if (op === method) asked.push(input)
+      return {}
+    })
+    const ask = (from = main) => invoke('platform:request', from, { method, params })
+    await expect(ask(pill)).resolves.toMatchObject({ ok: false, error: { code: 'access_denied' } })
+    main.destroyed = true
+    await expect(ask()).resolves.toMatchObject({ ok: false, error: { code: 'access_denied' } })
+    expect(asked).toEqual([])
+    main.destroyed = false
+    await expect(ask()).resolves.toMatchObject({ ok: true })
+    expect(asked).toEqual([params])
+    // Nothing here gives a bot anything, so no system check is asked for.
+    expect(groupConsent).not.toHaveBeenCalled()
+  })
+
   it.each<[string, object, boolean]>([
     ['groups.approvals.decide', { approvalId: 'a', opId: 'o', digest: 'd', decision: 'once' }, true],
     ['groups.approvals.decide', { approvalId: 'a', opId: 'o', digest: 'd', decision: 'today' }, true],
