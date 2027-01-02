@@ -567,10 +567,16 @@ export class GroupSetups {
       run.event.tell()
     }, run.signal)
     run.watching = groupId
-    if (run.kept.made.memberId === info.myMemberId) return
-    // Somebody else's place there: what was made so far is not this person's to go on with.
-    if (run.kept.made.memberId) throw refusal('access_denied')
-    this.note(run, { made: { ...run.kept.made, memberId: info.myMemberId } })
+    if (run.kept.made.memberId !== info.myMemberId) {
+      // Somebody else's place there: what was made so far is not this person's to go on with.
+      if (run.kept.made.memberId) throw refusal('access_denied')
+      this.note(run, { made: { ...run.kept.made, memberId: info.myMemberId } })
+    }
+    // An existing Group renamed since the card was drawn, also after a yes: its owner reads the card again, with the name it has now.
+    if (groupId !== run.kept.made.groupId && info.name !== run.kept.groupName) {
+      this.note(run, { groupName: info.name })
+      throw refusal(SETUP_CHANGED)
+    }
   }
 
   // ---------- what a setup does ----------
