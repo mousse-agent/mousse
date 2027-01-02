@@ -459,8 +459,10 @@ describe('where a message comes from', () => {
     await handoffs.kick(GROUP)
     await restart()
     // Known by the mark before the Group's answer came, and by its ID after it.
-    // The third is the word that no answer came, after the restart.
-    expect(early).toEqual(['delegated', 'delegated', 'delegated'])
+    // The third is the word that no answer came, after the restart: a bot's words, but no work given, so not 'delegated'.
+    expect(early).toEqual(['delegated', 'delegated', 'unknown'])
+    const back = group.list().find((one) => /\(Handoff result [0-9a-f]{32}\)$/.test(one.text.trimEnd()))
+    expect(back && kindOf(back)).toBe('unknown')
     const last = handoffs.originOf({ groupId: GROUP, ...work })
     expect(last).toMatchObject({
       kind: 'delegated', origin: LEAD, to: DESIGN,

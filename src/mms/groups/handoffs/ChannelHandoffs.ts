@@ -285,7 +285,8 @@ export class ChannelHandoffs {
       const record = known ?? (mark && origins.find((one) => one.id === mark.id && one.kind === mark.kind && one.messageId === undefined))
       if (!record) return { kind: mark ? 'unknown' : 'none' }
       const [origin, ...others] = record.from
-      if (!record.words || record.words !== wordsOf(text) || !origin || others.length) return { kind: 'unknown' }
+      // A result is a bot's words too, but no work given to the bot that gets it: that bot never acts for the one it names.
+      if (record.kind !== 'work' || !record.words || record.words !== wordsOf(text) || !origin || others.length) return { kind: 'unknown' }
       return { kind: 'delegated', origin: { ...origin }, to: { ...record.to }, record: structuredClone(record) }
     } catch {
       return { kind: 'unknown' }

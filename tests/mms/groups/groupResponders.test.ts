@@ -1512,14 +1512,16 @@ describe('work from another channel, on its whole way to a turn', () => {
     real.done({ groupId: GROUP, ...LEAD, ownerId: ME, memberId: ME, messageId: work.messageId, text: work.text }, ['4.20 a unit'])
     await real.kick(GROUP)
     await settled()
-    // It is a bot's answer either way, and never the owner's own question.
-    expect(asked.map(({ begun }) => begun?.by)).toEqual(['owner', say ? 'continued' : undefined])
+    // It is a bot's answer either way, and never the owner's own question. Nor is it work that bot gave: no tool is lent for it.
+    expect(asked.map(({ begun }) => begun?.by)).toEqual(say ? ['owner', 'continued'] : ['owner'])
+    if (!say) {
+      expect(JSON.stringify(requests)).toContain('4.20 a unit')
+      return
+    }
     const { text, byBot, granted, begun, stands } = asked[1]!
     expect(text).toContain('4.20 a unit')
-    expect(byBot).toEqual({ botId: LEAD.botId, name: 'LEAD' })
-    expect([granted!.holds('mail', 'read'), granted!.holds('mail', 'secret')]).toEqual([true, false])
+    expect([byBot, granted]).toEqual([undefined, undefined])
     expect(stands!()).toBe(true)
-    if (!say) return
     expect(begun!.still()).toBe(true)
     real.stop()
     expect(begun!.still()).toBe(false)
