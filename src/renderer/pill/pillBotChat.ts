@@ -31,12 +31,19 @@ export async function openPillBotChat(botId: string, toast: BotChatToastSink, wa
   const before = new Set(open().map((message) => message.id))
   const report = () => {
     const status = chat.target.status()
-    const asked = status.card && open().some((message) => !before.has(message.id))
+    // A message held behind a card that already stood waits for its answer too.
+    const held = (useBotsStore.getState().chats[botId]?.messages ?? []).some((message) => message.author === 'owner' && message.waitsForAnswer)
+    const asked = held || (status.card && open().some((message) => !before.has(message.id)))
     toast.wait(asked ? 'answer' : status.stalled === 'offline' || status.stalled === 'paused' ? status.stalled : undefined)
   }
   // The toast follows the turns while somebody listens to the target. Only a turn's end ends it: another computer may
   // take long to say that its turn began.
-  const stops = [chat.target.onTurnEnd(() => undefined), chat.target.onStatus(report)]
+  const stops = [
+    chat.target.onTurnEnd(() => undefined),
+    chat.target.onStatus(report),
+    // A message's being held says nothing of the status: the chat's rows do.
+    useBotsStore.subscribe((state, previous) => { if (state.chats[botId] !== previous.chats[botId]) report() })
+  ]
   return {
     send: (text, options) => chat.target.send(text, { requestId: crypto.randomUUID(), ...options }),
     stop: () => {
