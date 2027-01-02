@@ -407,6 +407,28 @@ it('open the own settings of a bot of mine on this computer, and say where they 
   expect(says()).not.toContain('[Open its settings]')
 })
 
+it('show the Tools of a personal bot of mine in this channel, and take them away once it is not here or not in the channel', async () => {
+  personal = [{ botId: 'scout', mousseBotId: 'mine' }]
+  await start('sam')
+  await press(chip(PRIYA))
+  await until(() => expect(says()).toContain('[Tools]'))
+  await press([...details()!.querySelectorAll('button')].find((b) => b.textContent!.startsWith('Tools')))
+  await until(() => expect(details()!.querySelector('#bot-about-tools')).toBeTruthy())
+  // Taken out of this channel while its Tools are open: nothing of them is left to change here.
+  const { view } = useGroupsStore.getState()
+  await act(async () => useGroupsStore.setState({ view: { ...view!, channel: { ...view!.channel, botIds: view!.channel.botIds.filter((id) => id !== 'scout') } } }))
+  await until(() => expect(details()!.querySelector('#bot-about-tools')).toBeNull())
+  expect(says()).not.toContain('[Tools]')
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  // Not run on this computer: its tools are set where it runs.
+  personal = []
+  await start('sam')
+  await press(chip(PRIYA))
+  await until(() => expect(details()!.textContent).toContain('This is your own bot'))
+  expect(says()).not.toContain('[Tools]')
+})
+
 it('say of a bot of the Group that nobody can use it, and to somebody else only that they can’t', async () => {
   const none = () => {
     const ledger = service.rights.get('ledger')!

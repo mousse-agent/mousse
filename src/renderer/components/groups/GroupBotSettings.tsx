@@ -145,6 +145,8 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
   const here = own ? local.listed?.bots.find((one) => one.botId === bot.botId) : undefined
   /** Which bot of this person it is, where that one is on this computer. */
   const itself = local.listed?.personal?.find((one) => one.botId === bot.botId)?.mousseBotId
+  /** Its owner's tools are given per channel, to a personal bot this computer runs in this one. */
+  const tools = !!itself && channel.botIds.includes(bot.botId)
   const elsewhere = useBotElsewhere(view, bot.botId, own && !!local.listed && !here && !itself, local)
   /** Of the computer that runs it: nothing of this one's models stands in for it. */
   const responders: GroupResponders = elsewhere.remote ?? local
@@ -202,7 +204,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
 
   let body
   if (page === 'use' && access) body = <GroupBotAccess view={view} botId={bot.botId} onClose={() => go()} />
-  else if (page === 'tools' && here) body = <GroupBotTools view={view} bot={bot} onBack={() => go()} />
+  else if (page === 'tools' && tools) body = <GroupBotTools view={view} bot={bot} onBack={() => go()} />
   else if (page === 'prompt' && shown)
     body = (
       <AboutPage id="prompt" title="Instructions" onBack={() => go()}>
@@ -325,7 +327,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
           {shown && <NavRow icon={BookOpen} hue={5} title="Instructions" page="prompt" summary={shown.instructions ? undefined : 'None'} onOpen={() => go('prompt')} />}
           {itself && <NavRow icon={Settings} hue={4} title="Open its settings" leaves summary="Model, instructions, memory" onOpen={() => void openBotSettings(itself)} />}
           {access && <AccessRow groupId={groupId} botId={bot.botId} onOpen={() => go('use')} />}
-          {access && here && <ToolsRow groupId={groupId} botId={bot.botId} onOpen={() => go('tools')} />}
+          {access && tools && <ToolsRow groupId={groupId} botId={bot.botId} onOpen={() => go('tools')} />}
           {shown?.model && <NavRow icon={Palette} hue={1} title="Appearance" onOpen={() => setLooking(true)} />}
         </nav>
       </div>
