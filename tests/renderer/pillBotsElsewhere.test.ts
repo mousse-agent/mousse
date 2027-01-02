@@ -328,6 +328,41 @@ describe('the pill with a bot of another computer', () => {
     expect(focusCalls()).toEqual([[FAR, true]])
   })
 
+  it('says the bot waits for an answer when a question that already stood holds the message', async () => {
+    const bots = fakeBots({ bots: [MOUSSE, SCOUT] })
+    bots.chats[FAR] = [botRow(1, { text: 'Which branch?', question: { questionId: 'q0', status: 'open', prompt: 'Which branch?' } as never })]
+    await mount(FAR, bots)
+    const save = vi.mocked(bots.client.send).getMockImplementation()!
+    vi.mocked(bots.client.send).mockImplementation(async (...args) => {
+      const held = Object.assign(await save(...args), { waitsForAnswer: true as const })
+      bots.chats[FAR] = bots.chats[FAR]!.map((row) => (row.id === held.id ? held : row))
+      return held
+    })
+    await openQuickChat()
+    await send('Also the docs')
+    await vi.waitFor(() => expect(toast()?.textContent).toContain('It asks you something.'))
+  })
+
+  it('answers with no other bot while a newly picked one is still being read', async () => {
+    const bots = fakeBots({ bots: [MOUSSE] })
+    await mount(null, bots)
+    const listed = vi.mocked(bots.client.remoteList).getMockImplementation()!
+    let answer!: () => void
+    const held = new Promise<void>((resolve) => { answer = resolve })
+    vi.mocked(bots.client.remoteList).mockImplementation(async () => { await held; return listed() })
+    bots.bots = [MOUSSE, SCOUT]
+    await bridge.pick(FAR)
+    await openQuickChat()
+    await send('For Scout')
+    expect(toast()?.textContent).toContain('not ready yet')
+    expect(bridge.threads.create).not.toHaveBeenCalled()
+
+    await act(async () => { answer() })
+    await settle()
+    await send('For Scout')
+    await vi.waitFor(() => expect(sends()).toEqual([[FAR, 'For Scout']]))
+  })
+
   it('keeps what is typed while the bot’s computer is offline', async () => {
     await mount(FAR, fakeBots({ bots: [MOUSSE, { ...SCOUT, lives: { ...SCOUT.lives!, offline: true } }] }))
     await openQuickChat()
