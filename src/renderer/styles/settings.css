@@ -1869,7 +1869,7 @@ html[data-theme='high-contrast'] .notification-channel.on {
 .pill-bot-choice {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-8);
+  gap: var(--space-8, 8px);
   min-width: 0;
 }
 
