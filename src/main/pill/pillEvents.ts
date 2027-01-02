@@ -11,8 +11,8 @@ const threadEvents = new Set<ProtocolEvent['type']>([
 const homeThreadEvents = new Set<ProtocolEvent['type']>(['thread.message', 'thread.message-updated'])
 
 /**
- * The bot whose chat the pill's voice chat talks in (`pill:followBot`): its chat rows and the reply its home thread
- * writes reach the pill while it is followed.
+ * The bot whose chat the pill talks in (`pill:followBot`): its chat rows and the reply it writes (its home thread's, or
+ * `bots.reply` from another computer) reach the pill while it is followed.
  */
 export interface PillFollowedBot {
   botId: string
@@ -29,7 +29,8 @@ export function forwardPillEvent(
     bridgeProtocolEvent(event, send, presentation)
     return
   }
-  if (followed && event.type === 'bots.message' && (event.data as { botId?: unknown } | null)?.botId === followed.botId) {
+  // `bots.reply`: what a bot of another computer writes, which has no home thread here.
+  if (followed && (event.type === 'bots.message' || event.type === 'bots.reply') && (event.data as { botId?: unknown } | null)?.botId === followed.botId) {
     bridgeProtocolEvent(event, send, presentation)
     return
   }
