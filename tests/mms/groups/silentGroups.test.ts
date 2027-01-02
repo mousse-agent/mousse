@@ -181,7 +181,28 @@ describe('the service', () => {
     await t.groups.close()
   })
 
-  it.each(['access_denied', 'server_update_required', 'update_required', 'trust_failed', 'pass_required'])('asks nothing for a Group listed as %s, also while another one is silent', async (code) => {
+  it.each<[string, (groups: GroupService) => Promise<unknown>]>([
+    ['a list', (groups) => groups.call('groups.list', {})],
+    ['a bot', (groups) => groups.managed('groups.features', { groupId: A }).catch(() => undefined)]
+  ])('says that a Group is back once its own server took its address again from one it does not trust, heard from %s', async (_, first) => {
+    // Another server answers at the Group's address: the client refuses it, and that is no answer of the Group's server.
+    const t = setup({ [A]: 'trust_failed' })
+    await first(t.groups)
+    await passes(2 * MINUTE)
+    expect(t.asked(A)).toBeGreaterThan(2)
+    expect(t.lists()).toBe(0)
+    expect(t.answers).toEqual([])
+    t.state[A] = undefined
+    await passes(15 * SECOND)
+    expect(t.lists()).toBe(1)
+    expect(t.answers).toEqual([A])
+    const { length } = t.requests
+    await passes(10 * MINUTE)
+    expect(t.requests).toHaveLength(length)
+    await t.groups.close()
+  })
+
+  it.each(['access_denied', 'server_update_required', 'update_required', 'pass_required'])('asks nothing for a Group listed as %s, also while another one is silent', async (code) => {
     const t = setup({ [A]: code, [B]: 'unavailable' })
     await t.groups.call('groups.list', {})
     await passes(10 * MINUTE)

@@ -28,8 +28,12 @@ import { GROUP_FILE_METHODS } from '../../shared/groupFiles'
 import { GROUP_PICTURE_METHODS } from '../../shared/groupPictures'
 import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
 import { RESPONDER_METHODS } from '../../shared/groupResponders'
+import { GROUP_ACCESS_METHODS as CHANNEL_READ_METHODS } from '../../shared/groupAccess'
 import { ROLLUP_METHODS } from '../../shared/groupRollups'
 import { CHANNEL_SCHEDULE_METHODS } from '../../shared/groupSchedules'
+import { GROUP_CREATOR_METHODS } from '../../shared/groupCreator'
+import { GROUP_HANDOFF_METHODS } from '../../shared/groupHandoffs'
+import { CHANNEL_TOOLS_METHODS } from '../../shared/groupTools'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { GROUPS_COMPUTER_LOCAL_METHODS } from '../../shared/groupsComputerPersonal'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
@@ -234,6 +238,7 @@ import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionW
 import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
 import { GROUP_PERMISSION_METHODS, GROUP_CONSENT_METHODS, needsSystemConsent } from '../../shared/groupPermissions'
 import { confirmGroupChange } from './groupConsent'
+import { GROUP_SETUP_METHODS } from '../../shared/groupSetup'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -269,7 +274,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust'])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust', ...GROUP_SETUP_METHODS, ...CHANNEL_TOOLS_METHODS, ...GROUP_CREATOR_METHODS, ...GROUP_HANDOFF_METHODS, ...CHANNEL_READ_METHODS])
 
 
 export interface GuiIpcServices {
@@ -350,8 +355,13 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_BOT_NOTES_METHODS,
   ...GROUPS_COMPUTER_LOCAL_METHODS,
   ...RESPONDER_METHODS,
+  ...CHANNEL_READ_METHODS,
   ...ROLLUP_METHODS,
   ...CHANNEL_SCHEDULE_METHODS,
+  ...GROUP_CREATOR_METHODS,
+  ...GROUP_SETUP_METHODS,
+  ...CHANNEL_TOOLS_METHODS,
+  ...GROUP_HANDOFF_METHODS,
   'groups.capabilities',
   // Bots in Group info; MMS still checks what the child advertised (Rule 7).
   ...GROUP_BOT_METHODS,
@@ -778,7 +788,8 @@ export function registerGuiIpc(
             review.candidate = undefined
           }
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
-          if (!capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          // Mousse keeps these itself: the Groups client, which tells what it can do, knows none of them.
+          if (consentMethod !== 'groups.setup.approve' && consentMethod !== 'groups.channelTools.save' && consentMethod !== 'groups.handoffs.answer' && !capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
           if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
           const confirmed = window.isFocused() && (!needsSystemConsent(consentMethod, params) ||
             (await confirmGroupChange(window, candidate) && window.isFocused()))
@@ -1770,8 +1781,13 @@ export function registerGuiIpc(
       }
       if (change?.kind === 'groups.changes') target('groups:changes', { profileId: binding.profileId })
       if (change?.kind === 'groups.bots') {
-        const { groupId, node } = event.data as { groupId?: string; node?: string }
+        const { groupId, node, handoffs } = event.data as { groupId?: string; node?: string; handoffs?: boolean }
         target('groups:bots', { groupId, node })
+        if (handoffs && groupId) privateAlerts.handoffs(win, binding.profileId, groupId)
+      }
+      if (change?.kind === 'groups.setup') {
+        const { mousseBotId } = event.data as { mousseBotId?: string }
+        target('groups:setup', { mousseBotId })
       }
       if (change?.kind === 'groups.forgotten') {
         const { groupId, channelId, before } = event.data as GroupForgotten

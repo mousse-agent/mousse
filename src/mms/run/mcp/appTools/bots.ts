@@ -28,6 +28,7 @@ import { standingWords } from '../../../../shared/bots/personal/jobs'
 import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, type BotLook } from '../../../../shared/bots/personal/look'
 import { json, plainSchema, truncateForModel, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
+import { GROUP_SETUP_PROPOSE_TOOL, GROUP_SETUP_READ_TOOL } from '../../../../shared/groupSetup'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../../shared/bots/personal/catalogue'
 
 /**
@@ -433,6 +434,40 @@ export const BOT_TOOLS: Tool[] = [
     })
   },
   {
+    name: GROUP_SETUP_READ_TOOL,
+    description: "What a Group setup can use: your owner's Groups with their channels, your owner's bots on this computer, how each part of a plan is written, and how far the setups you proposed came. Read it before group_setup_propose.",
+    parameters: Type.Object({})
+  },
+  {
+    name: GROUP_SETUP_PROPOSE_TOOL,
+    description: "Propose one plan for a whole Group: a new one or changes to one your owner has, its channels, which of your owner's bots join and where, and the other parts group_setup_read lists. Your owner sees everything it gives on one card in this chat, and nothing is made until they agree there. It changes nothing itself.",
+    parameters: Type.Object({
+      group: Type.Object({
+        name: Type.Optional(Type.String({ description: 'The name of a new Group.' })),
+        groupId: Type.Optional(Type.String({ description: 'Or the ID of one that exists.' }))
+      }, { description: 'Exactly one of the two.' }),
+      channels: Type.Array(Type.Object({
+        key: Type.String({ description: 'Your own short name for it in this plan: lower case letters, digits and dashes.' }),
+        name: Type.String({ description: 'As people see it. For a channel that exists, the card shows its real name.' }),
+        channelId: Type.Optional(Type.String({ description: 'Only for a channel that exists. A new one is read by your owner alone at first.' })),
+        general: Type.Optional(Type.Literal(true, { description: "The Group's own channel that everyone in it reads. Every Group has it already." }))
+      })),
+      bots: Type.Array(Type.Object({
+        key: Type.String({ description: 'Your own short name for it in this plan.' }),
+        mousseBotId: Type.Optional(Type.String({ description: "One of your owner's bots, by its ID from group_setup_read. It joins a Group once, in one channel." })),
+        make: Type.Optional(Type.Object({
+          name: Type.String(),
+          instanceId: Type.String({ description: 'With model: one of the models in group_setup_read.' }),
+          model: Type.String()
+        }, { description: 'Or a new bot of this Group alone, with no memory, files or tools of its own. Exactly one of the two.' })),
+        channel: Type.String({ description: 'The key of the channel it answers in.' }),
+        about: Type.String({ description: 'What it is for there; for a new bot, its instructions. Everyone in the Group can read this, so nothing private.' }),
+        askedBy: Type.Optional(Type.Union([Type.Literal('owner'), Type.Literal('everyone')], { description: 'Who can ask it: your owner alone (the default), or everyone who reads its channel.' }))
+      })),
+      sections: Type.Optional(Type.Object({}, { additionalProperties: true, description: 'The other parts, each by its id and written as group_setup_read says.' }))
+    })
+  },
+  {
     name: BOT_QUESTION_ANSWER_TOOL,
     description: 'When the owner answers in the chat a question that is still open (your situation lists each one, with its id), pass their answer on: work that waits on it carries on with it, and a question you asked in the chat closes. Only their answer, in their words; never your own guess. If their words could answer more than one question, ask them which first.',
     parameters: Type.Object({
@@ -616,6 +651,7 @@ export const BOT_HELD_NOTE = 'Your owner sees it with Continue and Stop: Continu
 
 /** `bot_list` and `bot_send` where they are never offered (a run started by hand, a consult). */
 const BOT_MESSAGES_OFF = "You can't message your owner's other bots from here. Say in your report what you would have told them."
+const GROUP_SETUPS_OFF = "You can't set up Groups from here. Your owner can ask you in your chat with them."
 const BOT_OFFERS_OFF = "You can't offer messages from here. Tell your owner what you would have offered."
 const OWNER_ONLY = 'Only the owner can change this, in your chat. Suggest it in your report instead.'
 const error = (text: string): ToolOutcome => ({ text, isError: true })
@@ -1587,6 +1623,33 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       available: (turn) => (turn.bot?.appTools.has(BOT_OFFER_TOOL) && deps?.() ? true : BOT_OFFERS_OFF),
       offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_OFFER_TOOL) && deps?.())
     },
+    ...([GROUP_SETUP_READ_TOOL, GROUP_SETUP_PROPOSE_TOOL] as const).map((name): MousseTool => ({
+      ...ownTool(byName.get(name)!, deps, {
+        class: name === GROUP_SETUP_READ_TOOL ? 'read' : 'mutation',
+        describe: () => (name === GROUP_SETUP_READ_TOOL ? 'Look at Groups to set up' : 'Propose a Group setup'),
+        handler: async (args, ctx) => {
+          const call = botCall(deps, ctx)
+          if (isOutcome(call)) return call
+          const setups = call.deps.host.groupSetups
+          if (!setups || call.lane !== 'chat') return error(GROUP_SETUPS_OFF)
+          // In a Group, only on what the owner began there. The service checks that this bot made it.
+          const turn = call.deps.host.groupTurn?.(ctx.caller.threadId)
+          if (turn && !turn.begun?.still()) return error('Only your owner can have you change this Group. Tell them in your answer what you would propose.')
+          const from = turn && { groupId: turn.groupId, by: turn.by, still: turn.begun!.still }
+          try {
+            if (name === GROUP_SETUP_READ_TOOL) return json(await setups.read(call.botId, from))
+            const { clientRequestId: _, ...plan } = args
+            const { setupId } = await setups.propose(call.botId, plan, from)
+            return json({ status: 'proposed', setupId, note: from ? 'The whole plan is on a card in your private chat with your owner. Nothing changes until they agree there. In this Group say only that you asked your owner, not what is on the card.' : 'Your owner sees the whole plan on a card in this chat. Nothing is made until they agree there. Say in a few words what it sets up, and end your turn.' })
+          } catch (failure) {
+            return error(failure instanceof Error ? failure.message : String(failure))
+          }
+        }
+      }),
+      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(name)),
+      available: (turn) => (turn.bot?.appTools.has(name) && deps?.() ? true : GROUP_SETUPS_OFF),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(name) && deps?.())
+    })),
     {
       ...ownTool(byName.get(BOT_QUESTION_ANSWER_TOOL)!, deps, {
         class: 'mutation',

@@ -8,10 +8,11 @@ const MAX_MESSAGES = 40
 const MAX_BYTES = 32 * 1024
 const MAX_TEXT = 4000
 
-type Place = { groupId: string; channelId: string; before: string; parentId?: string }
+/** Without `before`: the newest ones. */
+type Place = { groupId: string; channelId: string; before?: string; parentId?: string }
 
 /** A message as the model gets it: as JSON, so its words can't pass for another person's or for the question. */
-function lineOf({ botId, memberId, text, files, fallback }: GroupMessage, info: Pick<GroupInfo, 'members' | 'bots'>, self: string): string {
+export function lineOf({ botId, memberId, text, files, fallback }: GroupMessage, info: Pick<GroupInfo, 'members' | 'bots'>, self: string): string {
   const from = botId
     ? info.bots.find((bot) => bot.botId === botId)?.name ?? 'Former bot'
     : info.members.find((member) => member.memberId === memberId)?.name ?? 'Former member'
@@ -70,11 +71,12 @@ export async function earlierMessages(
   const list = async (parentId?: string): Promise<string[]> => {
     let parent: string[] | undefined
     const lines: string[] = []
-    for (let next: string | undefined = before; next && !older; ) {
-      const page: GroupMessagePage = await history({ groupId, channelId, ...(parentId ? { parentId } : {}), before: next })
+    for (let next = before, more = true; more && !older; ) {
+      const page: GroupMessagePage = await history({ groupId, channelId, ...(parentId ? { parentId } : {}), ...(next === undefined ? {} : { before: next }) })
       parent ??= page.parent && !isExpired(page.parent) ? take(page.parent) : []
       for (const message of [...page.messages].reverse()) lines.unshift(...take(message))
-      next = page.older && page.from
+      more = page.older === true
+      next = page.from
     }
     return [...(parent ?? []), ...lines]
   }

@@ -77,6 +77,7 @@ describe('Groups v1 validation', () => {
   it('accepts only complete exact calls with bounded canonical wire values', () => {
     expect(validInput('groups.list', {})).toBe(true)
     expect(validInput('groups.send', send)).toBe(true)
+    expect(validInput('groups.send', { ...send, expectedRevision: '5' })).toBe(true)
     const bots = Array.from({ length: 32 }, (_, n) => n.toString(16).padStart(32, '0'))
     expect(validInput('groups.send', { ...send, mentions: bots })).toBe(true)
     // How many a Group takes is checked as it is sent (`groupMentionsFit`), not by the shape of the call.
@@ -89,6 +90,8 @@ describe('Groups v1 validation', () => {
       { mentions: Object.defineProperty([], 0, { enumerable: true, get: () => botA }) },
       { mentions: Object.assign([botA], { extra: true }) },
       { parent: null },
+      { expectedRevision: 5 },
+      { expectedRevision: '05' },
       { clientMessageId: 'A'.repeat(32) },
       { text: 'λ'.repeat(8193) },
       { text: '   ' },

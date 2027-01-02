@@ -31,6 +31,7 @@ type Row = {
 /** With the rules of mousse-spaces ecf3ba93. */
 export class FakeGroup {
   revision = 5
+  role = 'owner'
   rightsSet = true
   allowed: boolean | undefined = true
   // Server grants are independent of the runner's saved preferences.
@@ -52,6 +53,9 @@ export class FakeGroup {
   members = new Map([[ME, 'Me'], [ANN, 'Ann'], [OTHER_ANN, 'Ann']])
   help = { memberIds: [ME, ANN, OTHER_ANN], botIds: [] as string[], canManage: true, adminsOnly: false }
   bots = new Map<string, string>()
+  /** Whose a bot is, when it is not mine. */
+  owners = new Map<string, string>()
+  inactive = new Set<string>()
   looks = new Map<string, string>()
   journal = new Map<string, { botId: string; request: string }>()
   feed: (Row & { botId: string })[] = []
@@ -61,6 +65,9 @@ export class FakeGroup {
   asks = false
   asksKnown = true
   started = new Set<string>()
+  sends = new Map<string, { text: string; messageId: string }>()
+  /** Whether the server can take a message at one revision of the Group only. */
+  guards = true
   posted = new Map<string, { channelId: string; text: string; mentions?: string[] }>()
   /** Replies the client keeps, as it can't tell whether they were posted. The same operation with anything else is refused. */
   kept = new Map<string, { text: string; mentions?: string[] }>()
@@ -174,9 +181,10 @@ export class FakeGroup {
       case 'groups.info':
         return {
           groupId: GROUP, revision: String(this.revision), myMemberId: ME,
-          members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })),
+          members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })), role: this.role,
+          channels: [{ channelId: GENERAL, name: 'general', isGeneral: true, unread: 0 }, { channelId: HELP, name: 'help', isGeneral: false, unread: 0 }],
           bots: [...this.bots].map(([botId, name]) => ({
-            botId, name, ownerMemberId: ME, online: true, ...(input.includeLook && this.looks.has(botId) ? { look: this.looks.get(botId) } : {})
+            botId, name, ownerMemberId: this.owners.get(botId) ?? ME, online: true, ...(this.inactive.has(botId) ? { inactive: true } : {}), ...(input.includeLook && this.looks.has(botId) ? { look: this.looks.get(botId) } : {})
           }))
         }
       case 'groups.channels.info':
@@ -229,7 +237,7 @@ export class FakeGroup {
       }
       case 'groups.history': {
         if (!this.help.memberIds.includes(ME)) throw no('access_denied')
-        const before = BigInt(input.before as string)
+        const before = BigInt((input.before as string | undefined) ?? String(0x7fffffffffffffffn))
         const { parentId } = input
         const all = this.written(input.channelId)
         const earlier = all.filter((message) => message.parentId === parentId && BigInt(message.sequence) < before)
@@ -248,6 +256,17 @@ export class FakeGroup {
         const data = bytes.subarray(at, at + 4)
         return { offset: input.offset, size: String(bytes.length), sha256: row.files![input.index]!.sha256, data: data.toString('base64'), more: at + data.length < bytes.length }
       }
+      case 'groups.send': {
+        // The person's own message, as the client sends it: the same one again under the same ID.
+        const before = this.sends.get(input.clientMessageId)
+        if (before && before.text !== input.text) throw no('id_conflict')
+        if (!before) {
+          if (input.expectedRevision !== undefined && input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+          for (const to of input.mentions) this.mention(to, ME, input.text, input.channelId)
+          this.sends.set(input.clientMessageId, { text: input.text, messageId: this.feed.at(-1)!.messageId })
+        }
+        return { messageId: this.sends.get(input.clientMessageId)!.messageId, sequence: '1' }
+      }
       case 'groups.bots.reply.status':
         if (!this.posted.has(input.opId) && this.kept.has(input.opId)) return { state: 'not_committed', messageId: hex(9000) }
         if (!this.posted.has(input.opId)) throw no('unknown_operation')
@@ -262,6 +281,10 @@ export class FakeGroup {
           const row = this.question(input, false)
           if (input.parentId !== row.parentId) throw no('invalid_request')
           if (!before && !this.takesMany && input.mentions?.length > 32) throw no('update_required')
+          if (!before && input.expectedRevision !== undefined) {
+            if (!this.guards) throw no('unsupported')
+            if (input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+          }
           this.posted.set(input.opId, { channelId: input.channelId, text: input.text, mentions: input.mentions })
           this.ids.set(input.opId, hex(9000 + this.ids.size))
           row.kept.answer ??= this.ids.get(input.opId)

@@ -141,6 +141,15 @@ it('takes the Groups of an account off this computer when it signs out', async (
   expect(client.asked.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
 }, 60_000)
 
+it('asks the real ledger whose words a message holds', () => {
+  const { services } = start()
+  // The profile's own wiring: a stand-in here once took every handoff for the owner's words.
+  const { deps } = services.groupResponders as unknown as { deps: import('../../../src/mms/groups/bots/GroupResponders').GroupRespondersDeps }
+  expect(deps.handoffs).toBe(services.channelHandoffs)
+  expect(deps.tools).toBe(services.channelTools)
+  expect(deps.handoffs!.originOf({ groupId: hex(2), messageId: hex(3), text: `Do it\n\n(Handoff ${hex(4)})` })).toEqual({ kind: 'unknown' })
+})
+
 it('has the windows list again and the bots of a Group try at once when its server is back', async () => {
   client.silent = hex(0xa1)
   const { services } = start()

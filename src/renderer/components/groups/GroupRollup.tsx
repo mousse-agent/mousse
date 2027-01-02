@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ResponderCalls, ResponderModel } from '../../../shared/groupResponders'
-import { ROLLUP_CREATE, type Rollup, type RollupRequest, type RollupSchedule, type RollupScheduleChange } from '../../../shared/groupRollups'
+import { ROLLUP_CREATE, ROLLUP_SOURCES, type Rollup, type RollupRequest, type RollupSchedule, type RollupScheduleChange } from '../../../shared/groupRollups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { Clock, Eye, Monitor, Plus, Send } from '../../lib/icons'
 import { SettingsGroup } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
+import { ChipPicker } from './ChipPicker'
 import { GroupFact, GroupPane } from './GroupPane'
 import { ScheduleRow } from './GroupSchedules'
 import { newScheduleTime, ScheduleTimeFields, wholeTime } from './ScheduleTimeFields'
@@ -123,8 +124,9 @@ function Rollups({ view, listed, state, scheduled }: { view: GroupView; listed: 
         <ScheduleRow
           key={one.id}
           one={one}
-          title="Scheduled summary"
+          title={one.from ? 'Summary of ' + channelsOf(view, one.from) : 'Scheduled summary'}
           about={models.find((m) => keyOf(m) === keyOf(one))?.label}
+          blocked={one.from && !state.listed?.others ? 'Doesn’t post now: summaries of other channels don’t work with this version of Mousse or this Group’s server yet.' : undefined}
           state={state}
           canEdit={models.length > 0 && canPost}
           onEdit={() => setOpen({ schedule: one })}
@@ -139,8 +141,15 @@ function Rollups({ view, listed, state, scheduled }: { view: GroupView; listed: 
   )
 }
 
+/** The names of the channels a schedule sums up. One this person can't see any more has none. */
+function channelText({ group }: GroupView, channelId: string) {
+  const channel = group.channels.find((one) => one.channelId === channelId)
+  return channel ? '#' + channel.name : 'a channel you can’t see'
+}
+const channelsOf = (view: GroupView, from: readonly string[]) => from.map((id) => channelText(view, id)).join(', ')
+
 function RollupScheduleDialog({
-  view: { group, channel },
+  view,
   state,
   account,
   models,
@@ -154,15 +163,23 @@ function RollupScheduleDialog({
   schedule?: RollupSchedule
   onClose: () => void
 }) {
+  const { group, channel } = view
   const [picked, setPicked] = useState(schedule ? keyOf(schedule) : models.length === 1 ? keyOf(models[0]) : last)
   const [when, setWhen] = useState(() => schedule?.when ?? newScheduleTime())
+  /** Other channels it sums up. None: this one. */
+  const [from, setFrom] = useState<string[]>(schedule?.from ?? [])
+  // One that was chosen and can't be seen any more stays listed, so that it can be taken out.
+  // While summaries of other channels don't work here, none can be added.
+  const others = [...new Set([...(state.listed?.others ? group.channels.map((one) => one.channelId) : []), ...(schedule?.from ?? [])])].filter((id) => id !== channel.channelId)
   /** Sent and never answered. It is finished exactly as it was sent, so it is never made twice. */
   const [sent, setSent] = useState<RollupScheduleChange>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  /** It sums up others, and that can't be posted now: it can only be made one of this channel, paused or deleted. */
+  const blocked = from.length > 0 && !state.listed?.others
   const locked = saving || !!sent
   const model = models.find((m) => keyOf(m) === picked)
-  const ready = !saving && state.online && (!!sent || (!!model && wholeTime(when)))
+  const ready = !saving && state.online && !blocked && (!!sent || (!!model && wholeTime(when)))
   async function submit() {
     if (!ready) return
     const change: RollupScheduleChange | undefined = sent ?? (model && {
@@ -174,6 +191,7 @@ function RollupScheduleDialog({
       ...(schedule ? { change: { id: schedule.id, revision: schedule.revision } } : {}),
       instanceId: model.instanceId,
       model: model.model,
+      ...(from.length ? { from } : {}),
       when
     })
     if (!change) return
@@ -198,13 +216,25 @@ function RollupScheduleDialog({
       <GroupPane
         about={
           <>
-            <GroupFact icon={Clock}>
-              At each time Mousse posts a summary of the new messages in #{channel.name} as <strong>your message</strong>, marked
-              “Scheduled summary”. It posts nothing when nothing is new.
-            </GroupFact>
-            <GroupFact icon={Eye}>Everyone who can read the channel sees it. Private conversations are never part of it.</GroupFact>
-            <GroupFact icon={Send}>The channel’s messages go to {model ? <strong>{model.label}</strong> : 'the model'}, on your account.</GroupFact>
-            <GroupFact icon={Monitor}>It runs while Mousse is open on this computer.</GroupFact>
+            {blocked ? (
+              <GroupFact icon={Clock}>
+                This summary of {channelsOf(view, from)} posts nothing now: summaries of other channels don’t work with this version of
+                Mousse or this Group’s server yet. Take the other channels out to sum up #{channel.name} instead, or close this and
+                keep it as it is.
+              </GroupFact>
+            ) : (
+              <GroupFact icon={Clock}>
+                At each time Mousse posts a summary of the new messages in {from.length ? channelsOf(view, from) : '#' + channel.name}
+                {from.length > 0 && ` here in #${channel.name}`} as <strong>your message</strong>, marked “Scheduled summary”. It posts
+                nothing when nothing is new.
+              </GroupFact>
+            )}
+            {!blocked && <GroupFact icon={Eye}>
+              Everyone who can read #{channel.name} sees it. Private conversations are never part of it.
+              {from.length > 0 && ' It pauses when somebody here can’t read one of the channels it sums up.'}
+            </GroupFact>}
+            {!blocked && <GroupFact icon={Send}>The messages go to {model ? <strong>{model.label}</strong> : 'the model'}, on your account.</GroupFact>}
+            {!blocked && <GroupFact icon={Monitor}>It runs while Mousse is open on this computer.</GroupFact>}
           </>
         }
         footer={
@@ -224,6 +254,18 @@ function RollupScheduleDialog({
             options={models.map((m) => ({ value: keyOf(m), label: m.label }))}
           />
         </div>
+        {others.length > 0 && (
+          <div className="group-responder-field">
+            <span>{from.length ? 'Channels to sum up' : 'Channels to sum up (this one, unless you add others)'}</span>
+            <ChipPicker
+              label="Add a channel to sum up"
+              disabled={locked}
+              items={others.map((id) => ({ id, name: channelText(view, id) }))}
+              chosen={from}
+              onToggle={(id) => setFrom((now) => (now.includes(id) ? now.filter((one) => one !== id) : now.length < ROLLUP_SOURCES ? [...now, id] : now))}
+            />
+          </div>
+        )}
         <ScheduleTimeFields value={when} onChange={setWhen} disabled={locked} />
         {error && <p role="alert">{error}</p>}
         <div role="status" className="group-create-status">

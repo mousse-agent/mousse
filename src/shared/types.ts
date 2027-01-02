@@ -328,6 +328,8 @@ export interface ScheduledJob {
   channel?: ScheduledJobChannel
   /** A bot's or a channel's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
+  /** A channel's occurrence of `lastRunAt` was posted, and the bot it asks may not have heard it. */
+  lastUnsure?: true
   workspace?: ScheduledJobWorkspace
   /** The mode of the threads it opens. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
   permissionMode?: PermissionMode

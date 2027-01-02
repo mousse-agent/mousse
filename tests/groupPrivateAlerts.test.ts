@@ -14,9 +14,10 @@ function setup() {
     capabilities: ['groups.approvals.list', 'groups.private.list'],
     cards: [] as Card[],
     muted: false,
+    work: [] as { digest: string; text: string }[],
     conversation: { conversationId: P, head: '1', unread: 1, last: { memberId: 'ana', text: 'secret words' } as { memberId: string; botId?: string; text: string } | undefined, audience: { readers: [{ memberId: 'me', name: 'Me', why: 'you' }, { memberId: 'ana', name: 'Ana', why: 'started' }] } }
   }
-  const person = { approval: true, private: true, looking: '' }
+  const person = { approval: true, private: true, handoff: true, looking: '' }
   let held: Promise<unknown> | undefined
   const request = vi.fn(async (_window: string, method: string): Promise<unknown> => {
     if (method === 'groups.capabilities') return { capabilities: server.capabilities }
@@ -24,6 +25,7 @@ function setup() {
     const now = structuredClone(server)
     await held
     if (method === 'groups.approvals.list') return { cards: now.cards, agreements: [] }
+    if (method === 'groups.handoffs.read') return { account: 'a', routes: [], requests: now.work.map((one) => ({ id: P, from: { botId: P, channelId: C }, to: { botId: P, channelId: P }, askedAt: 1, ...one })) }
     if (method === 'groups.private.list') return { conversations: [now.conversation] }
     throw new Error('unexpected ' + method)
   })
@@ -81,6 +83,33 @@ it.each<[string, Partial<Card>]>([
   t.card('1', card)
   await t.hear('approvals')
   expect(t.shown).toEqual([])
+})
+
+it('says once that work between channels needs an OK, and never which bots or what', async () => {
+  const t = setup()
+  const hear = async (window = 'w1') => (t.alerts.handoffs(window, 'p', G), t.settle())
+  await hear()
+  expect(t.shown).toEqual([])
+  t.server.work.push({ digest: '1', text: 'secret words' })
+  await hear()
+  await hear('w2')
+  expect(t.shown).toEqual([{ groupId: G, channelId: C, title: 'Mousse', body: 'One of your bots needs your OK' }])
+  t.server.work = [{ digest: '2', text: 'secret words' }, { digest: '3', text: 'secret words' }]
+  await hear()
+  expect(t.shown.at(-1)!.body).toBe('2 things your bots want to do need your OK')
+  t.person.handoff = false
+  t.server.work.push({ digest: '4', text: 'secret words' })
+  await hear()
+  expect(t.shown).toHaveLength(2)
+  // Access that ends while it is read tells nothing.
+  t.person.handoff = true
+  const release = t.hold()
+  t.alerts.handoffs('w1', 'p', G)
+  await t.settle()
+  t.alerts.hush()
+  await release()
+  expect(t.shown).toHaveLength(2)
+  expect(JSON.stringify(t.shown)).not.toContain('secret')
 })
 
 it('says that somebody wrote privately, never who or what, and opens it', async () => {

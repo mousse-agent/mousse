@@ -20,6 +20,8 @@ import { GroupDevices } from './GroupDevices'
 import { SearchField } from './GroupEditors'
 import { ChatAvatar } from '../chats/ChatAvatar'
 import { whoRow } from './GroupFace'
+import { GroupHandoffs } from './GroupHandoffs'
+import { GroupCreatorPart } from './GroupCreatorPart'
 import { GroupPendingBots } from './GroupPendingBots'
 import { GroupBots, useBotSetup } from './GroupResponders'
 import { GroupRoles } from './GroupRoles'
@@ -467,6 +469,8 @@ export function GroupSettings({ view, hidden }: { view: GroupView; hidden: boole
               onRemove={(b) => ask({ kind: 'bot.remove', botId: b.botId }, called(b.name, botMarks.get(b.botId)))}
             />
             <GroupPendingBots view={view} />
+            <GroupHandoffs groupId={group.groupId} bots={group.bots} />
+            <GroupCreatorPart groupId={group.groupId} bots={group.bots} />
             <GroupBotNotes groupId={group.groupId} />
           </div>
           <div {...page('permissions')}>

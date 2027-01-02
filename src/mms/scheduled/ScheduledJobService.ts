@@ -58,10 +58,10 @@ export interface ScheduledBotRunner {
 }
 
 /**
- * How a Group channel's occurrence ended: posted, with `nothing` to post, not posted this time and why, no longer possible so that it is paused
+ * How a Group channel's occurrence ended: posted (`unsure`: the bot it asks may not have heard it), with `nothing` to post, not posted this time and why, no longer possible so that it is paused
  * with why, or not possible yet (`waiting`): the occurrence stays due until `ScheduledJobService.channels.ready`.
  */
-export type ChannelRunResult = { kind: 'sent' | 'nothing' } | { kind: 'skipped' | 'ended'; reason: string } | { kind: 'waiting' }
+export type ChannelRunResult = { kind: 'sent'; unsure?: true } | { kind: 'nothing' } | { kind: 'skipped' | 'ended'; reason: string } | { kind: 'waiting' }
 
 /** Runs a Group channel's occurrence (`ChannelSchedules.run`). */
 export interface ScheduledChannelRunner {
@@ -203,9 +203,11 @@ export class ScheduledJobService extends EventEmitter {
   private clock: () => Date = () => new Date()
   private channelRunner: ScheduledChannelRunner | null = null
   /** Channel jobs whose Group could not be reached, until when: only `channels.ready` or their next time tries again, never a tick by itself. */
-  private readonly waitingChannels = new Map<string, number>()
+  private readonly waitingChannels = new Map<string, { until: number; groupId: string }>()
   /** Grows with each change that can let a waiting one run. A run that began before it is not held back after it. */
-  private channelChanges = 0
+  private readonly channelChanges = new Map<string, number>()
+  /** Channel jobs that wait again though something was said while they ran. They are run once more, as nobody says it twice. */
+  private readonly toldMeanwhile = new Set<string>()
   /** The profile's saved keys, by name; without it a job that names keys runs as if they were stored. */
   private keyStore: { has(name: string): boolean } | null = null
   /** The inbox's record of runs; without it runs are only in each job's history. */
@@ -268,21 +270,32 @@ export class ScheduledJobService extends EventEmitter {
     pause: (id: string): boolean => this.changeChannel(id, () => this.store.pauseJob(id)),
     resume: (id: string, starter: Starter): boolean => this.changeChannel(id, () => this.store.resumeJob(id, starter)),
     remove: (id: string): boolean => this.changeChannel(id, () => this.store.deleteJob(id)),
-    /** A Group may be reachable again: what waited for one is tried once more, now. */
-    ready: (): void => {
-      this.channelChanges += 1
+    /** A Group may be reachable again, or that one be read again: what waited for it is tried once more, now. */
+    ready: (groupId?: string): void => {
+      this.channelChanged(groupId ?? '')
       if (!this.waitingChannels.size) return
-      this.waitingChannels.clear()
-      this.wake()
+      // From what is known here: the disk can be busy, and nobody says it twice.
+      const waited = [...this.waitingChannels].filter(([, one]) => groupId === undefined || one.groupId === groupId)
+      for (const [id] of waited) this.waitingChannels.delete(id)
+      if (waited.length) this.wake()
     }
   }
 
   private changeChannel(id: string, change: () => unknown): boolean {
     this.lifecycle.assertAccepting()
     if (!this.isChannelJob(id) || !change()) return false
-    this.channelChanges += 1
+    this.channelChanged(id)
     this.waitingChannels.delete(id)
     return true
+  }
+
+  private channelChanged(what: string): void {
+    this.channelChanges.set(what, (this.channelChanges.get(what) ?? 0) + 1)
+  }
+
+  /** How often there was word for it: of every Group, of its own, or of itself. Another Group's says nothing about it. */
+  private wordsFor(job: ScheduledJob & { channel: ScheduledJobChannel }): number {
+    return ['', job.channel.groupId, job.id].reduce((all, what) => all + (this.channelChanges.get(what) ?? 0), 0)
   }
 
   private isChannelJob(id: string): boolean {
@@ -874,7 +887,7 @@ export class ScheduledJobService extends EventEmitter {
       this.sweepWebhookPayloadsIfDue()
       this.endRunsOfDeletedJobs()
       let saved = false
-      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set([...this.inFlight.keys(), ...[...this.waitingChannels].filter(([, until]) => tickAt.getTime() < until).map(([id]) => id)]), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
+      const dueJobs = this.store.claimDueJobs(tickAt, { limit: MAX_STARTS_PER_TICK, skipJobIds: new Set([...this.inFlight.keys(), ...[...this.waitingChannels].filter(([, { until }]) => tickAt.getTime() < until).map(([id]) => id)]), ...(this.downtime ? { downtime: this.downtime } : {}), onSaved: () => { saved = true } })
       // What the tick changed (a job that ended at its time, a timed pause that ended, a claim) is told like any other change.
       if (saved) this.emitUpdated()
       if (dueJobs.length >= MAX_STARTS_PER_TICK) this.scheduleCatchUp()
@@ -953,6 +966,8 @@ export class ScheduledJobService extends EventEmitter {
       this.lastTickError = error instanceof Error ? error.message : String(error)
     }).finally(() => {
       if (this.inFlight.get(job.id) === tracked) this.inFlight.delete(job.id)
+      // Only now can it be claimed again.
+      if (this.toldMeanwhile.delete(job.id)) this.wake()
     })
     this.inFlight.set(job.id, tracked)
   }
@@ -1068,7 +1083,7 @@ export class ScheduledJobService extends EventEmitter {
     const claim = job.runClaim
     if (!claim) return
     const { token } = claim
-    const changes = this.channelChanges
+    const words = this.wordsFor(job)
     this.waitingChannels.delete(job.id)
     const { at, expired } = latestDue(job.schedule, claim.occurrenceKey, this.clock())
     const still = () => {
@@ -1094,11 +1109,12 @@ export class ScheduledJobService extends EventEmitter {
     if (result.kind === 'waiting') {
       if (this.store.releaseClaim(job.id, token)) this.ownedRunClaims.delete(job.id)
       const next = computeNextRun(job.schedule, at)
-      if (changes === this.channelChanges) this.waitingChannels.set(job.id, next ? Date.parse(next) : Infinity)
+      if (words === this.wordsFor(job)) this.waitingChannels.set(job.id, { until: next ? Date.parse(next) : Infinity, groupId: job.channel.groupId })
+      else this.toldMeanwhile.add(job.id)
       return
     }
     const reason = 'reason' in result ? result.reason : undefined
-    if (this.store.finishBotClaim(job.id, token, { occurrenceAt: at, ...(reason ? { skipped: reason } : {}), ...(result.kind === 'nothing' ? { checked: true } : {}) }, this.clock())) this.ownedRunClaims.delete(job.id)
+    if (this.store.finishBotClaim(job.id, token, { occurrenceAt: at, ...(reason ? { skipped: reason } : {}), ...(result.kind === 'nothing' ? { checked: true } : {}), ...(result.kind === 'sent' && result.unsure ? { unsure: true } : {}) }, this.clock())) this.ownedRunClaims.delete(job.id)
     if (result.kind === 'ended') this.store.pauseJob(job.id, result.reason)
   }
 

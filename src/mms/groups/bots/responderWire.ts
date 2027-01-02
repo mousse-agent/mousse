@@ -105,6 +105,12 @@ type Pending = Pick<Mention, 'messageId' | 'memberId' | 'botId' | 'askerId' | 'p
   acted?: true
   /** The first message of the answer, once it is posted. */
   first?: string
+  /** A bot's words, whoever's name they came under. */
+  delegated?: true
+  /** Its first answer was refused for what it told of other channels: this question gets nothing of them. */
+  apart?: true
+  /** What it was given of other channels, each with the version of its words. */
+  elsewhere?: ReadElsewhere[]
 }
 /** The bot that asked and the person it asked for: both, or neither for a person's own mention. */
 const chain = (value: unknown) => {
@@ -120,6 +126,9 @@ const pending: Rule = (v) =>
     read: (r) => Array.isArray(r) && r.every((one) => Array.isArray(one) && one.length === 2 && id(one[0]) && token(one[1])),
     botId: id,
     askerId: id,
+    delegated: (d) => d === true,
+    apart: (a) => a === true,
+    elsewhere: (r) => Array.isArray(r) && r.every((one) => Array.isArray(one) && one.length === 3 && id(one[0]) && id(one[1]) && token(one[2])),
     reply: (r) => typeof r === 'string',
     asked: (a) => !!a && typeof a === 'object' && !Array.isArray(a) && Object.entries(a).every(([n, which]) => /^[0-9]$/.test(n) && [...ASKED, 'old'].includes(which)), // 'old': only of an earlier Mousse, whose answer is taken over
     proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) }, { filesDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })
@@ -156,6 +165,8 @@ export function runHere(value: unknown, groupId: string): string[] {
 
 /** A message and which of its words were read. */
 export type Read = [messageId: string, version: string]
+/** The same of another channel than the bot's own. */
+export type ReadElsewhere = [channelId: string, messageId: string, version: string]
 
 /**
  * A message that names the bot, as it stands now. One written by another bot also has `botId`, that bot, and `askerId`,

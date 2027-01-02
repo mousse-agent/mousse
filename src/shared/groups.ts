@@ -158,7 +158,15 @@ export type GroupSend = Channel & {
   files?: GroupDraftFile[]
 }
 /** The request the Group's client gets: its files are uploaded and named by their upload. */
-export type GroupSendRequest = Omit<GroupSend, 'files'> & { files?: string[] }
+export type GroupSendRequest = Omit<GroupSend, 'files'> & {
+  files?: string[]
+  /**
+   * With words of another channel (`groups.send.guarded`): the Group takes the message only while it is at this revision,
+   * the one at which everyone who would read it was checked. Else `stale_revision`, and it was not posted. Sent again after
+   * another check it names the new one, and is the same message. `unsupported`: this Group can't promise that.
+   */
+  expectedRevision?: string
+}
 /** Whether a message with this text can be sent: it needs words or a file. */
 export const isGroupMessageBody = (text: unknown, files: readonly unknown[] | undefined): text is string =>
   isGroupMessageText(text) || (!!files?.length && typeof text === 'string' && !/\P{White_Space}/u.test(text) && !groupMessageTooLong(text))
@@ -431,6 +439,7 @@ export type GroupCapability =
   | GroupPermissionMethod
   | typeof GROUP_WATCH
   | 'groups.send.recoverable'
+  | 'groups.send.guarded'
 export type GroupWatchInput = Group & { channelIds: string[] }
 /**
  * The channels the watch covers, each with how far its updates have come (`place`): everything later is pushed. A window

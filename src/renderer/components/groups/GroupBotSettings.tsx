@@ -4,7 +4,7 @@ import type { GroupInfo } from '../../../shared/groups'
 import type { ResponderCalls, ResponderModel } from '../../../shared/groupResponders'
 import { wireBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import type { LlmProviderOption } from '../../../shared/settings'
-import { BookOpen, Bot, Palette, Pause, Play, Settings, ShieldCheck, Trash2 } from '../../lib/icons'
+import { BookOpen, Bot, Palette, Pause, Play, Settings, ShieldCheck, Trash2, Wrench } from '../../lib/icons'
 import { useBotsStore } from '../../stores/botsStore'
 import { openBotSettings } from '../../stores/chatsStore'
 import { useGroupPermissions, useGroupRead, useOffered } from '../../stores/groupPermissions'
@@ -19,6 +19,7 @@ import { DetailsPanel } from './DetailsPanel'
 import { GroupBotAccess, type BotPage } from './GroupBotSheet'
 import { openBotSheet, useDetails } from './groupDetails'
 import { useBotElsewhere } from './useBotElsewhere'
+import { GroupBotTools } from './GroupBotTools'
 import { RIGHTS_STATUS, STATES } from './GroupResponders'
 import { RemoveFromGroup } from './GroupSettings'
 import { groupBotLook } from './groupBotLooks'
@@ -57,6 +58,11 @@ function useAccessSummary(groupId: string, botId: string, offered: boolean): { t
 /** Read again each time the list comes back, so it has what was just saved. */
 function AccessRow({ groupId, botId, onOpen }: { groupId: string; botId: string; onOpen: () => void }) {
   return <NavRow icon={ShieldCheck} hue={3} title="Can use" page="use" summary={useAccessSummary(groupId, botId, true).text} onOpen={onOpen} />
+}
+
+/** Only a personal bot has its owner's tools to give. */
+function ToolsRow({ groupId, botId, onOpen }: { groupId: string; botId: string; onOpen: () => void }) {
+  return useAccessSummary(groupId, botId, true).personal ? <NavRow icon={Wrench} hue={2} title="Tools" page="tools" onOpen={onOpen} /> : null
 }
 
 /** Why a bot of this person has nothing to set here, now or at all. */
@@ -138,7 +144,13 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
   const own = bot.ownerMemberId === myMemberId
   const here = own ? local.listed?.bots.find((one) => one.botId === bot.botId) : undefined
   /** Which bot of this person it is, where that one is on this computer. */
-  const itself = local.listed?.personal?.find((one) => one.botId === bot.botId)?.mousseBotId
+  const personal = local.listed?.personal?.find((one) => one.botId === bot.botId)
+  const itself = personal?.mousseBotId
+  /**
+   * Its owner's tools are given to a personal bot in the channel it answers in, which this computer runs. #general lists every
+   * bot of the Group, also those that answer elsewhere: there is nothing to give them there.
+   */
+  const tools = !!personal && personal.channelId === channel.channelId
   const elsewhere = useBotElsewhere(view, bot.botId, own && !!local.listed && !here && !itself, local)
   /** Of the computer that runs it: nothing of this one's models stands in for it. */
   const responders: GroupResponders = elsewhere.remote ?? local
@@ -196,6 +208,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
 
   let body
   if (page === 'use' && access) body = <GroupBotAccess view={view} botId={bot.botId} onClose={() => go()} />
+  else if (page === 'tools' && tools) body = <GroupBotTools view={view} bot={bot} onBack={() => go()} />
   else if (page === 'prompt' && shown)
     body = (
       <AboutPage id="prompt" title="Instructions" onBack={() => go()}>
@@ -318,6 +331,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
           {shown && <NavRow icon={BookOpen} hue={5} title="Instructions" page="prompt" summary={shown.instructions ? undefined : 'None'} onOpen={() => go('prompt')} />}
           {itself && <NavRow icon={Settings} hue={4} title="Open its settings" leaves summary="Model, instructions, memory" onOpen={() => void openBotSettings(itself)} />}
           {access && <AccessRow groupId={groupId} botId={bot.botId} onOpen={() => go('use')} />}
+          {access && tools && <ToolsRow groupId={groupId} botId={bot.botId} onOpen={() => go('tools')} />}
           {shown?.model && <NavRow icon={Palette} hue={1} title="Appearance" onOpen={() => setLooking(true)} />}
         </nav>
       </div>

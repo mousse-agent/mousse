@@ -2,17 +2,25 @@
 // loopback model stand-in, respects allowed/non-allowed permissions, and recovers after a failed start without joining
 // twice. Leaves scripts/groups-bench/live-check.mjs unchanged.
 //
-//   node scripts/groups-bench/bot-startup-check.mjs --server <mousse-spaces> --out <folder> [--split-reply]
+//   node scripts/groups-bench/bot-startup-check.mjs --server <mousse-spaces> --out <folder> [--split-reply | --group-setup | --schedules | --guarded-reads]
 //
 // With --split-reply: runs the reusable owner streaming + local MCP tool + [NEXT MESSAGE] split-reply scenario ONLY
 // when this checkout has src/mms/groups/bots/replyMessages.ts. Otherwise logs a skip and exits 0.
+// With --group-setup: runs ONLY a whole Group setup (src/mms/groups/setup): a bot proposes it with its own tool, its owner
+// agrees on the card, one step is refused and tried again, and Mousse restarts in the middle.
+// The system's check is the bench's stand-in for the app's own dialog (consent.mjs).
+// With --guarded-reads: runs ONLY a bot that reads another channel, whose answer the server takes only at the revision its
+// readers were checked at, also after the server was away.
+// With --schedules: runs ONLY a channel's schedule (src/mms/groups/schedules) on the app's own scheduler and clock: one that
+// fires, one that is due while the app is closed, and one that is paused. A schedule runs at a full minute of the day, so
+// each is set to one that is 1 to 2 minutes away.
 import { createHash, randomBytes } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Desktop } from './desktop.mjs'
-import { NativeDevice } from './device.mjs'
+import { addDevice, NativeDevice } from './device.mjs'
 import { keyringHere } from './keyring.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 import { ModelStandin } from './model-standin.mjs'
@@ -22,7 +30,10 @@ const { values: option } = parseArgs({
   options: {
     server: { type: 'string' },
     out: { type: 'string' },
-    'split-reply': { type: 'boolean', default: false }
+    'split-reply': { type: 'boolean', default: false },
+    'group-setup': { type: 'boolean', default: false },
+    schedules: { type: 'boolean', default: false },
+    'guarded-reads': { type: 'boolean', default: false }
   }
 })
 if (!option.server || !option.out) throw new Error('--server and --out are needed')
@@ -82,7 +93,36 @@ const CROWD_TRIGGER = 'BENCH_ASK_CROWD'
 const CODE_QUESTION = 'Which delivery code did I write?'
 /** Jo's bots, which nothing runs: more than one message could ask at first (32). */
 const crowd = []
-const model = new ModelStandin(option['split-reply'] ? {
+const SETUP_TRIGGER = 'BENCH_SETUP'
+/** What a bot that is asked about codes got to read: every code in it, its channel's earlier messages included. */
+const CODES_QUESTION = 'Which codes can you see?'
+const HELD_QUESTION = 'And which code is the newest?'
+/** What the schedule asks at its three times, and what the model answers to each: a bot's turn has more in it than its question. */
+const SCHEDULED = ['Which ovens are free this morning?', 'What came in while we were closed?', 'This one is never asked.']
+const answerTo = (words) => `My answer to: ${words}`
+/** The scheduled question in each request of the model. */
+const askedModel = []
+/** What the bot's tool answered the model, for a run that fails there. */
+let setupSaid = 'nothing'
+const model = new ModelStandin(option.schedules ? {
+  // `text` is the question without the channel's earlier messages. With none of these in it, or several, the answer counts for none.
+  oneShotReply: (text) => {
+    const found = SCHEDULED.filter((words) => text.includes(words))
+    askedModel.push(...found)
+    return found.length === 1 ? answerTo(found[0]) : `No single scheduled question: ${found.length}`
+  }
+} : option['group-setup'] || option['guarded-reads'] ? {
+  // The model of a chat on Pi reaches a tool of the catalogue through this one (`botCatalogue.ts`). Its arguments are the
+  // plan, which has IDs that are only known later.
+  toolName: 'use_tool',
+  toolArgs: { tool: 'group_setup_propose', arguments: {} },
+  toolTrigger: SETUP_TRIGGER,
+  engineReply: (_text, messages) => {
+    setupSaid = JSON.stringify(messages.findLast((message) => message?.role === 'tool')?.content ?? 'nothing')
+    return 'The whole plan is on the card.'
+  },
+  ...(option['guarded-reads'] ? { oneShotReply: (_text, given) => `I can see: ${[...new Set(given.match(/PLUM-\d+/g) ?? [])].join(' ') || 'no code'}` } : {})
+} : option['split-reply'] ? {
   toolName: 'bench_note',
   toolArgs: { note: 'solo-group-note' },
   toolTrigger: SPLIT_TRIGGER,
@@ -98,12 +138,15 @@ const model = new ModelStandin(option['split-reply'] ? {
 let desktop, groupId, botId, botChannel
 /** Whether the Groups client the app ships can carry files. If it can, a step that finds none has failed. */
 let clientFiles
+/** The same for answers that the server takes only from who was checked. */
+let clientGuards
 /** The same for bots that ask each other. `other`: the bot that is asked. */
 const asking = { offered: false, other: '' }
 const reads = async (device) => {
   const { capabilities } = await device.ready
   clientFiles = capabilities.includes('groups.files.begin')
   asking.offered = capabilities.includes('groups.bots.asks')
+  clientGuards = capabilities.includes('groups.bots.reply.guarded')
 }
 const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel })).messages.filter((m) => m.botId === botId).map((m) => m.text)
 const picture = (name) => desktop?.picture(join(out, name + '.png'))
@@ -189,19 +232,49 @@ async function as(groupName, who, act) {
   }
 }
 
+/** Every message of a channel. `groups.open` gives only the newest page, from which older ones drop out as new ones come. */
+async function wholeChannel(ask, channelId) {
+  let { messages } = await ask('groups.open', { channelId })
+  const all = [...messages]
+  while (messages.length && messages[0].sequence !== '1') {
+    ;({ messages } = await ask('groups.history', { channelId, before: messages[0].sequence }))
+    all.unshift(...messages)
+  }
+  return all
+}
+
+/**
+ * Before the app starts: another device of the owner, `mina-2`, with a key of its own. With a copy of the app's key the
+ * server takes both for one device, and the first thing `mina-2` watches puts its seal key in the place of the app's. From
+ * then until its Group changes the app can't read what its owner's bots may do (`cannot_check`).
+ */
+async function secondDevice(group, appFolder) {
+  server.provision(place('mina-2'), { profileId: id(), groups: [] })
+  const first = new NativeDevice({ binary: client, folder: appFolder })
+  const second = new NativeDevice({ binary: client, folder: place('mina-2') })
+  try {
+    await reads(first)
+    await addDevice({ approver: first, added: second, group })
+  } finally {
+    await first.stop()
+    await second.stop()
+  }
+}
+
 /**
  * Before the app starts: the stand-in as a model of an API provider. A local model names only its own threads, so Mousse
  * never answers in a Group with one.
  */
-function offerModel() {
-  writeFileSync(join(desktop.data, 'pi-catalog-cache.json'), JSON.stringify({ version: 1, piVersion: '9.9.9', checkedAt: Date.now(), providers: { moonshotai: [{
-    id: model.model, name: 'Bench model', api: 'openai-completions', provider: 'moonshotai', baseUrl: model.url + '/v1', reasoning: false, input: ['text', 'image'],
+function offerModel(providers = ['moonshotai']) {
+  writeFileSync(join(desktop.data, 'pi-catalog-cache.json'), JSON.stringify({ version: 1, piVersion: '9.9.9', checkedAt: Date.now(), providers: Object.fromEntries(providers.map((provider) => [provider, [{
+    id: model.model, name: 'Bench model', api: 'openai-completions', provider, baseUrl: model.url + '/v1', reasoning: false, input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_000, maxTokens: 1024
-  }] } }))
+  }]])) }))
 }
 
-async function connectModel() {
-  const instanceId = await desktop.js(`window.mousse.providers.instances.add({ driver: 'pi', config: { provider: 'moonshotai' } }).then((added) => window.mousse.providers.instances.setSecret(added.instanceId, 'made-up-key').then(() => added.instanceId))`)
+/** One entry for each provider: adding the same one again gives the entry that is there. */
+async function connectModel(provider = 'moonshotai') {
+  const instanceId = await desktop.js(`window.mousse.providers.instances.add({ driver: 'pi', config: { provider: ${JSON.stringify(provider)} } }).then((added) => window.mousse.providers.instances.setSecret(added.instanceId, 'made-up-key').then(() => added.instanceId))`)
   must(instanceId, 'the app added no provider for the model stand-in')
   const choices = await until('the loopback model is pickable for bots', 15_000, async () => {
     const res = await desktop.request('bots.model.choices', {})
@@ -812,8 +885,461 @@ async function runSplitReplyScenario() {
   })
 }
 
+async function runGroupSetupScenario() {
+  const GROUP = 'Harbour Bakery'
+  const [LEAD, DESIGN, SITE] = ['Nova', 'Iris', 'Otto']
+  const CHANNELS = ['leadership', 'design-team', 'new-website']
+  const bots = {}
+  let minaGroups, siteEntry, before
+
+  /** What the server has, read by another device of the owner that has no app: names, IDs and which bot is where. */
+  const onServer = () => as(GROUP, 'mina-2', async ({ ask, group }) => {
+    const info = await ask('groups.info')
+    const channels = []
+    for (const { channelId, name } of info.channels) {
+      if (!CHANNELS.includes(name)) continue
+      const { botIds, memberIds } = await ask('groups.channels.info', { channelId })
+      channels.push({ channelId, name, bots: botIds.map((one) => info.bots.find((bot) => bot.botId === one)?.name), people: memberIds.length })
+    }
+    return { groupId: group.groupId, all: info.channels.length, channels: channels.sort((a, b) => CHANNELS.indexOf(a.name) - CHANNELS.indexOf(b.name)), bots: info.bots.map(({ botId, name }) => ({ botId, name })) }
+  })
+  const setup = async () => (await desktop.request('groups.setup.list', { mousseBotId: bots[LEAD] })).setups[0]
+  const told = (one) => JSON.stringify(one && { state: one.state, steps: one.steps.map(({ id, state, reason }) => [id, state, reason]) })
+  const card = () => desktop.js(`document.querySelector('.group-setup-card')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
+  const openChat = async () => {
+    const row = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes(${JSON.stringify(LEAD)}) && x.checkVisibility())`
+    await until('the bot is listed', 30_000, async () => (await desktop.js(`!!${row}`)) || undefined)
+    await desktop.js(`${row}.click()`)
+  }
+  /** Until the app itself says whether that bot can answer in the Group. */
+  const canAnswer = (name, yes) => until(`the app says that ${name} ${yes ? 'can' : "can't"} answer in Groups`, 45_000, async () => {
+    const one = (await desktop.request('groups.personal.list', { groupId })).bots.find((bot) => bot.mousseBotId === bots[name])
+    return one && (one.answers !== false) === yes ? true : undefined
+  })
+  const enable = (instanceId, on) => desktop.js(`window.mousse.providers.instances.setEnabled(${JSON.stringify(instanceId)}, ${on}).then(() => true)`)
+
+  await check("start the server, the owner's app and three bots, one of them on a model entry of its own", async () => {
+    await model.start()
+    await keyring.start()
+    await server.prepare()
+    desktop = new Desktop({ home: place('mina'), log: log('app'), keyring })
+    minaGroups = await desktop.makeProfile()
+    offerModel(['moonshotai', 'moonshotai-cn'])
+    const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key') }
+    const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
+    for (const [who, to] of [['mina', minaGroups], ['jo', place('jo')]])
+      server.provision(to, { profileId: id(), groups: [group], keys: { [group]: who + '.key' } })
+    await server.start()
+    await secondDevice(GROUP, minaGroups)
+    await desktop.start()
+    await desktop.enter()
+    await desktop.openChannel(GROUP, 'general')
+    before = await onServer()
+    groupId = (await desktop.request('groups.list', {})).groups.find((one) => one.name === GROUP).groupId
+    await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
+    assertKeyringAccepted()
+    const pick = await connectModel()
+    const own = await connectModel('moonshotai-cn')
+    must(own.instanceId !== pick.instanceId, 'both model entries are the same one')
+    siteEntry = own.instanceId
+    for (const [name, description, talk] of [[LEAD, 'Leads the bakery.', pick], [DESIGN, 'Does the design.', pick], [SITE, 'Builds the website.', own]]) {
+      const { bot } = await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name, description, clientRequestId: id(), slots: { talk } })
+      bots[name] = bot.id
+    }
+    await until('the bot posts its first private message', 45_000, async () => (await desktop.request('bots.chat.list', { botId: bots[LEAD], limit: 20 })).messages.some((m) => m.author === 'bot') || undefined)
+  }, { stops: true })
+
+  await check('a bot proposes the whole plan with its own tool, and nothing is made by that', async () => {
+    model.calls[0].toolArgs = { tool: 'group_setup_propose', arguments: {
+      group: { groupId },
+      channels: [{ key: 'lead', name: CHANNELS[0] }, { key: 'design', name: CHANNELS[1] }, { key: 'site', name: CHANNELS[2] }],
+      bots: [
+        { key: 'lead', mousseBotId: bots[LEAD], channel: 'lead', about: 'Runs the bakery.' },
+        { key: 'design', mousseBotId: bots[DESIGN], channel: 'design', about: 'Looks after everything people see.' },
+        { key: 'site', mousseBotId: bots[SITE], channel: 'site', about: 'Builds the new website.' }
+      ]
+    } }
+    await openChat()
+    await desktop.request('bots.chat.send', { botId: bots[LEAD], text: `Please set up our Group. ${SETUP_TRIGGER}`, clientRequestId: id() })
+    const one = await until('the plan waits for its owner', 60_000, async () => (await setup()) ?? undefined).catch((error) => {
+      throw new Failed(`${error.message}; the tool answered ${setupSaid}; the model was offered ${JSON.stringify(model.offered ?? [])}`)
+    })
+    must(one.state === 'proposed', `the setup is ${told(one)}`)
+    const words = await until('the card is in the chat', 20_000, async () => (await card()) || undefined)
+    for (const part of [GROUP, ...CHANNELS, LEAD, DESIGN, SITE]) must(words.includes(part), `the card does not say "${part}": ${words}`)
+    must(JSON.stringify(await onServer()) === JSON.stringify(before), 'a proposal changed the Group')
+    // It comes in with a fade.
+    await sleep(600)
+    await picture('setup-1-card')
+  }, { stops: true })
+
+  await check("without the system's confirmation nothing is made", async () => {
+    await desktop.disarmConsent()
+    await desktop.click('Allow once')
+    await until('the card says that it was not confirmed', 20_000, async () => /Not confirmed/.test(await card()) || undefined)
+    must((await setup()).state === 'proposed', `the setup is ${told(await setup())}`)
+    must(JSON.stringify(await onServer()) === JSON.stringify(before), 'an answer that was not confirmed changed the Group')
+  }, { stops: true })
+
+  let half
+  await check('agreed to, it stops at the bot whose model can not answer, says why, and keeps what it made', async () => {
+    await enable(siteEntry, false)
+    await canAnswer(SITE, false)
+    await desktop.armConsent()
+    await desktop.click('Allow once')
+    const one = await until('the setup stops', 90_000, async () => { const now = await setup(); return now.state === 'stopped' ? now : undefined }).catch(async (error) => {
+      throw new Failed(`${error.message}; it is ${told(await setup())}`)
+    })
+    const at = one.steps.find(({ state }) => state === 'refused')
+    must(at?.id === 'bot:site' && at.reason === 'bot_cannot_answer', `it stopped with ${told(one)}`)
+    half = await onServer()
+    must(half.all === before.all + 3 && JSON.stringify(half.channels.map(({ name, bots }) => [name, bots])) === JSON.stringify([[CHANNELS[0], [LEAD]], [CHANNELS[1], [DESIGN]], [CHANNELS[2], []]]), `the server has ${JSON.stringify(half)}`)
+    must(half.channels.every(({ people }) => people === 1), 'somebody but the owner was let into a new channel')
+    await until('the card says why', 15_000, async () => /model can’t answer in Groups/.test(await card()) || undefined)
+    must(await desktop.has('Try again'), 'the card offers no Try again')
+    await desktop.js(`document.querySelector('.group-setup-steps').scrollIntoView({ block: 'start' })`)
+    await picture('setup-3-stopped')
+  }, { stops: true })
+
+  await check('tried again while the server is away, it waits, and goes on by itself after Mousse restarted, making nothing twice', async () => {
+    await enable(siteEntry, true)
+    await canAnswer(SITE, true)
+    await server.stop()
+    await desktop.armConsent()
+    await desktop.click('Try again')
+    const waits = await until('the setup is under way without its server', 45_000, async () => { const now = await setup(); return now.state === 'running' && now.steps.some(({ state }) => state === 'uncertain' || state === 'running') ? now : undefined })
+    await until('the card shows how far it came', 15_000, async () => /Setting up|isn’t finished yet/.test(await card()) || undefined)
+    await picture('setup-4-under-way')
+    must(waits.steps.filter(({ state }) => state === 'done').length === 5, `it is ${told(waits)}`)
+    await desktop.stop()
+    await server.start()
+    desktop = new Desktop({ home: place('mina'), log: log('app-again'), keyring })
+    await desktop.start()
+    await desktop.enterAgain()
+    const one = await until('the setup is done', 120_000, async () => { const now = await setup(); return now.state === 'done' ? now : undefined }).catch(async (error) => {
+      throw new Failed(`${error.message}; it is ${told(await setup())}`)
+    })
+    must(one.steps.every(({ state }) => state === 'done'), `it is ${told(one)}`)
+    const whole = await onServer()
+    must(JSON.stringify(whole.channels.map(({ name, bots }) => [name, bots])) === JSON.stringify([[CHANNELS[0], [LEAD]], [CHANNELS[1], [DESIGN]], [CHANNELS[2], [SITE]]]), `the server has ${JSON.stringify(whole)}`)
+    must(whole.all === half.all && JSON.stringify(whole.channels.map(({ channelId }) => channelId)) === JSON.stringify(half.channels.map(({ channelId }) => channelId)), 'a channel was made twice, or anew')
+    must(whole.bots.length === half.bots.length + 1 && half.bots.every(({ botId }) => whole.bots.some((bot) => bot.botId === botId)), `a bot was added twice, or anew: ${JSON.stringify(whole.bots)}`)
+    assertKeyringAccepted()
+  }, { stops: true })
+
+  console.log('not checked here: making a new Group in a setup goes through Mousse Plus, which this run never reaches. Only tests/mms/groups/groupSetups.test.ts covers it.')
+}
+
+async function runGuardedReadsScenario() {
+  const GROUP = 'Harbour Bakery'
+  const LEAD = 'Nova'
+  const [HOME, OTHER] = ['leadership', 'design-team']
+  const [BEFORE, ALLOWED, AGAIN, JOINED] = [1101, 2202, 3303, 4404].map((n) => `PLUM-${n}`)
+  let lead, home, other
+
+  const setup = async () => (await desktop.request('groups.setup.list', { mousseBotId: lead })).setups[0]
+  const told = (one) => JSON.stringify(one && { state: one.state, lines: one.lines, steps: one.steps.map(({ id, state, reason }) => [id, state, reason]) })
+  /** The bot calls its own tool with this plan. Gives what the tool said. */
+  const propose = async (plan) => {
+    setupSaid = undefined
+    model.calls[0].toolArgs = { tool: 'group_setup_propose', arguments: { group: { groupId }, ...plan } }
+    await desktop.request('bots.chat.send', { botId: lead, text: `Please change our Group. ${SETUP_TRIGGER}`, clientRequestId: id() })
+    return until('the tool answers', 60_000, () => setupSaid).catch((error) => {
+      throw new Failed(`${error.message}; the model was offered ${JSON.stringify(model.offered ?? [])}`)
+    })
+  }
+  const allow = async () => {
+    await desktop.armConsent()
+    await desktop.click('Allow once')
+    await until('the setup is done', 90_000, async () => (await setup()).state === 'done' || undefined).catch(async (error) => {
+      throw new Failed(`${error.message}; it is ${told(await setup())}`)
+    })
+  }
+  const write = (channelId, text, mentions = []) => desktop.request('groups.send', { groupId, channelId, clientMessageId: id(), text, mentions })
+  /** The owner writes a code in the other channel, and asks the bot in its own. Gives its answer. */
+  const codesAfter = async (code) => {
+    await write(other, `The new code is ${code}.`)
+    const before = (await botSaid()).length
+    await write(home, `@${LEAD} ${CODES_QUESTION}`, [botId])
+    const said = await until('the bot answers', 60_000, async () => { const now = await botSaid(); return now.length > before ? now : undefined })
+    must(said.length === before + 1, `one question got ${said.length - before} answers: ${JSON.stringify(said)}`)
+    return said.at(-1)
+  }
+  const channelInfo = async (words, shot) => {
+    await desktop.openChannel(GROUP, 'general')
+    await desktop.openChannel(GROUP, HOME)
+    if (!(await desktop.has('Add a bot'))) await desktop.click('Channel info')
+    await until(`Channel info says "${words}"`, 30_000, async () => (await desktop.js(`document.body.innerText.includes(${JSON.stringify(words)})`)) || undefined)
+    await sleep(300)
+    await picture(shot)
+  }
+
+  await check("start the server, the owner's app and a bot", async () => {
+    await model.start()
+    await keyring.start()
+    await server.prepare()
+    desktop = new Desktop({ home: place('mina'), log: log('app'), keyring })
+    const minaGroups = await desktop.makeProfile()
+    offerModel()
+    const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key') }
+    const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
+    for (const [who, to] of [['mina', minaGroups], ['jo', place('jo')]])
+      server.provision(to, { profileId: id(), groups: [group], keys: { [group]: who + '.key' } })
+    await server.start()
+    await secondDevice(GROUP, minaGroups)
+    must(clientGuards, 'the Groups client of this app can not hold an answer to its readers')
+    await desktop.start()
+    await desktop.enter()
+    await desktop.openChannel(GROUP, 'general')
+    groupId = (await desktop.request('groups.list', {})).groups.find((one) => one.name === GROUP).groupId
+    await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
+    const { bot } = await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: LEAD, description: 'Leads the bakery.', clientRequestId: id(), slots: { talk: await connectModel() } })
+    lead = bot.id
+    await until('the bot posts its first private message', 45_000, async () => (await desktop.request('bots.chat.list', { botId: lead, limit: 20 })).messages.some((m) => m.author === 'bot') || undefined)
+    const row = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes(${JSON.stringify(LEAD)}) && x.checkVisibility())`
+    await until('the bot is listed', 30_000, async () => (await desktop.js(`!!${row}`)) || undefined)
+    await desktop.js(`${row}.click()`)
+  }, { stops: true })
+
+  const made = { channels: [{ key: 'home', name: HOME }, { key: 'other', name: OTHER }], bots: [{ key: 'lead', channel: 'home', about: 'Runs the bakery.' }] }
+  const reading = { access: { reads: [{ bot: 'lead', channels: ['other'] }] } }
+  await check('a bot that was set up reads only its own channel, also where the server could hold its answers', async () => {
+    made.bots[0].mousseBotId = lead
+    const answer = await propose(made)
+    await until('the card is there', 20_000, async () => (await setup())?.state === 'proposed' || undefined).catch((error) => { throw new Failed(`${error.message}; the tool answered ${answer}`) })
+    await allow()
+    const info = await desktop.request('groups.info', { groupId })
+    ;[home, other] = [HOME, OTHER].map((name) => info.channels.find((channel) => channel.name === name).channelId)
+    botId = info.bots.find((one) => one.name === LEAD).botId
+    botChannel = home
+    const said = await codesAfter(BEFORE)
+    must(!/PLUM/.test(said), `it read the other channel without a yes: ${said}`)
+    return said
+  }, { stops: true })
+
+  await check("with its owner's yes the bot reads the other channel, and the server takes its answer", async () => {
+    const answer = await propose({ channels: [{ key: 'home', name: HOME, channelId: home }, { key: 'other', name: OTHER, channelId: other }], bots: [{ key: 'lead', mousseBotId: lead, channel: 'home', about: 'Runs the bakery.' }], sections: reading })
+    const one = await until('the card is there', 20_000, async () => { const now = await setup(); return now?.state === 'proposed' ? now : undefined }).catch((error) => { throw new Failed(`${error.message}; the tool answered ${answer}`) })
+    must(JSON.stringify(one.lines).includes(`can read #${OTHER}`), `the card is ${told(one)}`)
+    await sleep(600)
+    await picture('reads-1-card')
+    await allow()
+    const said = await codesAfter(ALLOWED)
+    must([BEFORE, ALLOWED].every((code) => said.includes(code)), `it said ${said}`)
+    await channelInfo(`Reads #${OTHER}`, 'reads-2-channel-info')
+    return said
+  }, { stops: true })
+
+  await check('once the server is back after it was away, it reads with the yes it has', async () => {
+    await server.stop()
+    await sleep(2000)
+    await server.start()
+    await until('the Group answers again', 120_000, () => desktop.request('groups.info', { groupId }).then(() => true, () => undefined))
+    const said = await codesAfter(AGAIN)
+    must(said.includes(AGAIN), `it said ${said}`)
+  })
+
+  await check('somebody who joins while the bot answers never gets what they could not read', async () => {
+    await write(other, `The new code is ${JOINED}.`)
+    const held = model.holdAnswersTo(HELD_QUESTION)
+    await write(home, `@${LEAD} ${HELD_QUESTION}`, [botId])
+    await until('the model has the question', 60_000, () => held.waiting.length || undefined)
+    must(model.last.given.includes(JOINED), 'the bot did not read the other channel for this question')
+    await as(GROUP, 'mina-2', async ({ ask }) => {
+      const { revision, members } = await ask('groups.info')
+      const { botIds } = await ask('groups.channels.info', { channelId: home })
+      await ask('groups.channels.update', { channelId: home, opId: id(), expectedRevision: revision, name: HOME, memberIds: members.map((m) => m.memberId), botIds })
+    })
+    model.letGo()
+    await sleep(15_000)
+    const all = await as(GROUP, 'jo', ({ ask }) => wholeChannel(ask, home))
+    must(!all.some((m) => m.text.includes(JOINED)), 'the new reader got the code of a channel they can not read')
+    return `the bot wrote ${all.filter((m) => m.botId).length} messages there in all`
+  })
+}
+
+async function runSchedulesScenario() {
+  const GROUP = 'Harbour Bakery'
+  const BOT = 'Travel planner'
+  const [FIRES, CLOSED, PAUSED] = SCHEDULED
+  /** How often the app looks for what is due (`TICKER_INTERVAL_MS`), and time to post it. */
+  const LOOKS_MS = 60_000 + 30_000
+  const OPENS_MS = 60_000
+  let minaGroups, spot, opened
+
+  const iso = (ms) => new Date(ms).toISOString()
+  /** The next full minute that is at least a minute away, as the app's own form gives it. */
+  const soon = () => {
+    const due = Math.ceil((Date.now() + 60_000) / 60_000) * 60_000
+    return { due, when: { days: [0, 1, 2, 3, 4, 5, 6], time: iso(due).slice(11, 16), timeZone: 'UTC' } }
+  }
+  const listed = async () => {
+    const { groupId: group, channelId, memberId } = spot
+    const { schedules } = await desktop.request('groups.schedules.list', { groupId: group, channelId, memberId })
+    must(schedules.length === 1, `the app lists ${schedules.length} schedules`)
+    return schedules[0]
+  }
+  /** Makes the schedule, or gives the one there is other words and another time, with the request the window sends. */
+  const set = async (text) => {
+    const old = opened && await listed()
+    const { due, when } = soon()
+    await desktop.request('groups.schedules.save', { ...spot, opId: id(), botId, text, when, ...(old ? { change: { id: old.id, revision: old.revision } } : {}) })
+    opened = true
+    const now = await listed()
+    must(now.text === text && !now.paused && now.nextAt === iso(due), `the app lists ${JSON.stringify(now)}, expected it next at ${iso(due)}`)
+    return due
+  }
+  /** The whole channel as the server gives it to another device of the owner, which has no app. */
+  const onServer = () => as(GROUP, 'mina-2', async ({ ask, channel }) => {
+    const channelId = channel('general')
+    const { myMemberId } = await ask('groups.info')
+    return { myMemberId, all: await wholeChannel(ask, channelId) }
+  })
+  /** What people posted with these words, and the bot's answers to exactly that question. */
+  const about = async (words) => {
+    const { myMemberId, all } = await onServer()
+    const posts = all.filter((m) => !m.botId && m.text.includes(words))
+    const answers = all.filter((m) => m.botId === botId && m.text === answerTo(words))
+    return { myMemberId, posts, answers }
+  }
+  /** Answered once, after it was posted, and the model asked it once. */
+  const answeredOnce = ({ answers }, post, words) => {
+    must(answers.length === 1, `the bot answered ${answers.length} times`)
+    must(BigInt(answers[0].sequence) > BigInt(post.sequence), 'the answer is older than the question')
+    const times = askedModel.filter((one) => one === words).length
+    must(times === 1, `the model was asked this ${times} times`)
+  }
+  /** It is there once, as the owner's own message, marked, and with the time it was due as the time it was written. */
+  const once = ({ myMemberId, posts }, words, due) => {
+    must(posts.length === 1, `it was posted ${posts.length} times`)
+    const [post] = posts
+    must(post.memberId === myMemberId, 'it is not the owner\'s message')
+    must(post.text === `@${BOT} ${words}\n\n(Scheduled message)`, `it says ${JSON.stringify(post.text)}`)
+    must(post.created === due, `it was due at ${iso(due)} and says ${post.created && iso(post.created)}`)
+    return post
+  }
+
+  await check("start the server, the owner's app and a bot that answers in the channel", async () => {
+    await model.start()
+    await keyring.start()
+    await server.prepare()
+    desktop = new Desktop({ home: place('mina'), log: log('app'), keyring })
+    minaGroups = await desktop.makeProfile()
+    offerModel()
+    const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key') }
+    const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
+    server.provision(minaGroups, { profileId: id(), groups: [group], keys: { [group]: 'mina.key' } })
+    await server.start()
+    await secondDevice(GROUP, minaGroups)
+    await desktop.start()
+    await desktop.enter()
+    await desktop.openChannel(GROUP, 'general')
+    const own = (await desktop.request('groups.list', {})).groups.find((one) => one.name === GROUP)
+    groupId = own.groupId
+    botChannel = own.channels.find((one) => one.name === 'general').channelId
+    await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
+    assertKeyringAccepted()
+    const pick = await connectModel()
+    const { bot } = await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: BOT, description: 'Answers brief Group questions.', clientRequestId: id(), slots: { talk: pick } })
+    // It may ask the model for that one, and the next step counts what the model is asked.
+    await until('the bot posts its first private message', 45_000, async () => (await desktop.request('bots.chat.list', { botId: bot.id, limit: 20 })).messages.some((m) => m.author === 'bot') || undefined)
+    await desktop.openChannel(GROUP, 'general')
+    botId = await addForEveryone(BOT)
+    await sleep(1500)
+    assertKeyringAccepted()
+    const at = { groupId, channelId: botChannel, memberId: own.myMemberId }
+    const { account, schedules } = await desktop.request('groups.schedules.list', at)
+    must(!schedules.length, 'there is a schedule already')
+    spot = { ...at, account }
+  }, { stops: true })
+
+  await check("a schedule fires on the app's own scheduler: posted once as the owner's, marked, and answered once", async () => {
+    model.resetStats()
+    const due = await set(FIRES)
+    await sleep(due - Date.now() - 5000)
+    must(!(await about(FIRES)).posts.length, 'it was posted before its time')
+    await until('it is posted', 5000 + LOOKS_MS, async () => (await about(FIRES)).posts.length || undefined, 1000)
+    await until('the bot answers it', 45_000, async () => (await about(FIRES)).answers.length || undefined, 1000)
+    // Past the next two looks of the scheduler, which must find nothing more to do.
+    await sleep(2 * 60_000 + 5000)
+    const now = await about(FIRES)
+    const post = once(now, FIRES, due)
+    answeredOnce(now, post, FIRES)
+    must(model.stats.total === 1, `the model was asked ${model.stats.total} times`)
+    const one = await listed()
+    must(one.lastAt === iso(due) && !one.skipped && !one.paused, `the app lists ${JSON.stringify(one)}`)
+    await desktop.openChannel(GROUP, 'general')
+    await picture('schedule-1-posted')
+    return `due ${iso(due)}, on the server ${post.committed - due} ms later`
+  }, { stops: true })
+
+  await check('one that is due while the app is closed is posted once after the app is opened again', async () => {
+    const due = await set(CLOSED)
+    await desktop.stop()
+    const closed = Date.now()
+    must(closed < due, 'the app took too long to close, so nothing was missed')
+    await sleep(due - Date.now() + 5000)
+    must(!(await about(CLOSED)).posts.length, 'it was posted though the app was closed')
+    const start = Date.now()
+    desktop = new Desktop({ home: place('mina'), log: log('app-again'), keyring })
+    await desktop.start()
+    await desktop.enterAgain()
+    // It waits until the bot listens, at most HOLD_MS of ChannelSchedules.ts, and past that it is posted without an answer.
+    await until('it is posted', OPENS_MS + LOOKS_MS + 120_000, async () => (await about(CLOSED)).posts.length || undefined, 1000)
+    await sleep(60_000 + 15_000)
+    const now = await about(CLOSED)
+    const post = once(now, CLOSED, due)
+    must(post.committed >= start, 'it was posted before the app was opened again')
+    answeredOnce(now, post, CLOSED)
+    const one = await listed()
+    must(one.lastAt === iso(due) && !one.skipped && !one.lastUnsure, `the app lists ${JSON.stringify(one)}`)
+    return `closed ${due - closed} ms before it was due, posted ${post.committed - start} ms after the app was started, and answered once`
+  }, { stops: true })
+
+  await check('a paused one posts nothing at its time', async () => {
+    const due = await set(PAUSED)
+    const { id: schedule } = await listed()
+    await desktop.request('groups.schedules.pause', { ...spot, id: schedule, paused: true })
+    must(Date.now() < due, 'it was due before it was paused')
+    const one = await listed()
+    must(one.paused && !one.nextAt, `the app lists ${JSON.stringify(one)}`)
+    // The two before were posted within this time.
+    await sleep(due - Date.now() + LOOKS_MS)
+    must(!(await about(PAUSED)).posts.length, 'it was posted though it was paused')
+    must((await listed()).paused, 'it is not paused any more')
+    await desktop.openChannel(GROUP, 'general')
+    // Read anew: a panel that is open already may show it as it was before.
+    if (await desktop.has('Close Channel info')) await desktop.click('Close Channel info')
+    await desktop.click('Channel info')
+    await until('the window lists it as paused', 15_000, async () => (await desktop.has('Resume schedule: ' + PAUSED)) || undefined)
+    await desktop.js(`document.querySelector('[aria-label="Resume schedule: ${PAUSED}"]').scrollIntoView({ block: 'center' })`)
+    await picture('schedule-2-paused')
+  })
+
+  await check('with the app closed, another device of the owner reads all of it from the server', async () => {
+    await desktop.stop()
+    const { myMemberId, all } = await onServer()
+    // Everything the bot said is in it, so an answer to something else, or one too many, shows here too.
+    const said = all.filter((m) => m.botId || m.text.endsWith('(Scheduled message)')).map((m) => [m.botId === botId ? 'bot' : !m.botId && m.memberId === myMemberId ? 'owner' : 'somebody else', m.text])
+    const wanted = [FIRES, CLOSED].flatMap((words) => [['owner', `@${BOT} ${words}\n\n(Scheduled message)`], ['bot', answerTo(words)]])
+    must(JSON.stringify(said) === JSON.stringify(wanted), `the server has ${JSON.stringify(said)}`)
+    must(!askedModel.includes(PAUSED), 'the model was asked the paused question')
+    return `${all.length} messages in the channel`
+  })
+
+  for (const what of [
+    'a schedule that repeats: it is set to a new time for each step here, so its second day is only in tests/mms/groups/channelSchedules.test.ts.',
+    'an answer of the server that is lost while it is posted, and a second computer that stands in. The first is only in those tests, the second is not in this app.',
+    'a bot that made its Group: a new Group goes through Mousse Plus, which this run never reaches.',
+    'a follow-up on a returned result: handoffs and continuations are switched off in the app.'
+  ]) console.log('not checked here: ' + what)
+}
+
 try {
-  if (option['split-reply']) await runSplitReplyScenario()
+  if (option.schedules) await runSchedulesScenario()
+  else if (option['guarded-reads']) await runGuardedReadsScenario()
+  else if (option['group-setup']) await runGroupSetupScenario()
+  else if (option['split-reply']) await runSplitReplyScenario()
   else await runDefaultScenario()
 } catch (error) {
   console.log('stopped:', error.message)

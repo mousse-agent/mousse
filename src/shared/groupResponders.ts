@@ -38,8 +38,8 @@ export type ResponderCalls = {
     /** The same models by provider entry, as the model picker takes them. Absent from an older service. */
     providers?: LlmProviderOption[]
     bots: Responder[]
-    /** Which bot of this person each personal bot in the Group is, for those of this computer. */
-    personal?: { botId: string; mousseBotId: string }[]
+    /** Which bot of this person each personal bot in the Group is, for those of this computer, and the channel it answers in. */
+    personal?: { botId: string; mousseBotId: string; channelId: string }[]
   }]
   'groups.responders.save': [ResponderChange, { botId: string }]
   'groups.responders.pause': [ResponderPlace & { botId: string; account: string }, Record<string, never>]

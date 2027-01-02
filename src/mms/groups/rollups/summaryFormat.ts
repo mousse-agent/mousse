@@ -17,10 +17,18 @@ export function scheduledSummary({ channel, messages, partial, model, owner, at 
   return `Scheduled summary of #${channel} for ${time}: ${covered}. Written by ${writer}, not by ${owner}.\n\n${body.trim()}\n\nEnd of the scheduled summary for ${time}.`
 }
 
+/** Several channels in one heading, short enough for the format below: "design, #sales and 3 more". */
+export function channelsText(names: readonly string[]): string {
+  const whole = names.join(', #')
+  if ([...whole].length <= 160) return whole
+  const first = [...(names[0] ?? '')].slice(0, 120).join('')
+  return names.length > 1 ? `${first} and ${names.length - 1} more` : first
+}
+
 const FORMAT = new RegExp(
-  '^Scheduled summary of #.{1,200} for (\\d{1,2} [A-Z][a-z]{2} \\d{4}, \\d\\d:\\d\\d GMT(?:[+-]\\d{1,2}(?::\\d\\d)?)?): ' +
+  '^Scheduled summary of #(.{1,200}) for (\\d{1,2} [A-Z][a-z]{2} \\d{4}, \\d\\d:\\d\\d GMT(?:[+-]\\d{1,2}(?::\\d\\d)?)?): ' +
     '(?:the newest )?\\d{1,3} messages?\\. Written by .{1,200}, not by .{1,200}\\.' +
-    '\\n\\n\\S[\\s\\S]*\\n\\nEnd of the scheduled summary for \\1\\.$',
+    '\\n\\n\\S[\\s\\S]*\\n\\nEnd of the scheduled summary for \\2\\.$',
   'u'
 )
 
@@ -30,3 +38,9 @@ const FORMAT = new RegExp(
  * what anyone may do: a person can copy the whole format. Keep matching this format when the one above changes.
  */
 export const isScheduledSummary = (text: string) => FORMAT.test(text)
+
+/** Whether it is a scheduled summary of exactly this channel, by the name in its heading. As above, this proves nothing. */
+export function isSummaryOf(text: string, channel: string): boolean {
+  const of = FORMAT.exec(text)?.[1]
+  return of !== undefined && (of === channel || of === channelsText([channel]))
+}

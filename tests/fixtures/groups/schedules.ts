@@ -10,6 +10,8 @@ export function schedules() {
     account: 'account-mina',
     byChannel: new Map<string, ChannelSchedule[]>(),
     rollups: new Map<string, RollupSchedule[]>(),
+    /** Summaries of other channels can be posted. */
+    others: false,
     rollupSaves: [] as RollupCalls['groups.rollups.schedule'][0][],
     saves: [] as ChannelScheduleCalls['groups.schedules.save'][0][],
     /** The next save is kept and its answer lost. */
@@ -22,7 +24,7 @@ export function schedules() {
   const request = async (method: string, input: never): Promise<unknown> => {
     if (method === 'groups.rollups.schedules') {
       const { channelId } = input as RollupCalls['groups.rollups.schedules'][0]
-      return structuredClone({ account: state.account, schedules: rollups(channelId) })
+      return structuredClone({ account: state.account, schedules: rollups(channelId), ...(state.others ? { others: true } : {}) })
     }
     if (method === 'groups.rollups.schedule') {
       const change = structuredClone(input as RollupCalls['groups.rollups.schedule'][0])

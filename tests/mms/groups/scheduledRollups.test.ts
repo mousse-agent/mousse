@@ -66,6 +66,8 @@ class FakeGroup {
     }
     if (method !== 'groups.send') throw no('unsupported')
     this.sends++
+    // Only a summary of other channels names one.
+    expect(input).not.toHaveProperty('expectedRevision')
     const { clientMessageId: messageId, text, mentions } = input
     const kept = this.log.find((one) => one.messageId === messageId)
     if (kept && kept.text !== text) throw no('id_conflict')

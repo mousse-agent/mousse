@@ -16,6 +16,7 @@ import { whoRow } from './GroupFace'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
 import { GroupBots, useBotSetup } from './GroupResponders'
+import { GroupChannelReads } from './GroupChannelReads'
 import { GroupPerson } from './GroupPerson'
 import { GroupRollup } from './GroupRollup'
 import { GroupSchedules } from './GroupSchedules'
@@ -92,6 +93,7 @@ function InfoPanel({ view, hidden }: { view: GroupView; hidden: boolean }) {
       <GroupRollup view={view} listed={setup.responders.listed} />
       {/* Before the people, who can be many: whether a bot just added is ready shows without scrolling. */}
       <GroupBots view={view} bots={bots} whole={false} responders={setup.responders} onEdit={setup.edit} titleAction={setup.menu} />
+      <GroupChannelReads view={view} />
       <GroupSchedules view={view} />
       {audience ? (
         <SettingsGroup title={'Who can read · ' + audience.readers.length}>

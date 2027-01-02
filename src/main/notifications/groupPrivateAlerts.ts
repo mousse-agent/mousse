@@ -1,10 +1,12 @@
 import type { ChannelInfo, GroupCapabilities, GroupWatchEvent } from '../../shared/groups'
+import type { GroupHandoffCalls } from '../../shared/groupHandoffs'
 import type { GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { line, type GroupAlert } from './groupAlerts'
 
 const MAX_NAME = 60
 type Due<Window> = { window: Window; profileId: string } & (
   | { kind: 'approval' }
+  | { kind: 'handoff'; groupId: string }
   | { kind: 'private'; groupId: string; channelId: string; conversationId: string }
 )
 
@@ -16,6 +18,8 @@ type Due<Window> = { window: Window; profileId: string } & (
 export class GroupPrivateAlerts<Window> {
   /** The cards already told, by profile. Another version of a card is another one to look at. */
   private readonly told = new Map<string, ReadonlySet<string>>()
+  /** The work between channels already told, by profile and Group. */
+  private readonly toldWork = new Map<string, ReadonlySet<string>>()
   /** How far each private conversation was told. */
   private readonly heads = new Map<string, bigint>()
   private readonly due = new Map<string, Due<Window>>()
@@ -46,6 +50,11 @@ export class GroupPrivateAlerts<Window> {
       this.add(['private', profileId, groupId, conversationId], { kind: 'private', window, profileId, groupId, channelId, conversationId })
   }
 
+  /** Something of the work that bots give to other channels changed in that Group: some may wait for a yes. */
+  handoffs(window: Window, profileId: string, groupId: string): void {
+    this.add(['handoff', profileId, groupId], { kind: 'handoff', window, profileId, groupId })
+  }
+
   /** This computer was told that access to a Group, or to all of them, ended. */
   hush(): void {
     this.ended++
@@ -68,11 +77,12 @@ export class GroupPrivateAlerts<Window> {
         const { ended } = this
         const at = due.kind === 'private' ? due : undefined
         try {
-          const alert = due.kind === 'private' ? await this.message(key, due) : await this.approval(due)
+          const alert = due.kind === 'private' ? await this.message(key, due) : due.kind === 'handoff' ? await this.handoff(key, due) : await this.approval(due)
           if (ended !== this.ended) {
             // It may be of what ended, or not: the next word of it is looked at anew.
             this.told.delete(profileId)
             this.heads.delete(key)
+            this.toldWork.delete(key)
           } else if (alert && this.deps.wanted(window, profileId, due.kind) && !this.deps.viewing(profileId, at))
             this.deps.show(window, profileId, alert)
         } catch (error) {
@@ -109,6 +119,16 @@ export class GroupPrivateAlerts<Window> {
       title: 'Mousse',
       body: fresh.length > 1 ? `${fresh.length} answers need your OK` : `${line(card.botName ?? '', MAX_NAME) || 'Your bot'} needs your OK`
     }
+  }
+
+  /** Neither which bots nor any of the words: a private channel can be told by them. */
+  private async handoff(key: string, { window, groupId }: Due<Window> & { kind: 'handoff' }): Promise<GroupAlert | undefined> {
+    const { requests } = (await this.deps.request(window, 'groups.handoffs.read', { groupId })) as GroupHandoffCalls['groups.handoffs.read'][1]
+    const before = this.toldWork.get(key)
+    this.toldWork.set(key, new Set(requests.map((one) => one.digest)))
+    const fresh = requests.filter((one) => !before?.has(one.digest))
+    const [first] = fresh
+    return first && { groupId, channelId: first.from.channelId, title: 'Mousse', body: fresh.length > 1 ? `${fresh.length} things your bots want to do need your OK` : 'One of your bots needs your OK' }
   }
 
   private async message(key: string, due: Due<Window> & { kind: 'private' }): Promise<GroupAlert | undefined> {

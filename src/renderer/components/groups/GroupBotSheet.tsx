@@ -25,7 +25,7 @@ import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWord
 import { sameNames } from './sameNames'
 
 /** A page of a bot's Agent settings (`GroupBotSettings`), in place of its list. */
-export type BotPage = 'use' | 'prompt'
+export type BotPage = 'use' | 'prompt' | 'tools'
 export { openBotSheet, useBotSheet }
 
 const ABOUT_MAX = 2000

@@ -1,3 +1,4 @@
+import type { GroupTurnBegun } from '../../shared/groupTurn'
 import type { Starter } from '../../shared/access'
 import type { OtherComputerBotsStatus } from '../../shared/bots/personal/botMessages'
 import type { BotChatContext, BotChatContextInput, BotChatEpochSide, BotEpochTools } from './memory/contextPack'
@@ -79,6 +80,9 @@ export interface BotRuntimeHold {
 
 /** What became of a note to work. `other_starter`: it isn't known which device the work or the note came from. */
 export type BotWorkNoteOutcome = 'noted' | 'held' | 'ended' | 'not_found' | 'question' | 'approval' | 'waiting' | 'other_starter'
+
+/** Asked from inside a Group: the plan is about that Group alone, and only the bot that made it may ask. */
+export interface GroupSetupPlace { groupId: string; by: string; still(): boolean }
 
 /** The engine's side of the bot app tools. WP2 implements; WP3's and WP6's app tools call. */
 export interface BotToolHost {
@@ -268,6 +272,16 @@ export interface BotToolHost {
      */
     offer?(botId: string, from: string, input: { message: string; to?: string; requestKey?: string }): { offerId: string; computer: string; replayed?: true }
   }
+  /**
+   * Group setups (`groupSetup.ts`): what a plan may name, and a plan put before the owner. A refusal's words are for the
+   * bot. Absent: no Groups here.
+   */
+  groupSetups?: {
+    read(botId: string, from?: GroupSetupPlace): Promise<unknown>
+    propose(botId: string, plan: unknown, from?: GroupSetupPlace): Promise<{ setupId: string }>
+  }
+  /** The Group and the bot's ID there, in a turn that answers in a Group, and whose words began it (`BotEngine.groupTurn`). */
+  groupTurn?(threadId: string): { groupId: string; by: string; begun?: GroupTurnBegun } | undefined
   /** One-off reminders: said at a time, or work started then. Wakes are listed and cancelled with them. */
   reminders: {
     /** The turn's next message shows it as a card (`card`). */
