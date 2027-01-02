@@ -28,6 +28,9 @@ let requests: { settings: ResponderSettings; text: string; signal: AbortSignal; 
 let think: (text: string, signal: AbortSignal) => Promise<string>
 let turn: GroupRespondersDeps['turn']
 let channelTools: GroupRespondersDeps['tools']
+/** Who reports to whom, as asked for a turn another bot asks for (`permit` with `tools`). */
+let toolsPermit: NonNullable<GroupRespondersDeps['permit']>
+let permitAsks: Parameters<NonNullable<GroupRespondersDeps['permit']>>[0][]
 let ownTools: string[]
 let mostAsked: number | undefined
 let handoffs: GroupRespondersDeps['handoffs']
@@ -52,6 +55,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     turn,
     reads,
     tools: channelTools,
+    permit: (ask) => (permitAsks.push(ask), toolsPermit(ask)),
     ownTools: () => ownTools,
     guarded: async () => guarded,
     creators: { check: async (groupId, botId) => creators?.check(groupId, botId) },
@@ -103,6 +107,8 @@ beforeEach(() => {
   turn = undefined
   reads = undefined
   channelTools = undefined
+  toolsPermit = async () => ({ decision: { do: 'go' }, version: 1, still: () => true })
+  permitAsks = []
   ownTools = []
   guarded = true
   creators = undefined
@@ -1289,6 +1295,74 @@ describe('a question in the words of another bot of the owner', () => {
       await settled()
       expect(asked).toHaveLength(1)
     })
+  })
+
+  it.each<[string, () => void]>([
+    ['refuses it', () => { toolsPermit = async () => ({ decision: { do: 'refuse', code: 'not_in_line' }, version: 1, still: () => true }) }],
+    ['asks for a yes first', () => { toolsPermit = async () => ({ decision: { do: 'escalate', to: hex(406) }, version: 1, still: () => true }) }],
+    ['allowed it, but no longer', () => { toolsPermit = async () => ({ decision: { do: 'go' }, version: 1, still: () => false }) }],
+    ["can't be read", () => { toolsPermit = async () => { throw no('unavailable') } }]
+  ])('gives no tool of either kind when who reports to whom %s', async (_, set) => {
+    lend()
+    ownTools = ['group_setup_read']
+    set()
+    const { botId, asked } = await withTools(async () => 'with tools')
+    await join()
+    group.mention(botId, ME, 'q', HELP, { from: BETA, askerId: ME })
+    await settled()
+    expect(permitAsks).toEqual([{ groupId: GROUP, by: BETA, power: 'tools', to: botId }])
+    expect([asked, lent]).toEqual([[], 0])
+    expect(requests.map(({ text }) => text)).toEqual(['q'])
+    expect(group.texts()).toEqual(['answer to q'])
+  })
+
+  it('gives none where who reports to whom is not there to ask', async () => {
+    lend()
+    const { botId, asked, responders } = await withTools(async () => 'with tools')
+    delete (responders as unknown as { deps: GroupRespondersDeps }).deps.permit
+    await join()
+    group.mention(botId, ME, 'q', HELP, { from: BETA, askerId: ME })
+    await settled()
+    expect([asked, lent]).toEqual([[], 0])
+    expect(group.texts()).toEqual(['answer to q'])
+  })
+
+  it('asks nothing of who reports to whom for the owner’s own words', async () => {
+    lend()
+    toolsPermit = async () => { throw no('unavailable') }
+    const { botId, asked } = await withTools(async () => 'mine')
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(permitAsks).toEqual([])
+    expect(asked).toHaveLength(1)
+  })
+
+  it('holds them no longer once who reports to whom takes that back, in the turn and for a call that waited', async () => {
+    lend()
+    let line = true
+    toolsPermit = async () => ({ decision: { do: 'go' }, version: 1, still: () => line })
+    const during: boolean[] = []
+    const { botId, responders } = await withTools(async ({ stands }) => {
+      during.push(stands!())
+      line = false
+      during.push(stands!())
+      line = true
+      return 'done'
+    })
+    await join()
+    group.members = new Map([[ME, 'Me']])
+    group.help.memberIds = [ME]
+    group.changed()
+    await settled()
+    const messageId = group.mention(botId, ME, 'q', HELP, { from: BETA, askerId: ME })
+    await settled()
+    expect(during).toEqual([true, false])
+    const waits = (await responders.stillAlone({ groupId: GROUP, groupBotId: botId, memberId: ME, messageId, version: '0' }, { byBot: BETA, serverId: 'mail', tool: 'send' }))!
+    expect(waits.still()).toBe(true)
+    line = false
+    expect(waits.still()).toBe(false)
+    toolsPermit = async () => ({ decision: { do: 'refuse', code: 'not_in_line' }, version: 2, still: () => true })
+    expect(await responders.stillAlone({ groupId: GROUP, groupBotId: botId, memberId: ME, messageId, version: '0' }, { byBot: BETA, serverId: 'mail', tool: 'send' })).toBeUndefined()
   })
 
   it('posts nothing of an answer made while the bot had other tools', async () => {

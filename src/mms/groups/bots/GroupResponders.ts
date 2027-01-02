@@ -7,7 +7,7 @@ import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec
 import type { GroupQuestion } from '../../bots/activation/BotEngine'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import { filesDigest, questionWithFiles } from '../files/questionFiles'
-import type { ChannelHandoffs, HandoffQuestion } from '../handoffs/ChannelHandoffs'
+import type { ChannelHandoffs, HandoffPermit, HandoffQuestion } from '../handoffs/ChannelHandoffs'
 import { WRITING } from '../handoffs/words'
 import type { ChannelTools, ToolsBot } from '../tools/ChannelTools'
 import { askable, askNote, notAsked, tagsMany, written, type Asked as AsksBots } from './botAsks'
@@ -46,6 +46,11 @@ export interface GroupRespondersDeps {
   turn?: (question: GroupQuestion, signal: AbortSignal) => Promise<string>
   /** The MCP tools the owner gave a bot for its channel. Absent: none. */
   tools?: Pick<ChannelTools, 'version' | 'forTurn'>
+  /**
+   * Whether who reports to whom lets bot `by` ask bot `to` for the tools its owner gave `to` (`power: 'tools'`). Only `go`
+   * counts. Absent, refused or unreadable: a turn another bot asks for has no tools.
+   */
+  permit?: (ask: { groupId: string; by: string; power: 'tools'; to: string }) => Promise<HandoffPermit>
   /** Mousse's own Group tools that this bot has a part for, by name. */
   ownTools?: (groupId: string, botId: string) => readonly string[]
   /** Whether the model of such a turn takes these pictures with the question. */
@@ -1423,8 +1428,9 @@ export class GroupResponders {
       if (!onlyReader(access, memberId) || !mayAsk(access, memberId)) return undefined
       const authority = await this.authority(run)
       const proof = await this.deps.personal?.(run.kept.personal, memberId, run.over.signal)
-      const tools = lent && ownBot(access.info, lent.byBot, memberId) ? await this.deps.tools?.forTurn(this.toolsBot(run)!, access) : undefined
-      const holds = () => !lent || tools?.holds(lent.serverId, lent.tool) === true
+      const line = lent && ownBot(access.info, lent.byBot, memberId) ? await this.toolsLine(groupId, lent.byBot, groupBotId) : undefined
+      const tools = line ? await this.deps.tools?.forTurn(this.toolsBot(run)!, access) : undefined
+      const holds = () => !lent || (line?.still() === true && tools?.holds(lent.serverId, lent.tool) === true)
       const still = () => this.alive(run) && run.watching && run.seen === seen && authority.still()
       if (!still() || (tools && !tools.ready())) throw refusal('cannot_check')
       if (!proof || !holds()) return undefined
@@ -1551,10 +1557,12 @@ export class GroupResponders {
     const elsewhere = botId || (!goesOn && (passedOn || (mine && delegated))) || !run.authority ? undefined : await untilStopped(this.elsewhere(run, mention, permit, apart), run.over.signal)
     // The owner's private tools never run in a turn that others' words can steer.
     if (elsewhere?.others) alone = false
-    const lent = !!mine && !asks && (!delegated || !!byBot)
+    // Who reports to whom must let that bot ask for them too. While that is missing or can't be read, it has none.
+    const line = mine && byBot && !asks ? await untilStopped(this.toolsLine(mine.groupId, byBot.botId, mine.botId), run.over.signal) : undefined
+    const lent = !!mine && !asks && (!delegated || !!line)
     const granted = lent && !elsewhere?.others ? await untilStopped(this.deps.tools?.forTurn(mine, permit) ?? Promise.resolve(undefined), run.over.signal) : undefined
     // Never in a turn that holds what other people wrote.
-    const ownTools = mine && (lent || (goesOn && !asks)) && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
+    const ownTools = mine && (lent || (goesOn && !asks)) && (!byBot || !!line) && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
     const turn = mine && (!delegated || granted || ownTools.length) ? this.deps.turn : undefined
     // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
     // What one bot asks another is all that one gets. Nobody else's words come to a turn that has more than the web.
@@ -1568,7 +1576,7 @@ export class GroupResponders {
       permit = await this.permitted(run, mention, digest)
       if (!permit) return false
       // Which messages it may get depends on who reads the channel.
-      if (!permit.still() || (permit.alone === true && !asks) !== lone || permit.began?.by !== began || granted?.fits(permit) === false) throw refusal('withdrawn')
+      if (!permit.still() || (permit.alone === true && !asks) !== lone || permit.began?.by !== began || granted?.fits(permit) === false || (line && !line.still())) throw refusal('withdrawn')
     }
     const allowed = permit
     if (!this.offered(run.kept)) throw new NoModel()
@@ -1608,7 +1616,7 @@ export class GroupResponders {
           ...(byBot ? { byBot, stands: () => {
             // Read again at each call: whose words they are, and all that let it be asked.
             const now = allowed.still() ? this.askedBy(mine!, mention, allowed.info) : undefined
-            return now !== undefined && now !== 'owner' && now.botId === byBot.botId
+            return now !== undefined && now !== 'owner' && now.botId === byBot.botId && line?.still() === true
           } } : goesOn ? { stands: begins } : {}), ...(granted ? { granted } : {}), ...(ownTools.length ? { ownTools } : {}), ...(noWeb ? { noWeb: true as const } : {}),
           ...(allowed.place ? { place: byBot ? `${allowed.place} · asked by ${byBot.name}` : allowed.place } : {}), ...(asks ? { again: true as const } : {})
         }, signal)
@@ -1699,6 +1707,17 @@ export class GroupResponders {
       run.unread = messageId
       console.warn('[groups] a bot answers without other channels', { code: codeOf(error) ?? (error as Error)?.name })
       return ELSEWHERE_UNREAD
+    }
+  }
+
+  /** Whether who reports to whom lets bot `by` ask bot `to` for its tools now (`permit` with `tools`). Undefined when not, or while that can't be read. */
+  private async toolsLine(groupId: string, by: string, to: string): Promise<{ still(): boolean } | undefined> {
+    try {
+      const permit = await this.deps.permit?.({ groupId, by, power: 'tools', to })
+      return permit?.decision.do === 'go' && permit.still() ? permit : undefined
+    } catch (error) {
+      console.warn('[groups] a bot answers without its tools: whether the bot that asks may have them is not known', { code: codeOf(error) ?? (error as Error)?.name })
+      return undefined
     }
   }
 
