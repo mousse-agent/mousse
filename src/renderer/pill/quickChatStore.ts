@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { ChatMessage, OrchestratorResponse, PendingUserQuestions, TurnPause, TurnState } from '../../shared/types'
 import type { BotChatToastSink, PillBotChat } from './pillBotChat'
 import { currentPillBot } from './pillBots'
+import { isQualifiedId } from '../../shared/threadRef'
 import { meetingHoldsPill } from './pillMeeting'
 import { usePillStore, type PillState } from './pillStore'
 import { releaseTypingFocus } from './pillVisibility'
@@ -164,7 +165,9 @@ function forgetThread(): void {
  * Its Quick chat is over: it never comes back, and the next Send starts a new thread with the pill's bot.
  */
 export function quickChatBotChanged(botId: string | null, pill: Pick<PillState, 'bots' | 'look' | 'elsewhereUnread'>): boolean {
-  const now = currentPillBot(pill.bots, pill.look.botId, pill.elsewhereUnread)?.id
+  // Null only for a chosen bot of another computer that can't be listed now: that is still the pill's bot.
+  const unlisted = pill.elsewhereUnread && isQualifiedId(pill.look.botId) ? pill.look.botId : undefined
+  const now = currentPillBot(pill.bots, pill.look.botId, pill.elsewhereUnread)?.id ?? unlisted
   return Boolean(botId && now && botId !== now)
 }
 
@@ -270,17 +273,19 @@ export async function sendQuickChat(): Promise<void> {
   // The pill's bot changed since this thread started: the message starts a new thread with the new bot.
   if (botChanged()) forgetThread()
   if (quick().toast?.status === 'working') return
-  // A bot whose computer is offline takes nothing: what is typed stays for when it is back.
+  // With no bot to take it, or its computer offline, what is typed stays for later.
   const pill = usePillStore.getState()
   const bot = currentPillBot(pill.bots, pill.look.botId, pill.elsewhereUnread)
-  if (bot?.lives?.offline) {
-    showError(text, `${bot.lives.name} is offline.`)
+  if (!bot || bot.lives?.offline) {
+    showError(text, bot?.lives ? `${bot.lives.name} is offline.` : NOT_READY)
     return
   }
   useQuickChatStore.setState({ draft: '' })
   // A refusal shows in the toast.
   await sendQuickChatText(text).catch(() => undefined)
 }
+
+const NOT_READY = "The pill's bot is not ready yet. Try again in a moment."
 
 /** A message the pill could not send. The toast already says why. */
 class QuickChatSendError extends Error {}
@@ -297,7 +302,7 @@ export async function sendQuickChatText(text: string, options: { spoken?: true }
   if (!threadId) {
     const pill = usePillStore.getState()
     const bot = currentPillBot(pill.bots, pill.look.botId, pill.elsewhereUnread)
-    if (!bot) throw failure(text, "The pill's bot is not ready yet. Try again in a moment.")
+    if (!bot) throw failure(text, NOT_READY)
     if (bot.lives) return sendToBotChat(bot.id, text, options)
     useQuickChatStore.setState({ creating: true })
     const mine = session
