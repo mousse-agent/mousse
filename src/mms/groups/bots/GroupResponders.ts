@@ -1560,6 +1560,8 @@ export class GroupResponders {
     // What one bot asks another is all that one gets. Nobody else's words come to a turn that has more than the web.
     const own = !!turn && (alone || !!granted || ownTools.length > 0)
     const earlier = botId ? undefined : await untilStopped(this.earlier(run, mention, permit.info, own), run.over.signal)
+    // Words of other channels leave through no web: not when others wrote them, nor when some who read this turn may not read them.
+    const noWeb = !!elsewhere && (elsewhere.others || (elsewhere.carries && !own))
     if (!permit.still()) {
       if (elsewhere) throw refusal('withdrawn')
       // Something changed during that read. Whoever asks must be allowed now, or nothing reaches the model.
@@ -1607,7 +1609,7 @@ export class GroupResponders {
             // Read again at each call: whose words they are, and all that let it be asked.
             const now = allowed.still() ? this.askedBy(mine!, mention, allowed.info) : undefined
             return now !== undefined && now !== 'owner' && now.botId === byBot.botId
-          } } : goesOn ? { stands: begins } : {}), ...(granted ? { granted } : {}), ...(ownTools.length ? { ownTools } : {}),
+          } } : goesOn ? { stands: begins } : {}), ...(granted ? { granted } : {}), ...(ownTools.length ? { ownTools } : {}), ...(noWeb ? { noWeb: true as const } : {}),
           ...(allowed.place ? { place: byBot ? `${allowed.place} · asked by ${byBot.name}` : allowed.place } : {}), ...(asks ? { again: true as const } : {})
         }, signal)
       })(), signal)

@@ -1959,6 +1959,8 @@ describe('the bot that made the Group', () => {
     await settled()
     expect(asked[0]!.given!.text).toContain('secret')
     expect(asked[0]!.alone).toBe(false)
+    // Ann's words from #general: nothing of them leaves through the web.
+    expect(asked[0]!.noWeb).toBe(true)
     expect(group.texts()).toEqual(['it is secret'])
     expect(group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)).toEqual([String(group.revision)])
   })
@@ -2007,6 +2009,7 @@ describe('the bot that made the Group', () => {
     think = async (text) => (text.includes('secret') ? 'it is secret' : 'hello')
     await asks(botId)
     await settled()
+    expect(asked.filter(({ noWeb }) => noWeb)).toEqual([])
     expect(JSON.stringify([asked.map(({ given }) => given), requests.map(({ text }) => text)])).not.toContain('secret')
     expect(group.texts()).toEqual(['hello'])
   })

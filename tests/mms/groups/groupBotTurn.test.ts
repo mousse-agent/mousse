@@ -108,6 +108,19 @@ it('gives private results only where the owner reads alone', () => {
   }
 })
 
+it('keeps no web in a turn that holds other channels\' words that must not leave', () => {
+  const manifest = { tools: [], appTools: ['web_fetch', 'web_search', 'make_image'], mcp: [{ serverId: 'mail', tool: 'read' }], skills: [] } as unknown as BotManifest
+  const owner = { by: 'owner' as const, still: () => true }
+  // Shared channel, the owner's own words, no other channel: the web stays.
+  expect([...groupTurnManifest(manifest, { alone: false, begun: owner }).appTools].sort()).toEqual(['web_fetch', 'web_search'])
+  // With the words of other channels: none, alone or not, and the MCP tools the owner gave are kept.
+  for (const alone of [false, true]) {
+    const held = groupTurnManifest(manifest, { alone, begun: owner, noWeb: true, granted: { holds: () => true } })
+    expect(held.appTools).toEqual([])
+    expect(held.mcp).toEqual(manifest.mcp)
+  }
+})
+
 it.each([[true, true, 1], [false, false, undefined]] as const)("has the owner's servers in its only turn even when they were not read yet, where the owner reads alone: %s", async (alone, holds, waited) => {
   let read = false
   const calls: string[] = []

@@ -248,6 +248,11 @@ export interface GroupTurnHolds {
   granted?: { holds(serverId: string, tool: string): boolean }
   /** Mousse's own Group tools for this turn, by name. They need no grant. */
   ownTools?: readonly string[]
+  /**
+   * It holds words of other channels that others wrote, or that some who read this channel may not read: no web, so
+   * nothing it read there leaves through a search or a fetch.
+   */
+  noWeb?: true
 }
 /** Whether the turn holds a bot's words: another bot asks, or the result of work comes back to the bot that gave it. */
 export const groupTurnOfBots = ({ byBot, begun }: Pick<GroupTurnHolds, 'byBot' | 'begun'>): boolean => !!byBot || begun?.by === 'continued'
@@ -260,7 +265,8 @@ const GROUP_WEB: ReadonlySet<string> = new Set(['web_search', 'web_fetch'])
 /**
  * What a turn in a chat Group keeps of a grant (`CompileInput.inGroup`): the web, as Mousse's own tools, and, while only
  * the owner reads the channel, their MCP servers, connected extensions and skills, whose results can be private. Otherwise
- * only the MCP tools that the owner gave it for this channel, and no web when a bot's words began the turn. Never the
+ * only the MCP tools that the owner gave it for this channel, and no web when a bot's words began the turn or it holds
+ * other channels' words that must not leave (`noWeb`). Never the
  * bot's memory, files, chats and threads, nor what runs on the computer.
  */
 export function groupTurnManifest(manifest: BotManifest, turn: GroupTurnHolds): BotManifest {
@@ -269,7 +275,7 @@ export function groupTurnManifest(manifest: BotManifest, turn: GroupTurnHolds): 
   return {
     ...rest,
     tools: [],
-    appTools: groupTurnOfBots(turn) ? [] : rest.appTools.filter((tool) => GROUP_WEB.has(tool)),
+    appTools: groupTurnOfBots(turn) || turn.noWeb ? [] : rest.appTools.filter((tool) => GROUP_WEB.has(tool)),
     mcp: all ? rest.mcp : rest.mcp.filter((pair) => turn.granted?.holds(pair.serverId, pair.tool) === true),
     skills: all ? rest.skills : [],
     ...(all && extensions ? { extensions } : {})
