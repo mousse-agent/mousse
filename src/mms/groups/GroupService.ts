@@ -864,6 +864,11 @@ const LOST = new Set(['access_denied', 'reset_required'])
 const CAN_PASS = new Set(['unavailable', 'busy', 'storage_unavailable', 'access_denied', 'pass_required', 'pass_expired', 'pass_invalid', 'stale_generation'])
 /** Those that say something about the way to the Group's server, or the server itself. `storage_unavailable` is about this computer's own files. */
 const OF_SERVER = new Set(['unavailable', 'busy'])
+/**
+ * The Group's own server does not answer: it is off, or another server that this computer does not trust took its
+ * address (`trust_failed`), which is never used in its place. Asked for until it answers (`SilentGroups`).
+ */
+const SILENT = new Set([...OF_SERVER, 'trust_failed'])
 /** How long one request uploads before it answers how far it came. */
 const UPLOAD_MS = 5_000
 const REVIVE_FIRST_MS = 2_000
@@ -1065,7 +1070,7 @@ export class GroupService {
       this.call('groups.info', { groupId }).then(
         () => true,
         // A refusal is an answer too, and the row then says what is wrong.
-        (error: unknown) => error instanceof DomainRpcError && (error.code === 'access_denied' || !CAN_PASS.has(error.code))
+        (error: unknown) => error instanceof DomainRpcError && (error.code === 'access_denied' || (!CAN_PASS.has(error.code) && !SILENT.has(error.code)))
       ),
     back: (groupId, list) => {
       if (this.disposed) return
@@ -1314,7 +1319,7 @@ export class GroupService {
         for (const group of groups) {
           if (group.discovered) this.discoveredIds.add(group.groupId)
           else this.discoveredIds.delete(group.groupId)
-          if (group.unreachable && OF_SERVER.has(group.unreachable)) this.silent.lost(group.groupId, true)
+          if (group.unreachable && SILENT.has(group.unreachable)) this.silent.lost(group.groupId, true)
           if (!group.discovered && group.unreachable !== 'access_denied') this.listing?.set(group.groupId, group.myMemberId)
         }
         if (!page.next) this.memberIds = this.listing
@@ -2865,7 +2870,7 @@ export class GroupService {
       return result
     } catch (error) {
       if (op === 'groups.features' && this.session === session && !session.over && !(guard && withdrawn(guard)) &&
-          error instanceof DomainRpcError && OF_SERVER.has(error.code))
+          error instanceof DomainRpcError && SILENT.has(error.code))
         this.silent.lost(input.groupId as string)
       throw error
     } finally {

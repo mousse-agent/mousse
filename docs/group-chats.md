@@ -101,8 +101,10 @@ the other one, and nothing is ever joined together from parts. MMS keeps its cop
   eighth of the time it is silent, between 2 seconds and a minute: at most 15 seconds late after 2 minutes, a minute late
   after a day. One timer asks for one Group at a time, however many fell silent together. A server that does not even refuse
   is asked less often, as the client does one request after the other. The first answer, also to another request, has the
-  windows list their Groups again and that Group's bots try at once. A Group taken from the person, and one that needs an
-  update, are not asked for.
+  windows list their Groups again and that Group's bots try at once. It is asked for the same way while another server
+  that this computer does not trust answers at its address (`trust_failed`): that one is never used in its place, and the
+  Group comes back once its own server is there again. A Group taken from the person, and one that needs an update, are
+  not asked for.
 - A broken connection is tried again with growing pauses too: the client process, and the live connection to a Group.
 - Opening a channel marks it as read, and so does a message that comes while it is on screen (`groups.messages.read`). While nobody can see the window it reads none, and says so (`groups.away`), so that
   a read of it that still waits in the service is not sent either. It reads once when it shows again. A page says it as
