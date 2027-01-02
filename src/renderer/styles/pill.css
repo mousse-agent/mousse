@@ -246,6 +246,26 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   -webkit-app-region: no-drag;
 }
 
+/* The computer of a bot that lives on another one, at the end of its row. */
+.pill-page .pill-bot-computer {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* Outside the computer's name, so a long one never cuts it off. */
+.pill-page .pill-bot-offline {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .pill-page .pill-menu-heading {
   display: flex;
   align-items: center;

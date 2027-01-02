@@ -31,7 +31,7 @@ const run = (action: () => Promise<void>, what: string) => {
  * exists only while such a toast shows (rule 11).
  */
 function useToastTimer(toast: QuickChatToast | null, shown: boolean, held: boolean, seconds: number): void {
-  const due = shown && !held && toast?.status === 'done' && !toast.ask
+  const due = shown && !held && toast?.status === 'done' && !toast.ask && !toast.waiting
   useEffect(() => {
     if (!due) return
     const timer = setTimeout(timeOutQuickChatToast, seconds * 1000)
@@ -104,7 +104,7 @@ export function PillApp() {
   const onCardHeight = useCallback((height: number) => usePillStore.getState().setPanel({ cardHeight: height }), [])
   const box = beadBox(look.size)
   const diameter = beadDiameter(look.size)
-  const bot = currentPillBot(bots, look.botId)
+  const bot = currentPillBot(bots, look.botId, state.elsewhereUnread)
   const face = bot ?? MOUSSE_FACE
   // This state's stage in the frame, laid out as main once laid out the window: the bead stays at its frame spot.
   const stage = pillLayoutIn(frame, pillSizeRequest(state), window.devicePixelRatio || 1)
@@ -222,7 +222,7 @@ export function PillApp() {
           <PillComposer
             name={face.name}
             look={face.look}
-            builtIn={!bot || bot.builtIn === 'mousse'}
+            builtIn={!bot || (bot.builtIn === 'mousse' && !bot.lives)}
             signs={signs}
             diameter={diameter}
             height={composerHeightOf(look.size, panel.composerHeight)}

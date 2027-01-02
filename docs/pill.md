@@ -6,7 +6,7 @@ The pill is a small desktop window that floats above other apps. Use it to ask a
 
 Open **Settings › Pill** and turn on **Show the pill**. It starts off by default. Drag the bot's face, or the ring around it, to move it. A press on the face that does not move opens Quick chat. Mousse remembers the position for each display layout and keeps the bead on a visible screen. Settings also controls the size, opacity at rest and how long a finished reply toast stays on screen. The default is eight seconds.
 
-The **bead** shows one bot's face. Rest the pointer on it to see the controls. They wait a moment before they open and before they close, so passing across the bead or slipping off its edge changes nothing, and they stay open while the keyboard is on them. You can also use the arrow beside the face to pick a bot from this profile on this computer. You can also set **Bot for the pill** in Settings. The built-in **Voice bot** is the default and takes over if the chosen bot is deleted.
+The **bead** shows one bot's face. Rest the pointer on it to see the controls. They wait a moment before they open and before they close, so passing across the bead or slipping off its edge changes nothing, and they stay open while the keyboard is on them. You can also use the arrow beside the face to pick a bot, or set **Bot for the pill** in Settings. Both list this profile's bots on this computer and the bots of your other computers that let this one use them, each with its computer's name. The built-in **Voice bot** of this computer is the default and takes over if the chosen bot is deleted or this computer loses access to it. While the other computers can't be listed, the pill keeps a chosen bot of theirs and waits for it; no other bot answers in its place.
 
 | Sign | Meaning |
 | --- | --- |
@@ -24,6 +24,8 @@ Click the bead or use **Quick chat**. Type and press Enter to send. The first se
 The toast shows the latest reply as it streams, with **Copy** and **Open in Mousse** when ready. A finished reply times out while the pointer and focus are away. An open question or approval stays until answered. Answer from the toast, or open it in Mousse if it needs more room. Errors and usage-limit pauses also offer a way to open the thread.
 
 Press Esc while typing or click the face to close the composer. The thread stays in the sidebar and any run carries on. A reply can still arrive beside the bead. Reopening Quick chat with the same bot returns to the earlier conversation while its first send, run, question, approval or usage-limit pause is pending. Otherwise, the next send starts a fresh thread. Changing bots ends the open Quick chat. Its earlier toast can stay available until the first send to the newly chosen bot.
+
+A bot on another computer can't answer a thread here, so Quick chat with it goes to that bot's own chat on its computer, as voice chat does. The reply shows beside the bead, and **Open in Mousse** opens the bot's chat. While its computer is offline, what you typed stays in the composer. A question the bot asks is answered in Mousse.
 
 Quick chat and Meeting notes are ordinary threads **answered as a bot**. The thread keeps its own tools and permissions. When a turn can use the bot, it gets the bot's current name, role and kept memories as read-only context. A device outside the bot's Reach sees an ordinary thread without the bot label or that context. The bot's own chat is separate.
 

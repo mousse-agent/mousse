@@ -2801,6 +2801,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
   } else if (
     method !== 'threads.focus' &&
     method !== 'bots.focus' &&
+    // This computer's settings, whatever ids they hold (`ThreadRouter.dispatch`).
+    method !== 'settings.set' &&
     method !== 'bots.remote.browserView' &&
     method !== 'bots.remote.browserControl' &&
     method !== 'threads.remote.browserView' &&

@@ -63,3 +63,12 @@ describe('a thread address on a computer this one does not know', () => {
     expect(call).toHaveBeenCalled()
   })
 })
+
+describe('a setting that names a bot of another computer', () => {
+  it('stays this computer’s: settings are saved here, never routed by an id inside them', async () => {
+    const { routed, call } = router([PAIRED])
+    const partial = { pill: { botId: qualifyId(PAIRED, 'bot-1') } }
+    await expect(routed.dispatch(cli, 'settings.set', { partial })).resolves.toBeUndefined()
+    expect(call).not.toHaveBeenCalled()
+  })
+})

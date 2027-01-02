@@ -61,6 +61,13 @@ function pauseLine(pause: TurnPause | undefined): string {
   return `It goes on by itself at ${pause.estimated ? 'about ' : ''}${time}.`
 }
 
+/** What a reply in a bot's own chat waits for. */
+const WAITING_LINES: Record<NonNullable<QuickChatToast['waiting']>, string> = {
+  answer: 'It asks you something. Answer in Mousse.',
+  offline: 'Its computer is offline. The reply comes when it is back.',
+  paused: 'The bot is paused.'
+}
+
 /**
  * An open question or approval in the bot chat's ask look: the question, or the approval's ask line, then one button
  * per choice. Details, and a question the toast cannot answer in one tap (several questions, or several answers at
@@ -123,7 +130,7 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
 }) {
   const element = useToastHeight(onHeight)
   const [copied, setCopied] = useState(false)
-  const tone = toast.status === 'error' ? 'error' : toast.ask ? 'attention' : toast.status === 'paused' ? 'paused' : 'neutral'
+  const tone = toast.status === 'error' ? 'error' : toast.ask || toast.waiting === 'answer' ? 'attention' : toast.status === 'paused' ? 'paused' : 'neutral'
   const finished = toast.status === 'done' && !toast.ask
   const paused = toast.status === 'paused' && !toast.ask
   // A reply that never ends (its send's answer lost, say) must not hold the pill: Open in Mousse is there while it runs.
@@ -171,7 +178,8 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
               <span className="ui-toast-message">{pauseLine(toast.pause)}</span>
             </div>
           )}
-          {toast.status === 'working' && !toast.reply && !toast.ask && (
+          {toast.waiting && <span className="ui-toast-message">{WAITING_LINES[toast.waiting]}</span>}
+          {toast.status === 'working' && !toast.reply && !toast.ask && !toast.waiting && (
             <span className="bot-typing-row is-still">
               <span className="bot-typing-dots" aria-hidden="true"><i /><i /><i /></span>
               <span className="bot-typing-status">Working…</span>

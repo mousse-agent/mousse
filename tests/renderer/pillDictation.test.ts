@@ -224,7 +224,7 @@ async function mount(platform?: string) {
   document.body.append(host)
   root = createRoot(host)
   await act(async () => {
-    stop = startPill(async () => [MOUSSE])
+    stop = startPill({ list: async () => [MOUSSE], remoteList: async () => ({ bots: [] }) })
     root.render(createElement(PillApp))
   })
   await settle()

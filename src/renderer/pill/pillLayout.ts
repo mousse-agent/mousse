@@ -1,4 +1,4 @@
-import { PILL_BEAD_SIZE, type PillContentBounds, type PillSize, type PillSizeRequest } from '../../shared/pill'
+import { PILL_BEAD_SIZE, PILL_FRAME_REACH, type PillContentBounds, type PillSize, type PillSizeRequest } from '../../shared/pill'
 
 /**
  * The pill's geometry in CSS pixels. `PILL_BEAD_SIZE` is the bead's square in the window (48, 56 or 64): the drawn bead
@@ -38,9 +38,15 @@ export function capsuleWidth(size: PillSize, modeButtons: number): number {
   return beadDiameter(size) + ARROW_WIDTH + buttons * (BUTTON_SIZE + BUTTON_GAP) + CAPSULE_END_PAD
 }
 
-/** The bot list: one row per bot, and a separator between the owner's bots and the built-in ones when both are listed. */
+/** The tallest menu the window's frame holds beside the bead. */
+export const BOT_MENU_MAX_HEIGHT = PILL_FRAME_REACH.y - MENU_GAP - BEAD_INSET
+
+/**
+ * The bot list: one row per bot, and a separator between its groups (the owner's bots, the built-in ones, those of other
+ * computers). A list taller than `BOT_MENU_MAX_HEIGHT` scrolls.
+ */
 export function botMenuHeight(rows: number, separators: number): number {
-  return MENU_FRAME + Math.max(rows, 1) * MENU_ROW + separators * MENU_SEPARATOR
+  return Math.min(MENU_FRAME + Math.max(rows, 1) * MENU_ROW + separators * MENU_SEPARATOR, BOT_MENU_MAX_HEIGHT)
 }
 
 /** More: the heading with the bot's face and name, Meeting notes…, Open Mousse, a separator, Hide the pill and Quit Mousse. */

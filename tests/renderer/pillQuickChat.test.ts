@@ -142,7 +142,7 @@ async function mount(options?: Parameters<typeof mockBridge>[0]) {
   document.body.append(host)
   root = createRoot(host)
   await act(async () => {
-    stop = startPill(bridge.listBots)
+    stop = startPill({ list: bridge.listBots, remoteList: async () => ({ bots: [] }) })
     root.render(createElement(PillApp))
   })
   await settle()

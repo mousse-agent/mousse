@@ -77,7 +77,9 @@ function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuS
   return {
     pill,
     set,
-    listBots: vi.fn(async () => bots),
+    // As the service: this computer's list, and the other computers' bots apart.
+    listBots: vi.fn(async () => bots.filter((entry) => !entry.lives)),
+    remoteList: vi.fn(async () => ({ bots: bots.filter((entry) => entry.lives) })),
     /** The daemon's bot list changes and says so. */
     changeBots: (next: BotSummary[]) => act(async () => {
       bots = next
@@ -101,7 +103,7 @@ async function mount(options?: Parameters<typeof mockDaemon>[0]) {
   document.body.append(host)
   root = createRoot(host)
   await act(async () => {
-    stop = startPill(daemon.listBots)
+    stop = startPill({ list: daemon.listBots, remoteList: daemon.remoteList })
     root.render(createElement(PillApp))
   })
   await settle()
