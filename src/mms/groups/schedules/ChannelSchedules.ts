@@ -11,6 +11,7 @@ import { computeNextRun } from '../../scheduled/computeNextRun'
 import type { ChannelRunResult, ScheduledChannelRunner, ScheduledJobService } from '../../scheduled/ScheduledJobService'
 import type { GroupService } from '../GroupService'
 import type { RollupNames, ScheduledRollups } from '../rollups/ScheduledRollups'
+import { readersOf } from '../tools/ChannelTools'
 
 export interface ChannelSchedulesDeps {
   groups: Pick<GroupService, 'call' | 'capabilities' | 'offersIn'>
@@ -482,14 +483,13 @@ export class ChannelSchedules implements ScheduledChannelRunner {
   }
 
   /**
-   * Throws unless everyone who reads `channel` may read each of `from` too, as may the owner of a bot in it, on whose
-   * computer that bot reads. False when the Group changed meanwhile, so that it is read again.
+   * Throws unless everyone who reads `channel` may read each of `from` too, as may the Group's owner and the owner of a bot
+   * in it, on whose computer that bot reads. False when the Group changed meanwhile, so that it is read again.
    */
   private async readable(info: GroupInfo, channel: ChannelInfo, from: string[], still: () => boolean): Promise<boolean> {
     const { groupId } = info
-    const ownerOf = new Map(info.bots.filter((bot) => !bot.inactive).map((bot) => [bot.botId, bot.ownerMemberId]))
-    const owners = channel.botIds.map((botId) => ownerOf.get(botId)).filter((one) => one !== undefined)
-    const readers = new Set([...channel.memberIds, ...owners])
+    // Its members, whoever owns the Group, and the owners of the bots there: in #general, every bot of the Group.
+    const readers = readersOf({ info, channel })
     for (const channelId of from) {
       const source = await this.deps.groups.call('groups.channels.info', { groupId, channelId }, undefined, false, { still }).catch((error: unknown) => {
         if (codeOf(error) === 'access_denied' || codeOf(error) === 'not_found') throw new Refused('ended', LOST_SOURCE)

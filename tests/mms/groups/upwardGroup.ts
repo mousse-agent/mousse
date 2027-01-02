@@ -11,7 +11,9 @@ type Said = { messageId: string; memberId: string; text: string }
 export class FakeGroup {
   revision = 5
   bots: { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: true }[] = [{ botId: BOT, name: 'Helper', ownerMemberId: BO, online: true }]
-  channels: Record<string, { name: string; memberIds: string[]; botIds: string[]; log: Said[] }> = {
+  /** Whoever owns the Group. */
+  owner = ME
+  channels: Record<string, { name: string; memberIds: string[]; botIds: string[]; log: Said[]; general?: true }> = {
     [LEAD]: { name: 'lead', memberIds: [ME, ANN], botIds: [], log: [] },
     [DESIGN]: { name: 'design', memberIds: [ME, ANN], botIds: [], log: [] },
     [SITE]: { name: 'site', memberIds: [ME, ANN, BO], botIds: [], log: [] }
@@ -49,11 +51,12 @@ export class FakeGroup {
       return {
         groupId: GROUP, revision, myMemberId: ME, role: 'owner', bots: structuredClone(this.bots),
         members: [{ memberId: ME, name: 'Mina' }, { memberId: ANN, name: 'Ann' }, { memberId: BO, name: 'Bo' }]
+          .map((one) => ({ ...one, role: one.memberId === this.owner ? 'owner' : 'member' }))
       }
     const channel = this.channels[input.channelId]
     if (!channel?.memberIds.includes(ME)) throw no('access_denied')
-    const { log, ...shown } = channel
-    if (method === 'groups.channels.info') return { groupId: GROUP, channelId: input.channelId, revision, isGeneral: false, adminsOnly: false, ...structuredClone(shown) }
+    const { log, general, ...shown } = channel
+    if (method === 'groups.channels.info') return { groupId: GROUP, channelId: input.channelId, revision, isGeneral: !!general, adminsOnly: false, ...structuredClone(shown) }
     if (method === 'groups.history') {
       const end = input.before === undefined ? log.length : Math.min(log.length, Number(BigInt(input.before) - 1n))
       const start = Math.max(0, end - 12)

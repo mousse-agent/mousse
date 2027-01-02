@@ -138,7 +138,9 @@ describe('who may read it', () => {
   const closed: [string, () => void][] = [
     ['a reader is not in a channel below', () => { group.channels[DESIGN]!.memberIds = [ME] }],
     ['a bot’s owner is not in a channel below', () => { group.channels[LEAD]!.botIds = [BOT] }],
-    ['its owner lost a channel below', () => { group.channels[DESIGN]!.memberIds = [ANN] }]
+    ['its owner lost a channel below', () => { group.channels[DESIGN]!.memberIds = [ANN] }],
+    ['the Group’s owner is not in a channel below', () => { group.owner = BO }],
+    ['a bot’s owner is not in a channel below, and the upper one is #general', () => { group.channels[LEAD]!.general = true }]
   ]
   it.each(closed)('gives nothing to a model or the channel when %s, and pauses', async (_, close) => {
     await due()
