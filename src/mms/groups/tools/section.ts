@@ -68,7 +68,7 @@ export function createToolsSection(deps: { tools: Pick<ChannelTools, 'add'>; cat
       }
     },
     lines: ({ tools }, names) => tools.map(({ bot, channel, serverName, tool }) => ({
-      text: `${names.bot(bot)} may use ${tool} of ${serverName} in #${names.channel(channel)} when another of your bots asks it, until somebody else can read that channel`,
+      text: `${names.bot(bot)} may use ${tool} of ${serverName} in #${names.channel(channel)} when another of your bots asks it, until somebody else can read that channel. This doesn’t work yet: such a question gets no tools`,
       grants: true as const
     })),
     // All of one bot at once, so it never has some of them.

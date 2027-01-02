@@ -504,7 +504,7 @@ the channel. Nothing is given by default, no bot can give one, and none is more 
   to whom must allow it too (`permit` with `tools`), checked again before each call, before each post and at **Send**.
   While that is missing, refused, waiting for a yes, or can't be read, it has none. Reporting lines are not wired yet, so for
   now such a turn gets none of these tools: what is set under **Tools** takes effect once they are.
-- **The Tools page** shows for the owner's own bot on this computer in a channel it is in, so what was given can be seen and removed there.
+- **The Tools page** shows for the owner's own bot on this computer in the channel it answers in (also #general), so what was given can be seen and removed there. It and the setup card say that a question from another bot gets none of these yet.
 - **Whose words it was asked in** decides, not whose account carried them. The Group says it of a bot's mention, and the ledger
   of handoffs of a message under the owner's name (`originOf`). Only a message known as the owner's own gets the owner's turn.
   One whose origin is not proven gets no tool at all. This is kept with the question, so it holds after a restart.

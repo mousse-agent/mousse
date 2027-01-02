@@ -75,6 +75,17 @@ it('gives the one tool that was picked, for what was shown, once the system conf
   expect(alert()).toBeUndefined()
 })
 
+it('says that another bot’s question gets none of these yet, and still lists them so they can be taken away', async () => {
+  await show()
+  const yet = 'This doesn’t work yet: when another of your bots asks, Scout gets none of these tools.'
+  expect(text()).toContain(yet)
+  expect(text()).not.toContain('can use these')
+  await add('Mail · search_mail')
+  expect(text()).toContain(yet)
+  await press('Remove search_mail of Mail')
+  expect(text()).toContain('None yet.')
+})
+
 it('gives nothing when the check is refused or cancelled, says so, and can be tried again', async () => {
   service.state.confirms = false
   await show()

@@ -224,7 +224,7 @@ it('names the server, the tool and the channel on the card as Mousse knows them,
   const proposal = { tools: [{ bot: 'lead', server: 'Mail', tool: 'read' }] }
   const part = section.read(proposal, plan)
   expect(section.read(proposal, plan)).toEqual(part)
-  expect(section.lines(part, names)).toEqual([{ text: expect.stringMatching(/Design may use read of Mail in #design .*until somebody else can read that channel/), grants: true }])
+  expect(section.lines(part, names)).toEqual([{ text: expect.stringMatching(/Design may use read of Mail in #design .*until somebody else can read that channel\. This doesn’t work yet: such a question gets no tools$/), grants: true }])
   // A tool that changed since makes another part, so the owner's yes does not cover it.
   listed = [{ ...READ, digest: 'c'.repeat(64) }]
   expect(section.read(proposal, plan)).not.toEqual(part)

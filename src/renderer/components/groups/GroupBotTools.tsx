@@ -80,9 +80,11 @@ export function GroupBotTools({ view, bot, onBack }: { view: GroupView; bot: Gro
   return (
     <AboutPage id="tools" title="Tools" onBack={onBack}>
       <p className="group-agent-note">
-        {bot.name} can use these in #{channel} when another of your bots asks it.
+        For {bot.name} in #{channel} when another of your bots asks it.
         {others.length ? ` What it finds is read by ${others.join(', ')} too.` : ''}
       </p>
+      {/* Such a turn gets none of them until the Group says who may ask for that (`permit` with `tools`). */}
+      <p className="group-agent-note">This doesn’t work yet: when another of your bots asks, {bot.name} gets none of these tools.</p>
       {error && <p role="alert" className="group-agent-note">{error}</p>}
       {!listed && !error && <DelayedLoader label="Loading tools" />}
       {changed && (
