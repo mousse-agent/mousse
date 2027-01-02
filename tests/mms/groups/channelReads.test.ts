@@ -265,6 +265,15 @@ describe('What a bot is given of other channels', () => {
     expect(await words(reads)).toMatchObject({ carries: true, others: false, text: expect.not.stringContaining('growth') })
   })
 
+  it("takes handoff work or results under the owner's name for others' words", async () => {
+    const reads = await approved({ channelIds: [GROWTH] })
+    expect(await words(reads)).toMatchObject({ others: false, people: false })
+    for (const text of [`Make a page\n\n(Handoff ${id('9')})`, `It is made\n\n(Handoff result ${id('8')})`]) {
+      at.rows.set(GROWTH, [{ memberId: ME, text: 'my own note' }, { memberId: ME, text }])
+      expect(await words(reads)).toMatchObject({ others: true, people: true })
+    }
+  })
+
   it('says when older messages were left out', async () => {
     at.rows.set(DESIGN, Array.from({ length: 25 }, (_, i) => ({ memberId: ANN, text: 'm' + (i + 1) })))
     const reads = await approved({ channelIds: [DESIGN] })

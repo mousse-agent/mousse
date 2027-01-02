@@ -10,6 +10,7 @@ import { refusal } from '../bots/responderWire'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import { CONTROL } from '../rollups/ChannelRollups'
 import { isScheduledSummary } from '../rollups/summaryFormat'
+import { isHandoffText } from '../handoffs/words'
 import { AccessStore, type Approvals, type Approved } from './accessStore'
 
 export interface ChannelReadsDeps {
@@ -155,10 +156,12 @@ export class ChannelReads {
     const read: ReadElsewhere[] = []
     for (const channelId of open) {
       const { messages, older } = await this.newest(groupId, channelId, seen.info, botId, Math.floor(MAX_BYTES / open.length), guard)
+      // Under the owner's name, a scheduled summary holds what others said, and work between channels a bot's words.
+      const notOwners = (text: string) => isScheduledSummary(text) || isHandoffText(text)
       others ||= messages.some(({ message }) => message.botId ? message.botId !== botId
-        : message.memberId !== reader.memberId || isScheduledSummary(message.text))
+        : message.memberId !== reader.memberId || notOwners(message.text))
       people ||= messages.some(({ message }) => message.botId ? !mine.has(message.botId)
-        : message.memberId !== reader.memberId || isScheduledSummary(message.text))
+        : message.memberId !== reader.memberId || notOwners(message.text))
       read.push(...messages.map(({ message }): ReadElsewhere => [channelId, message.messageId, message.version]))
       parts.push(JSON.stringify({ channel: seen.channels.get(channelId)!.name, messages: messages.length, ...(older ? { older: true } : {}) }), ...messages.map(({ line }) => line))
     }
