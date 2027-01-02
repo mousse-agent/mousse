@@ -619,7 +619,10 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
   channel (every channel only with the owner's approved reads, while they work), the owner's bots already in that Group, and
   earlier steps by their state, not their words.
 - A bot the card says **stays as it is** is never added back: if it left after the yes, that step stops as not there any more.
-- A channel renamed after the yes stops the setup, and the card shows the new name to agree to again.
+- From inside, a proposal treats only those channels as there. A new channel named like one it can't see is taken like a free
+  name, and one named by the ID of a channel it can't see is not found. The owner's yes then refuses that card, without naming it.
+- A channel, or a Group that was there before, renamed after the yes stops the setup, also at **Try again**, and the card
+  shows the new name to agree to again.
 - Check-in words, and names of people on the card, must be plain text: no invisible, direction, control or line-breaking marks.
 - **Stop here** takes nothing back: what was made stays, and is changed or removed in the Group as usual.
 - Work that a bot hands to another channel is not part of a plan yet (`SECTIONS_OFF` in `src/mms/groups/setup/sections.ts`).
