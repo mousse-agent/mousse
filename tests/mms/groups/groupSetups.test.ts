@@ -673,6 +673,44 @@ describe('the bot that makes a Group', () => {
     expect(JSON.stringify(await setups.forBot('lead', { groupId: GROUP, by: MADE, still: () => true }))).not.toContain('Secret family')
   })
 
+  describe('what it reads of its setups from inside its Group', () => {
+    const [SECRET, EXEC] = [hex(150), hex(151)]
+    beforeEach(() => {
+      world.exists = true
+      world.channels.push({ channelId: SECRET, name: 'Secret plans', isGeneral: false, memberIds: [ME], botIds: [] }, { channelId: EXEC, name: 'exec', isGeneral: false, memberIds: [ME], botIds: [] })
+      world.bots.push({ botId: MADE, mousseBotId: 'lead', channelId: EXEC, to: [] })
+      const call = world.groups.call
+      world.groups.call = async (method: string, input: any) => method !== 'groups.list' ? call(method, input) : {
+        groups: [{ groupId: GROUP, name: 'Acme', role: 'owner', membersCanAddChannels: true, channels: world.channels.map(({ channelId, name, isGeneral }) => ({ channelId, name, isGeneral })) }]
+      }
+    })
+    const inside = async () => JSON.stringify(await setups.forBot('lead', { groupId: GROUP, by: MADE, still: () => true }))
+
+    it('names only its own channel, #general and the bots there, and no words of earlier steps', async () => {
+      // Proposed from its private chat: its steps name the private channel and the owner's other bot.
+      await setups.propose('lead', plan({ group: { groupId: GROUP }, channels: [{ key: 's', name: 's', channelId: SECRET }, { key: 'd', name: 'd' }], bots: [{ key: 'iris', mousseBotId: 'design', channel: 'd', about: '' }] }))
+      expect(JSON.stringify(await setups.forBot('lead'))).toContain('Secret plans')
+      const told = await inside()
+      for (const word of ['Secret plans', 'Iris', SECRET]) expect(told).not.toContain(word)
+      for (const word of ['exec', 'general', 'Atlas', '"channel:s"']) expect(told).toContain(word)
+    })
+
+    it('names no channel but #general once it left its own, and every one only while its owner let it read them and that works', async () => {
+      world.bots = []
+      expect(JSON.parse(await inside()).groups[0].channels).toEqual([{ channelId: GENERAL, name: 'general', general: true }])
+      world.bots.push({ botId: MADE, mousseBotId: 'lead', channelId: EXEC, to: [] })
+      creators = { ...creators!, check: async (_group, botId) => (botId === MADE ? { version: 1, still: () => holds, reads: true as const } : undefined) }
+      start()
+      // Its owner let it, but reads can't work in that Group now.
+      expect(await inside()).not.toContain('Secret plans')
+      offers = { reads: true, sums: false, work: false }
+      expect(await inside()).toContain('Secret plans')
+      // The say ended: it reads nothing there any more.
+      holds = false
+      await expect(inside()).rejects.toThrow('Only the bot that made')
+    })
+  })
+
   it('gets none in a Group that was there before, or that it isn’t in, and can’t name another bot for it', async () => {
     expect(say(await setups.propose('lead', plan({ bots: [{ key: 'design', mousseBotId: 'design', channel: 'design', about: '' }] })))).toBe(false)
     expect((await agree()).state).toBe('done')
