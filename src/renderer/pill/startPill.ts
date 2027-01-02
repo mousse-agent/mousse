@@ -1,4 +1,5 @@
 import type { BotSummary } from '../../shared/bots/personal/chat'
+import { isQualifiedId } from '../../shared/threadRef'
 import type { PersonalBotsClient } from '../services/personalBotsClient'
 import type { MousseSettings } from '../../shared/settings'
 import { applyAppearance } from '../hooks/useTheme'
@@ -56,7 +57,11 @@ export function startPill(botsClient: Pick<PersonalBotsClient, 'list' | 'remoteL
     usePillStore.getState().applySettings(settings)
     // A bot picked elsewhere that is not listed here yet, such as one of a computer that just connected.
     const botId = settings.pill?.botId ?? null
-    if (botId && botId !== chosen && !usePillStore.getState().bots.some((bot) => bot.id === botId)) void readBots()
+    if (botId && botId !== chosen && !usePillStore.getState().bots.some((bot) => bot.id === botId)) {
+      // Until the read answers, a bot of another computer is not known to be gone: no other bot answers for it.
+      if (isQualifiedId(botId)) usePillStore.setState({ elsewhereUnread: true })
+      void readBots()
+    }
     chosen = botId
     if (!sizing) {
       sizing = true
