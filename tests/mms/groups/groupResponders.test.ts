@@ -2037,6 +2037,12 @@ describe('the bot that made the Group', () => {
     for (const one of running) one.wake()
     await settled()
   }
+  /** Its owner approves that it reads #general, as for any bot. */
+  const approveGeneral = async (botId: string) => {
+    await reads!.approve({ account: 'acc1', groupId: GROUP, memberId: ME, botId, channelId: HELP, channelIds: [GENERAL], also: [], opId: 'read' }, () => true)
+    for (const one of running) one.permissionsChanged(GROUP)
+    await settled()
+  }
 
   it("reads what its owner can for their own question, without the owner's tools, and posts at the revision it was checked at", async () => {
     const { botId, asked } = await maker()
@@ -2168,10 +2174,12 @@ describe('the bot that made the Group', () => {
     let pin: string
     let stands: boolean
     let told: boolean
-    async function goesOn() {
+    /** `approved`: its owner also approved that it reads #general. Its say over the Group gives a result nothing of it. */
+    async function goesOn(approved = true) {
       pin = 'chain-1'
       stands = told = true
       const it = await maker()
+      if (approved) await approveGeneral(it.botId)
       Object.assign(handoffs!, {
         originOf: () => ({ kind: 'unknown' }),
         continues: ({ text }: { text: string }) => {
@@ -2280,15 +2288,17 @@ describe('the bot that made the Group', () => {
       expect(startedBy(botId)).toEqual([made.own, made.hers])
     })
 
-    it("reads the channels its owner can, with none of their tools, and posts once at the revision it was checked at", async () => {
-      const { botId, asked } = await goesOn()
+    it.each([true, false])("reads only what was approved for a result, as any bot, with none of its owner's tools (approved: %s)", async (approved) => {
+      const { botId, asked } = await goesOn(approved)
       group.mention(botId, ME, 'results')
       await settled()
       await online()
       expect(asked).toEqual([])
-      expect(given()).toContain('secret')
-      expect(group.texts()).toEqual(['it is secret'])
-      expect(group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)).toEqual([String(group.revision)])
+      expect(given()).toContain('results')
+      expect(given().includes('secret')).toBe(approved)
+      expect(group.texts()).toEqual([approved ? 'it is secret' : 'hello'])
+      // What was read elsewhere goes out at the revision it was checked at.
+      if (approved) expect(group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)).toEqual([String(group.revision)])
     })
 
     it.each<[string, string, () => void]>([
@@ -2389,10 +2399,12 @@ describe('the bot that made the Group', () => {
     const replies = () => group.texts().filter((text) => text === 'it is secret')
     const results = () => requests.filter(({ text }) => text.includes('(Handoff result '))
     /** Up to the reply to the result, which waits as the Group can't be reached. */
-    async function waits() {
+    /** `approved`: its owner also approved that it reads #general, which alone gives the result anything of it. */
+    async function waits(approved = true) {
       scheduled = true
       handoffs = real = ledgerHere()
       const it = await maker(async () => `[HAND OFF <@${WORKER.botId}>]\nMake a page\n[END HAND OFF]`)
+      if (approved) await approveGeneral(it.botId)
       group.bots.set(WORKER.botId, 'Worker')
       group.changed()
       await running.at(-1)!.admitted({
@@ -2428,7 +2440,21 @@ describe('the bot that made the Group', () => {
     }
     afterEach(() => real.stop())
 
-    it.each([false, true])('reads all its owner can for the result, and says it once (restarted: %s)', async (restarted) => {
+    it('reads nothing of other channels for the result where none was approved, though its owner’s say covers reading', async () => {
+      const it = await waits(false)
+      expect(it.asked.map(({ begun }) => begun?.by)).toEqual(['owner'])
+      // The owner's scheduled words read every channel; what another bot says of its work does not.
+      expect(it.asked[0]!.given!.text).toContain('secret')
+      expect(results()).toHaveLength(1)
+      expect(results()[0]!.text).toContain('The page is made')
+      expect(results()[0]!.text).not.toContain('secret')
+      await online()
+      await online()
+      expect(replies()).toEqual([])
+      expect(group.texts()).toContain('hello')
+    })
+
+    it.each([false, true])('reads what was approved for the result, and says it once (restarted: %s)', async (restarted) => {
       const it = await waits()
       expect(it.asked.map(({ begun }) => begun?.by)).toEqual(['owner'])
       expect(results()).toHaveLength(1)

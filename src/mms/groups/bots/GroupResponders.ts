@@ -1318,10 +1318,13 @@ export class GroupResponders {
       const asks = (!passedOn || !!chain) && (await this.asks())
       if (!still()) continue
       const live = () => still() && (!creator || creator.still()) && (!chain || chain.still())
-      // Only where its owner's yes covered reading: else it reads what was approved, as any bot.
-      const asCreator = (grant: string) => (creator?.reads ? operation('elsewhere', grant, 'creator', String(creator.version), ...(chain ? ['continued', chain.pin] : [])) : undefined)
+      // Only where its owner's yes covered reading, and only for their own words: else, as when it goes on with what another
+      // bot said, it reads what was approved, as any bot.
+      const everyChannel = creator?.reads && !chain ? creator : undefined
+      const asCreator = (grant: string) => (everyChannel ? operation('elsewhere', grant, 'creator', String(everyChannel.version)) : undefined)
       const checkedAs = (grant: string) => {
-        const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant))
+        const kept = asCreator(grant)
+        const as = carries(grant) || (!!old && kept !== undefined && old.proof?.grant === kept)
         if (untold && old && !as && old.proof?.grant !== grant) throw refusal('cannot_check')
         return as
       }
@@ -1374,7 +1377,7 @@ export class GroupResponders {
         run.kept = { ...run.kept, instanceId, model }
         return {
           still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant),
-          began, creator: creator?.reads && { memberId: hostId, channelId, still: creator.still }, guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
+          began, creator: everyChannel && { memberId: hostId, channelId, still: everyChannel.still }, guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
           alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
         }
       }
