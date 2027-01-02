@@ -41,6 +41,8 @@ let creator: { account: string; creator?: { botId: string; since: number; reads?
 let reading: boolean
 /** Holds the answer to the next list back. */
 let hold: Promise<void> | undefined
+/** The list fails with this code while it is set. */
+let refuse: string | undefined
 
 const start = () => (service = new ChannelReads({
   owner: () => 'local', root: join(folder, 'access'), codec: () => vault,
@@ -88,6 +90,7 @@ beforeEach(async () => {
   vault = osVault()
   online = true
   hold = undefined
+  refuse = undefined
   creator = undefined
   reading = true
   start()
@@ -96,6 +99,7 @@ beforeEach(async () => {
     platformRequest: {
       request: async (method: string, input: never) => {
         if (method === 'groups.access.list') {
+          if (refuse) throw Object.assign(new Error(), { code: refuse })
           const answer = toNames(service.list(idOf((input as { groupId: string }).groupId)))
           const wait = hold
           hold = undefined
@@ -157,6 +161,42 @@ it('says when a Stop could not be saved, though it holds already', async () => {
   // Now it holds after a restart too.
   start()
   expect(service.list(idOf('atlas')).bots).toEqual([])
+})
+
+it('says when what is kept can’t be opened instead of hiding it, and shows it again after Try again', async () => {
+  refuse = 'unprotected'
+  await open()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Can’t open what your bots may read of other channels')
+  expect(button()).toBeNull()
+  // Still not readable: it keeps saying so.
+  const retry = () => [...host.querySelectorAll('button')].find((one) => one.textContent === 'Try again')!
+  await act(async () => retry().click())
+  await settle()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Can’t open')
+  refuse = undefined
+  await act(async () => retry().click())
+  await settle()
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect(button()).not.toBeNull()
+  // Shown, then not readable on the next read: that is said too, not left out.
+  refuse = 'storage_unavailable'
+  await reopen()
+  expect(button()).toBeNull()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Can’t open')
+})
+
+it('says nothing of reads across channels with a service that keeps none, or while the list is refused for now', async () => {
+  for (const code of ['method_not_available', 'unavailable']) {
+    refuse = code
+    await reopen()
+    expect(row()).toBe(false)
+  }
+  // Readable again with the next change: it shows by itself.
+  refuse = undefined
+  await act(async () => useGroupsStore.setState({ online: false }))
+  await act(async () => useGroupsStore.setState({ online: true }))
+  await settle()
+  expect(button()).not.toBeNull()
 })
 
 it('shows a new approval after a Stop, and stops that one too', async () => {

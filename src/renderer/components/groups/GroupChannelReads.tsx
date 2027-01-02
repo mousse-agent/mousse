@@ -7,6 +7,8 @@ import { whoRow } from './GroupFace'
 import { openInGroup } from './groupSection'
 
 type Calls = GroupAccessCalls & GroupCreatorCalls
+/** What this computer keeps of them can't be opened (`accessStore`): those bots don't answer, which the owner is told. */
+const UNOPENED = new Set<unknown>(['unprotected', 'storage_unavailable'])
 const request = <M extends keyof Calls>(method: M, input: Calls[M][0]) =>
   window.mousse.platformRequest.request(method as never, input as never) as Promise<Calls[M][1]>
 
@@ -23,6 +25,8 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
   const [busy, setBusy] = useState(false)
   /** The one whose Stop holds but could not be saved: its row is gone already, and it would come back with a restart. */
   const [failed, setFailed] = useState<{ botId: string; from: string } | null>(null)
+  /** The Group whose kept reads can't be opened: that is said, rather than that none of the person's bots read elsewhere. */
+  const [unread, setUnread] = useState<string | null>(null)
   const shown = useRef<string | null>(groupId)
   const asks = useRef(0)
   const load = useCallback(async () => {
@@ -35,10 +39,14 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
         // A service from before this, or what can't be read: no bot has it then.
         request('groups.creator.read', { groupId }).catch(() => undefined)
       ])
-      if (latest()) setRead({ groupId, ...listed, creator: made?.account === listed.account && made.creator?.reads ? made.creator.botId : undefined })
-    } catch {
-      // Not known: nothing is said rather than that there are none.
-      if (latest()) setRead(undefined)
+      if (!latest()) return
+      setRead({ groupId, ...listed, creator: made?.account === listed.account && made.creator?.reads ? made.creator.botId : undefined })
+      setUnread(null)
+    } catch (error) {
+      if (!latest()) return
+      setRead(undefined)
+      // Otherwise not known for now (offline, signed out, the window changed): it is read again with the next change.
+      setUnread(UNOPENED.has((error as { code?: unknown } | null)?.code) ? groupId : null)
     }
   }, [groupId])
   useEffect(() => {
@@ -50,7 +58,15 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
     }
   }, [groupId, channelId, revision, online, load])
 
-  if (read?.groupId !== groupId) return null
+  if (read?.groupId !== groupId)
+    return unread === groupId ? (
+      <SettingsGroup title="Reads across channels">
+        <p role="alert">
+          Can’t open what your bots may read of other channels on this computer. Any that may read some don’t answer until it opens.{' '}
+          <button type="button" className="settings-btn" onClick={() => void load()}>Try again</button>
+        </p>
+      </SettingsGroup>
+    ) : null
   const rows = read.bots.flatMap((bot) => bot.reads
     .filter((one) => bot.channelId === channelId || one.channelId === channelId)
     .map((one) => ({ bot, ...one })))
