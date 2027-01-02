@@ -64,8 +64,10 @@ export interface PillState {
   hovered: boolean
   menu: PillMenu | null
   look: PillLook
-  /** This profile's bots on this computer (`pillBotsOf`). */
+  /** This computer's bots and those of the owner's other computers (`readPillBots`). */
   bots: PillBot[]
+  /** The other computers' bots could not be listed just now (`PillBotList.elsewhereUnread`). */
+  elsewhereUnread: boolean
   /**
    * The window's fixed frame, as main last returned it: its size and the bead's spot in it, in CSS pixels. Hover, menus,
    * toasts and modes never change it; only the bead's size, the page's zoom and a drag to a screen's edge do.
@@ -83,7 +85,7 @@ export interface PillState {
   /** Opens a menu, or closes it with null or when it is already open. */
   toggleMenu(menu: PillMenu | null): void
   applySettings(settings: MousseSettings): void
-  setBots(bots: PillBot[]): void
+  setBots(bots: PillBot[], elsewhereUnread?: boolean): void
   /** Writes `settings.pill.botId` through the daemon (rule 1); the bead shows the bot at once. */
   chooseBot(bot: PillBot): Promise<void>
 }
@@ -98,7 +100,7 @@ export function pillLookOf(settings: MousseSettings | undefined): PillLook {
   }
 }
 
-function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' | 'look' | 'bots' | 'frame' | 'panel'> {
+function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' | 'look' | 'bots' | 'elsewhereUnread' | 'frame' | 'panel'> {
   const look = pillLookOf(undefined)
   const box = beadBox(look.size)
   return {
@@ -108,6 +110,7 @@ function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' |
     menu: null,
     look,
     bots: [],
+    elsewhereUnread: false,
     frame: { width: box, height: box, beadX: 0, beadY: 0 },
     panel: { composerHeight: composerMinHeight(look.size), toastHeight: 0, cardHeight: 0 }
   }
@@ -144,7 +147,7 @@ export const usePillStore = create<PillState>()((set, get) => ({
   },
   toggleMenu: (menu) => set((state) => ({ menu: menu === null || state.menu === menu ? null : menu })),
   applySettings: (settings) => set({ look: pillLookOf(settings) }),
-  setBots: (bots) => set({ bots }),
+  setBots: (bots, elsewhereUnread = false) => set({ bots, elsewhereUnread }),
   async chooseBot(bot) {
     const before = get().look.botId
     const botId = botIdToStore(bot)
@@ -168,8 +171,9 @@ export function resetPillStore(): void {
 /** The open menu's height: the bot list grows with the bots. */
 export function pillMenuHeight(state: Pick<PillState, 'menu' | 'bots'>): number {
   if (state.menu === 'more') return moreMenuHeight()
-  const { own, builtIn } = botListGroups(state.bots)
-  return botMenuHeight(state.bots.length, own.length > 0 && builtIn.length > 0 ? 1 : 0)
+  const { own, builtIn, elsewhere } = botListGroups(state.bots)
+  const groups = [own, builtIn, elsewhere].filter((group) => group.length > 0).length
+  return botMenuHeight(state.bots.length, Math.max(groups - 1, 0))
 }
 
 /** The room the pill's current state needs around the bead, which the page lays out inside the frame (`pillLayoutIn`). */

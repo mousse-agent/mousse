@@ -17,6 +17,7 @@ import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import type { PillShortcutStatus } from '../../src/shared/pill'
 import type { MousseSettingsUpdate } from '../../src/shared/settings'
 import { PillSettings, STOP_RECORDING_FIRST } from '../../src/renderer/components/settings/PillSettings'
+import type { PersonalBotsClient } from '../../src/renderer/services/personalBotsClient'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 
 vi.mock('../../src/renderer/components/bots/face/BotFace', () => ({ BotFace: () => null }))
@@ -36,6 +37,7 @@ describe('Settings › Pill', () => {
   let home: string
   let store: SettingsStore
   let bots: BotSummary[]
+  let remoteList: PersonalBotsClient['remoteList']
   let status: PillShortcutStatus
   let statusListeners: Array<(next: PillShortcutStatus) => void>
   let botListeners: Array<() => void>
@@ -50,6 +52,7 @@ describe('Settings › Pill', () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-pill-settings-'))
     store = new SettingsStore(MousseConfigStore.loadProfile(home))
     bots = []
+    remoteList = async () => ({ bots: bots.filter((entry) => entry.lives) })
     status = { waylandFallback: false, bindings: {} }
     statusListeners = []
     botListeners = []
@@ -101,7 +104,11 @@ describe('Settings › Pill', () => {
         store.set(asSettingsPartial(partial) as MousseSettingsUpdate)
         draw()
       },
-      listBots: async () => bots
+      // As the service: this computer's list, and the other computers' bots apart.
+      botsClient: {
+        list: async () => bots.filter((entry) => !entry.lives),
+        remoteList: () => remoteList()
+      }
     }))
     await act(async () => draw())
   }
@@ -140,5 +147,58 @@ describe('Settings › Pill', () => {
     await act(async () => { answers[0]!(true) })
     await click(toggle('Show the pill'))
     expect(store.get().pill?.enabled).toBe(false)
+  })
+
+  describe('bots of other computers', () => {
+    const NODE = 'nod_bbbbbbbbbbbbbbbbbbbbbbbbbb'
+    const lives = { node: NODE, name: 'Studio Mac' }
+    const SCOUT = bot(`${NODE}:bot-scout`, 'Scout', { lives })
+    const THEIR_MOUSSE = bot(`${NODE}:bot-mousse`, 'Voice bot', { builtIn: 'mousse', lives: { ...lives, offline: true } })
+    const shown = () => combobox('Bot for the pill').textContent
+    const changed = () => act(async () => { for (const listener of botListeners) listener() })
+
+    it('are offered with their computer, offline ones said so, and stored by their own id', async () => {
+      bots = [MOUSSE_BOT, SCOUT, THEIR_MOUSSE]
+      await show()
+      await click(combobox('Bot for the pill'))
+      const options = [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)
+      expect(options).toEqual(['Voice botThe default', 'ScoutStudio Mac', 'Voice botStudio MacOffline'])
+      await click(combobox('Bot for the pill'))
+
+      await pick('Bot for the pill', 'ScoutStudio Mac')
+      expect(store.get().pill?.botId).toBe(SCOUT.id)
+      // Another computer's Voice bot is not this computer's default.
+      await pick('Bot for the pill', 'Voice botStudio Mac')
+      expect(store.get().pill?.botId).toBe(THEIR_MOUSSE.id)
+    })
+
+    it('does not show Voice bot for a chosen one while those computers can’t be listed', async () => {
+      store.set({ pill: { botId: SCOUT.id } })
+      bots = [MOUSSE_BOT, SCOUT]
+      remoteList = async () => ({ bots: [], unavailable: true })
+      await show()
+      expect(shown()).toContain('Bot on another computer')
+
+      remoteList = async () => ({ bots: [SCOUT] })
+      await changed()
+      expect(shown()).toContain('Scout')
+      // Listed without it (deleted, or this computer lost access): Voice bot, as for a deleted bot of this computer.
+      remoteList = async () => ({ bots: [] })
+      await changed()
+      expect(row('Bot for the pill').textContent).toContain('Voice bot, the default.')
+    })
+
+    it('keeps the latest list when reads overlap', async () => {
+      store.set({ pill: { botId: SCOUT.id } })
+      bots = [MOUSSE_BOT]
+      await show()
+      const answers: Array<(listed: BotSummary[]) => void> = []
+      remoteList = () => new Promise((resolve) => { answers.push((listed) => resolve({ bots: listed })) })
+      await changed()
+      await changed()
+      await act(async () => { answers[1]!([SCOUT]) })
+      await act(async () => { answers[0]!([]) })
+      expect(shown()).toContain('Scout')
+    })
   })
 })

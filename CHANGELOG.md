@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The pill can now be a bot from your other computers too: pick it in Settings or in the pill's bot list, then talk or type to it.
 - Agents and bots can now see an applet they made as you left it. Play the sudoku, ask for help, and they look at your board first.
 - An applet you use on your phone goes on where you left it on the computer, and the other way round.
 - When an agent checks how its applet looks before giving it to you, it now gets the picture. On some Linux computers none came.

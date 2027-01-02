@@ -4,8 +4,10 @@ import type { ShortcutOverrides } from '../../../shared/commands'
 import { DEFAULT_BOT_LOOK, type BotLook } from '../../../shared/bots/personal/look'
 import { DEFAULT_PILL_SETTINGS, type PillSettings as PillSettingsValue, type PillSize } from '../../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
+import { isQualifiedId } from '../../../shared/threadRef'
 import { Bot, Mic, Monitor, NotebookPen, Palette } from '../../lib/icons'
-import { createPersonalBotsClient } from '../../services/personalBotsClient'
+import { readPillBots, type PillBotList } from '../../pill/pillBots'
+import { createPersonalBotsClient, type PersonalBotsClient } from '../../services/personalBotsClient'
 import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { Select, type SelectOption } from '../ui/Select'
@@ -49,23 +51,31 @@ const MOUSSE = ''
 /** Voice bot's face before it is made: the service makes it the first time the pill is turned on. */
 const MOUSSE_LOOK: BotLook = { ...DEFAULT_BOT_LOOK, kind: 'mousse' }
 
-export type PillBotChoice = { value: string; name: string; look: BotLook; builtIn: boolean }
+/** `computer`: the other computer a bot lives on. */
+export type PillBotChoice = { value: string; name: string; look: BotLook; builtIn: boolean; computer?: { name: string; offline?: true } }
 
 /**
- * The bots the pill can wear (rule 2): this profile's bots on this computer, the owner's first, then the built-in
- * ones with Voice bot always among them. A bot of another computer carries `lives` and is left out.
+ * The bots the pill can wear (rule 2): this computer's bots, the owner's first, then the built-in ones with Voice bot
+ * always among them, then the bots of the owner's other computers, the owner's first there too.
  */
 export function pillBotChoices(bots: readonly BotSummary[]): PillBotChoice[] {
   const here = bots.filter((bot) => !bot.lives)
+  const there = bots.filter((bot) => bot.lives)
   const mousse = here.find((bot) => bot.builtIn === 'mousse')
+  const choice = (bot: BotSummary): PillBotChoice => ({
+    value: bot.id, name: bot.name, look: bot.look, builtIn: Boolean(bot.builtIn),
+    ...(bot.lives ? { computer: { name: bot.lives.name, ...(bot.lives.offline ? { offline: true as const } : {}) } } : {})
+  })
   return [
-    ...here.filter((bot) => !bot.builtIn).map((bot) => ({ value: bot.id, name: bot.name, look: bot.look, builtIn: false })),
+    ...here.filter((bot) => !bot.builtIn).map(choice),
     { value: MOUSSE, name: mousse?.name ?? 'Voice bot', look: mousse?.look ?? MOUSSE_LOOK, builtIn: true },
-    ...here.filter((bot) => bot.builtIn && bot.builtIn !== 'mousse').map((bot) => ({ value: bot.id, name: bot.name, look: bot.look, builtIn: true }))
+    ...here.filter((bot) => bot.builtIn && bot.builtIn !== 'mousse').map(choice),
+    ...there.filter((bot) => !bot.builtIn).map(choice),
+    ...there.filter((bot) => bot.builtIn).map(choice)
   ]
 }
 
-/** The choice the pill shows: the stored bot while it is listed here, else Voice bot (unset or deleted). */
+/** The choice the pill shows: the stored bot while it is listed, else Voice bot (unset or deleted). */
 export function chosenPillBot(choices: readonly PillBotChoice[], botId: string | null | undefined): string {
   return botId && choices.some((choice) => choice.value === botId) ? botId : MOUSSE
 }
@@ -75,17 +85,27 @@ function BotChoiceLabel({ choice }: { choice: PillBotChoice }) {
     <span className="pill-bot-choice">
       <span className="pill-bot-face" aria-hidden="true"><BotFace look={choice.look} state="idle" size={16} view="head" still /></span>
       {choice.name}
+      {choice.computer && <span className="pill-bot-choice-computer">{choice.computer.name}</span>}
     </span>
   )
 }
 
-/** This profile's bots, read again whenever one changes. Null until the first read. */
-function useBots(listBots: () => Promise<BotSummary[]>): BotSummary[] | null {
-  const [bots, setBots] = useState<BotSummary[] | null>(null)
+/** The bots the pill can be (`readPillBots`), read again whenever one changes. Null until the first read. */
+function useBots(botsClient: Pick<PersonalBotsClient, 'list' | 'remoteList'> | undefined): PillBotList | null {
+  const [list, setList] = useState<PillBotList | null>(null)
   useEffect(() => {
+    const client = botsClient ?? createPersonalBotsClient(window.mousse.platformRequest)
     let live = true
+    // Reads can overlap when changes come close together: only the latest one's answer is kept.
+    let latest = 0
+    let known: BotSummary[] = []
     const read = () => {
-      listBots().then((next) => { if (live) setBots(next) }).catch(() => { if (live) setBots((current) => current ?? []) })
+      const mine = ++latest
+      readPillBots(client, known).then((next) => {
+        if (!live || mine !== latest) return
+        known = next.bots
+        setList(next)
+      }).catch(() => { if (live && mine === latest) setList((current) => current ?? { bots: [], elsewhereUnread: true }) })
     }
     read()
     const stop = window.mousse.personalBots?.onChanged(read)
@@ -93,8 +113,8 @@ function useBots(listBots: () => Promise<BotSummary[]>): BotSummary[] | null {
       live = false
       stop?.()
     }
-  }, [listBots])
-  return bots
+  }, [botsClient])
+  return list
 }
 
 const SIZES: ReadonlyArray<{ value: PillSize; label: string }> = [
@@ -156,8 +176,6 @@ function OpacitySlider({ value, onSave }: { value: number; onSave: (next: number
   )
 }
 
-const listProfileBots = () => createPersonalBotsClient(window.mousse.platformRequest).list()
-
 /**
  * Settings › Pill. Every control writes `settings.pill` through the service, which deep-merges the patch, so each
  * control sends only its own field. Main makes the pill window and registers the desktop shortcuts while
@@ -166,14 +184,14 @@ const listProfileBots = () => createPersonalBotsClient(window.mousse.platformReq
 export function PillSettings({
   settings,
   onUpdate,
-  listBots = listProfileBots
+  botsClient
 }: {
   settings: MousseSettings
   onUpdate: (partial: MousseSettingsUpdate) => Promise<void>
-  /** This profile's bots; the service's list by default. */
-  listBots?: () => Promise<BotSummary[]>
+  /** Where the bots are listed from; the service by default. */
+  botsClient?: Pick<PersonalBotsClient, 'list' | 'remoteList'>
 }) {
-  const bots = useBots(listBots)
+  const bots = useBots(botsClient)
   const recording = useMeetingRecording()
   const pill = settings.pill ?? {}
   const enabled = pill.enabled ?? DEFAULT_PILL_SETTINGS.enabled
@@ -208,27 +226,32 @@ export function PillSettings({
     save({ enabled: next })
   }
 
-  const choices = bots ? pillBotChoices(bots) : null
+  const choices = bots ? pillBotChoices(bots.bots) : null
+  // A chosen bot of another computer that can't be listed now is still the pill's: it is not shown as Voice bot.
+  if (choices && bots?.elsewhereUnread && isQualifiedId(pill.botId) && !choices.some((choice) => choice.value === pill.botId)) {
+    choices.push({ value: pill.botId, name: 'Bot on another computer', look: DEFAULT_BOT_LOOK, builtIn: false, computer: { name: 'Not reachable', offline: true } })
+  }
   const chosen = choices ? chosenPillBot(choices, pill.botId) : MOUSSE
   const botOptions: SelectOption[] = (choices ?? []).map((choice) => ({
     value: choice.value,
     label: <BotChoiceLabel choice={choice} />,
     textValue: choice.name,
-    ...(choice.value === MOUSSE ? { description: 'The default' } : {}),
-    ...(choice.builtIn ? { group: 'Built in' } : {})
+    ...(choice.value === MOUSSE ? { description: 'The default' } : choice.computer?.offline ? { description: 'Offline' } : {}),
+    ...(choice.computer ? { group: 'Other computers' } : choice.builtIn ? { group: 'Built in' } : {})
   }))
 
-  // New bot is offered while the owner has no bot of their own. The picker shows once they do, and whenever the pill
-  // wears a bot other than Voice bot (a built-in one such as Meeting notes), so the row names that bot and Voice bot is a
-  // choice away.
+  // New bot is offered while the owner has no bot of their own. The picker shows once they do, once another computer has
+  // a bot to pick, and whenever the pill wears a bot other than Voice bot (a built-in one such as Meeting notes), so the
+  // row names that bot and Voice bot is a choice away.
   const ownBots = Boolean(choices?.some((choice) => !choice.builtIn))
+  const elsewhere = Boolean(choices?.some((choice) => choice.computer))
   const newBot = <button type="button" className="settings-btn" onClick={() => useBotsStore.getState().openNewBot()}>New bot</button>
 
   return (
     <section id="pill" className="settings-section">
       {saveError && <p className="settings-error" role="alert">{saveError}</p>}
       <SettingsGroup title="Bot" icon={Bot}>
-        {choices && !ownBots && chosen === MOUSSE ? (
+        {choices && !ownBots && !elsewhere && chosen === MOUSSE ? (
           <SettingsRow
             title="Bot for the pill"
             anchor="pill-bot"

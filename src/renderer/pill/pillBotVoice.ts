@@ -20,6 +20,9 @@ export interface VoiceToastSink {
   fail(question: string, error: unknown): void
 }
 
+/** Counts the chats followed, so letting an earlier one go leaves the latest followed. */
+let following = 0
+
 export interface PillBotVoice {
   target: VoiceTarget
   /** Main stops forwarding the bot's chat to the pill. */
@@ -28,20 +31,32 @@ export interface PillBotVoice {
 
 /**
  * Opens the bot's chat in the pill, then returns its voice target. Its chat is read before the session follows it, so
- * the rows already there are history and never spoken.
+ * the rows already there are history and never spoken. A bot of another computer has its chat stream kept open there
+ * (`focusRemote`) until it is let go. Typed Quick chat with such a bot talks through it too (`pillBotChat.ts`).
+ * `wanted` says whether whoever asked still does: main follows one chat, so an opening that was given up while it
+ * loaded must not take the place of a newer one's.
  */
-export async function openPillBotVoice(botId: string, toast: VoiceToastSink): Promise<PillBotVoice> {
+export async function openPillBotVoice(botId: string, toast: VoiceToastSink, wanted: () => boolean): Promise<PillBotVoice> {
   const { profileId } = useAppStore.getState()
   useBotsStore.getState().activate(profileId)
   await useBotsStore.getState().refresh()
   const bot = useBotsStore.getState().bots.find((entry) => entry.id === botId)
-  if (!bot) throw new Error("Voice chat could not find the pill's bot. Try again in a moment.")
+  if (!bot) throw new Error("The pill's bot could not be found. Try again in a moment.")
+  if (!wanted()) throw new Error('The conversation was closed')
   // Followed before its chat is read: no row posted in between is missed.
+  const mine = ++following
   await window.mousse.pill.followBot({ botId, ...(bot.homeThreadId ? { homeThreadId: bot.homeThreadId } : {}) })
-  const release = () => void window.mousse.pill.followBot(null).catch(() => undefined)
+  if (bot.lives) useBotsStore.getState().focusRemote(botId, true)
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    if (bot.lives) useBotsStore.getState().focusRemote(botId, false)
+    if (mine === following) void window.mousse.pill.followBot(null).catch(() => undefined)
+  }
   try {
     await useBotsStore.getState().loadChat(botId)
-    if (!useBotsStore.getState().chats[botId]) throw new Error(`Voice chat could not open ${bot.name}'s chat.`)
+    if (!useBotsStore.getState().chats[botId]) throw new Error(`${bot.name}'s chat could not be opened.`)
   } catch (error) {
     release()
     throw error

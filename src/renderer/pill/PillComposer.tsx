@@ -31,7 +31,7 @@ export function PillComposer({ name, look, builtIn, signs, diameter, height, mir
   const setDraft = useQuickChatStore((state) => state.setDraft)
   const toast = useQuickChatStore((state) => state.toast)
   const creating = useQuickChatStore((state) => state.creating)
-  const botId = useQuickChatStore((state) => state.botId)
+  const botId = useQuickChatStore((state) => state.botId ?? state.chatBotId)
   // A reply still running for a bot the pill no longer shows is not this Quick chat's: Send starts the new bot's.
   const botChanged = usePillStore((pill) => quickChatBotChanged(botId, pill))
   const field = useRef<HTMLTextAreaElement>(null)

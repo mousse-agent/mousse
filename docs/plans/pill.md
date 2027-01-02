@@ -108,7 +108,8 @@ These are what the code must keep. Each slice lists inputs against the ones it t
 1. **The GUI stays a client.** Threads, bots, settings and meeting records live in the daemon. The pill window holds
    nothing another window needs.
 2. **One pill, one bot.** There is at most one pill window per running Mousse. It shows exactly one bot, which is a
-   bot of this profile on this computer. If that bot is deleted, the pill shows Mousse.
+   bot of this profile on this computer or of another of the owner's computers. If that bot is deleted, the pill shows
+   Mousse.
 3. **A Quick chat is an ordinary thread.** It is in No project, listed and searched like any thread, and can be
    continued from the main window. It is created by its first message, never before. Closing Quick chat never deletes
    or archives anything.
@@ -147,7 +148,7 @@ These are what the code must keep. Each slice lists inputs against the ones it t
 - **Platforms:** Windows, macOS, Linux (X11, and Wayland sessions through Xwayland, which is how the GUI already runs:
   `src/main/linuxRendering.ts:5-15`).
 - **Out of scope:** the pill on phones; joining meetings as a bot; telling speakers apart beyond "you" and "the
-  others"; starting Mousse at login; hold-to-talk; keeping meeting audio; a pill for a bot on another computer;
+  others"; starting Mousse at login; hold-to-talk; keeping meeting audio;
   speech models run on another computer (PR #2165) for voice chat.
 
 ## 2. What exists

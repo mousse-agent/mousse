@@ -58,7 +58,7 @@ export function startPillVoice(): void {
   // One microphone use at a time (rule 7): a meeting recording says so, and voice chat does not start.
   if (meetingHoldsPill('voice chat')) return
   const pill = usePillStore.getState()
-  const bot = currentPillBot(pill.bots, pill.look.botId)
+  const bot = currentPillBot(pill.bots, pill.look.botId, pill.elsewhereUnread)
   if (!bot) {
     usePillVoiceStore.setState({ notice: { text: "The pill's bot is not ready yet. Try again in a moment." } })
     return
@@ -88,7 +88,7 @@ export function startPillVoice(): void {
         stopWith({ text: MISSING_MODEL_TEXT[missing], openMousse: true })
         return
       }
-      const voice = await runtime.openPillVoiceTarget(bot.id)
+      const voice = await runtime.openPillVoiceTarget(bot.id, () => mine === generation)
       if (mine !== generation) {
         voice.release()
         return

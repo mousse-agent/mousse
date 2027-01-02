@@ -44,8 +44,8 @@ export function missingSpeechModel(): 'dictation' | 'read aloud' | null {
  * Voice chat's target: the pill's bot's own chat (`pillBotVoice.ts`). A spoken turn goes through the bot chat's Send
  * (rule 6), and the reply is read from that chat, so the main window's bot chat shows the whole conversation.
  */
-export function openPillVoiceTarget(botId: string): Promise<PillBotVoice> {
-  return openPillBotVoice(botId, voiceToast)
+export function openPillVoiceTarget(botId: string, wanted: () => boolean): Promise<PillBotVoice> {
+  return openPillBotVoice(botId, voiceToast, wanted)
 }
 
 /** Why voice chat could not start, in the app's words: without the prefix Electron adds to a main-process error. */
