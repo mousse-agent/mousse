@@ -442,7 +442,13 @@ function showError(question: string, error: string): void {
  * and closing lets the thread go. The thread keeps what it had; Open in Mousse shows it.
  */
 export function stopQuickChat(): void {
-  const { threadId, toast } = quick()
+  const { threadId, toast, chatBotId, creating } = quick()
+  // The bot's chat was still opening, so nothing was sent: the words go back into the composer.
+  if (chatBotId && creating) {
+    forgetThread()
+    if (toast && !quick().draft) useQuickChatStore.setState({ draft: toast.question })
+    return
+  }
   botChat?.chat.stop()
   if (threadId) void window.mousse.orchestrator.abort(threadId).catch(report('stop the run'))
   useQuickChatStore.setState({ unanswered: [] })
