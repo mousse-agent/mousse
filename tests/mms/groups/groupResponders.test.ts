@@ -1395,6 +1395,21 @@ describe('a question in the words of another bot of the owner', () => {
     expect(await responders.stillAlone(asked, { ...lent, byBot: hex(499) })).toBeUndefined()
   })
 
+  it("keeps a bot's words under the owner's name from a turn that has more than the web", async () => {
+    lend()
+    group.history = [
+      { channelId: HELP, memberId: ME, text: `BOTWORK do this\n\n(Handoff ${hex(950)})` },
+      { channelId: HELP, memberId: ME, text: `BOTRESULT it is done\n\n(Handoff result ${hex(951)})` },
+      { channelId: HELP, memberId: ME, text: 'MYWORD' }
+    ]
+    const { botId, asked } = await withTools(async () => 'done')
+    group.mention(botId, ME, 'mine')
+    await settled()
+    expect(asked[0]!.granted).toBeDefined()
+    expect(asked[0]!.given!.text).toContain('MYWORD')
+    expect(asked[0]!.given!.text).not.toMatch(/BOTWORK|BOTRESULT/)
+  })
+
   it("keeps other people's words from a turn that has more than the web", async () => {
     lend()
     group.history = [{ channelId: HELP, memberId: ANN, text: 'ANNWORD' }, { channelId: HELP, memberId: ME, text: 'MYWORD' }]

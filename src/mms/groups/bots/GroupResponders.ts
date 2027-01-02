@@ -8,7 +8,7 @@ import type { GroupQuestion } from '../../bots/activation/BotEngine'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import { filesDigest, questionWithFiles } from '../files/questionFiles'
 import type { ChannelHandoffs, HandoffPermit, HandoffQuestion } from '../handoffs/ChannelHandoffs'
-import { WRITING } from '../handoffs/words'
+import { isHandoffText, WRITING } from '../handoffs/words'
 import type { ChannelTools, ToolsBot } from '../tools/ChannelTools'
 import { askable, askNote, notAsked, tagsMany, written, type Asked as AsksBots } from './botAsks'
 import { EARLIER_UNREAD, earlierMessages, withEarlier, type Earlier } from './earlierMessages'
@@ -1684,8 +1684,8 @@ export class GroupResponders {
     try {
       return await earlierMessages({ groupId, channelId, before: sequence, ...(parentId ? { parentId } : {}) }, info, botId,
         (input) => this.deps.groups.call('groups.history', input, undefined, false, guard),
-        // A scheduled summary is posted as the owner's message, with what others said.
-        own ? (message) => (message.botId ? message.botId === botId : message.memberId === memberId && !isScheduledSummary(message.text)) : undefined)
+        // A scheduled summary is posted as the owner's message, with what others said, and work between channels with a bot's words.
+        own ? (message) => (message.botId ? message.botId === botId : message.memberId === memberId && !isScheduledSummary(message.text) && !isHandoffText(message.text)) : undefined)
     } catch (error) {
       run.unread = messageId
       console.warn('[groups] a bot answers without the earlier messages', { code: codeOf(error) ?? (error as Error)?.name })
