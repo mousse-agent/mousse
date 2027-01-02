@@ -1700,7 +1700,8 @@ export class GroupResponders {
     if (!reads || (!permit.creator && !reads.pin(groupId, botId))) return undefined
     if (run.unread === messageId) return ELSEWHERE_UNREAD
     try {
-      if (apart || !(await this.deps.guarded?.(groupId))) return ELSEWHERE_UNREAD
+      // Where an answer with them could not be held to who was checked, nothing of them is given, not even that they are there.
+      if (apart || !(await this.deps.guarded?.(groupId))) return undefined
       return await reads.words(groupId, botId, permit.info.revision, permit.still, permit.creator)
     } catch (error) {
       if (codeOf(error) === 'withdrawn' || !permit.still()) throw refusal('withdrawn')

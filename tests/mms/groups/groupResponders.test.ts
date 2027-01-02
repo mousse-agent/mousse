@@ -1905,10 +1905,11 @@ it('gives a bot nothing of other channels while the client can’t guard a post,
   guarded = false
   group.mention(botId, ME, 'one')
   await settled()
-  expect(asked[0]!.given!.text).not.toContain('secret')
+  // Nothing of them, not even that they could not be read.
+  expect(asked[0]!.given?.text ?? '').not.toMatch(/secret|other channels/)
   guarded = true
   group.guards = false
-  const given = () => asked.map((one) => [one.text, one.given!.text.includes('secret')])
+  const given = () => asked.map((one) => [one.text, one.given?.text.includes('secret') === true])
   group.mention(botId, ME, 'two')
   await settled()
   await settled()
@@ -1935,9 +1936,11 @@ describe('a question whose answer was refused, when the Group is away before it 
   /** Up to there. `next`: whether the bot was given words of the other channel, each time. */
   async function refused() {
     const next: boolean[] = []
+    const told: string[] = []
     const { botId, responders } = await withTools(async ({ given }) => {
       const secret = given?.text.includes('secret') === true
       next.push(secret)
+      told.push(given?.text ?? '')
       return secret ? 'it is secret' : 'hello'
     })
     await readsGeneral(botId, responders)
@@ -1952,7 +1955,7 @@ describe('a question whose answer was refused, when the Group is away before it 
     await settled()
     expect(next).toEqual([true])
     expect(group.count('groups.bots.reply')).toBe(1)
-    return { botId, responders, next }
+    return { botId, responders, next, told }
   }
 
   it.each([
@@ -1961,7 +1964,7 @@ describe('a question whose answer was refused, when the Group is away before it 
     ['Mousse started again with an updated server', true, true],
     ['its watch ended as the server was updated', false, true]
   ])('answers it once without other channels when %s', async (_, restarted, updated) => {
-    const { botId, responders, next } = await refused()
+    const { botId, responders, next, told } = await refused()
     group.before = () => undefined
     group.guards = updated
     if (restarted) {
@@ -1972,6 +1975,7 @@ describe('a question whose answer was refused, when the Group is away before it 
     await settled()
     await settled()
     expect(next.slice(1)).toEqual([false])
+    expect(told.slice(1).some((text) => text.includes('other channels'))).toBe(false)
     expect(group.texts()).toEqual(['hello'])
     if (!updated) return
     // Only that question stays without them.
