@@ -343,6 +343,28 @@ describe('the owner’s yes', () => {
     expect(one()).toMatchObject({ groupName: 'Renamed', state: 'proposed' })
   })
 
+  it('stops at a channel renamed after the yes, and goes on only with a yes to the card that names it now', async () => {
+    world.exists = true
+    await setups.propose('lead', plan({ group: { groupId: GROUP }, channels: [{ key: 'all', name: 'general', general: true }, { key: 'exec', name: 'exec' }], bots: [] }))
+    const { setupId, digest } = one()
+    // The yes reads the Group once; it is renamed at the next read, before the channel's step.
+    let reads = 0
+    world.before = (method) => { if (method === 'groups.info' && ++reads === 2) world.channels[0]!.name = 'everyone' }
+    await setups.approve({ setupId, digest })
+    const stopped = await settled()
+    expect(stopped.state).toBe('stopped')
+    expect(stopped.steps.find((step) => step.id === 'channel:all')).toMatchObject({ state: 'refused', reason: 'setup_changed' })
+    expect(JSON.stringify(stopped.lines)).toContain('#everyone')
+    expect(stopped.digest).not.toBe(digest)
+    expect(world.writes).toEqual([])
+    // Try again with the card as it was is no yes to this one.
+    await expect(setups.approve({ setupId, digest })).rejects.toMatchObject({ code: 'setup_changed' })
+    expect(world.writes).toEqual([])
+    await setups.approve({ setupId, digest: stopped.digest })
+    expect((await settled()).state).toBe('done')
+    expect(world.writes).toEqual(['groups.channels.create'])
+  })
+
   it('brings back no plan that another one replaced while the Group was read', async () => {
     world.exists = true
     const { setupId, digest } = await setups.propose('lead', plan({ group: { groupId: GROUP } }))

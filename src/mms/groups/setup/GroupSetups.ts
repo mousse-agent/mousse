@@ -655,6 +655,12 @@ export class GroupSetups {
       const info = await this.deps.groups.call('groups.info', { groupId })
       const there = info.channels.find((c) => (general ? c.isGeneral : c.channelId === channelId))
       if (!there) throw refusal('not_found')
+      // Renamed since the card was drawn, also after a yes: its owner reads the card again, with the name it has now.
+      const shown = run.kept.names[key]
+      if (shown !== undefined && shown !== there.name) {
+        this.note(run, { names: { ...run.kept.names, [key]: there.name } })
+        throw refusal(SETUP_CHANGED)
+      }
       this.note(run, { made: { ...run.kept.made, channels: { ...run.kept.made.channels, [key]: there.channelId } } })
       return
     }
