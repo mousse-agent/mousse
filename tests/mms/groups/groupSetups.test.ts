@@ -709,6 +709,34 @@ describe('the bot that makes a Group', () => {
       holds = false
       await expect(inside()).rejects.toThrow('Only the bot that made')
     })
+
+    it('proposes from inside without telling a channel it may not know of apart from a free name or a missing one', async () => {
+      const from = { groupId: GROUP, by: MADE, still: () => true }
+      const channel = (one: Record<string, unknown>) => plan({ group: { groupId: GROUP }, channels: [{ key: 'n', ...one }], bots: [] })
+      // What it may know of is refused by its name, as before.
+      await expect(setups.propose('lead', channel({ name: 'EXEC' }), from)).rejects.toThrow('has a channel "EXEC" already')
+      // By ID, one it may not know of reads as one that is not there, and its name is never on the card it gets back.
+      for (const channelId of [SECRET, hex(999)])
+        await expect(setups.propose('lead', channel({ name: 'x', channelId }), from)).rejects.toThrow('The channel "n" is not in that Group')
+      // Its owner's private chat still says so.
+      await expect(setups.propose('lead', channel({ name: 'secret plans' }))).rejects.toThrow('has a channel')
+      expect((await setups.propose('lead', channel({ name: 'fresh' }), from)).state).toBe('proposed')
+      const hidden = await setups.propose('lead', channel({ name: 'secret plans' }), from)
+      expect(hidden.state).toBe('proposed')
+      expect(JSON.stringify(hidden)).not.toContain('Secret plans')
+      // The owner's yes finds it, and makes nothing.
+      await expect(setups.approve({ setupId: hidden.setupId, digest: hidden.digest })).rejects.toMatchObject({ code: 'setup_changed' })
+      expect(one().state).toBe('proposed')
+      expect(world.writes).toEqual([])
+      // Once its owner let it read every channel, and that works, it may know of it.
+      creators = { ...creators!, check: async (_group, botId) => (botId === MADE ? { version: 1, still: () => holds, reads: true as const } : undefined) }
+      offers = { reads: true, sums: false, work: false }
+      start()
+      await expect(setups.propose('lead', channel({ name: 'secret plans' }), from)).rejects.toThrow('has a channel "secret plans" already')
+      // And it stops knowing of it when its say ends.
+      holds = false
+      await expect(setups.propose('lead', channel({ name: 'secret plans' }), from)).rejects.toThrow('Only the bot that made')
+    })
   })
 
   it('gets none in a Group that was there before, or that it isn’t in, and can’t name another bot for it', async () => {

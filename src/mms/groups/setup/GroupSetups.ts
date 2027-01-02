@@ -12,7 +12,7 @@ import { CREATOR_TITLE, planLines, readPlan, sectionSteps, setupDigest, setupOpe
 import { NOT_NOW, type GroupSetupSection, type SetupNames, type SetupStepRun, type SetupOffers } from './section'
 import { SetupStore, type KeptSetup } from './SetupStore'
 import type { GroupSetupPlace } from '../../bots/seams'
-import type { GroupCreators } from '../creator/GroupCreators'
+import type { CreatorProof, GroupCreators } from '../creator/GroupCreators'
 import type { GroupResponders } from '../bots/GroupResponders'
 
 export interface GroupSetupsDeps {
@@ -162,15 +162,16 @@ export class GroupSetups {
     const groups = all.groups.filter((group) => !from || group.groupId === from.groupId)
     const can = new Map(await Promise.all(groups.map(async ({ groupId }) => [groupId, await this.look(groupId)] as const)))
     const any = [...can.values()].reduce((a, b) => ({ reads: a.reads || b.reads, sums: a.sums || b.sums, work: a.work || b.work }), NONE)
-    // Everyone in its channel may read what it is told there. So only what they all read: #general, and its own channel, unless
-    // its owner let it read every channel they can. And only their bots that are in that Group already.
-    const own = from && this.deps.joined(from.groupId, mousseBotId)
-    const channelsOf = (group: (typeof groups)[number]) => !from || (proof?.reads && can.get(group.groupId)!.reads) ? group.channels
-      : group.channels.filter((channel) => channel.general || (own !== undefined && own.botId === from.by && channel.channelId === own.channelId))
+    const channelsOf = (group: (typeof groups)[number]) => {
+      if (!from) return group.channels
+      const shows = this.visible(from, mousseBotId, proof, can.get(group.groupId)!.reads)
+      return group.channels.filter((channel) => shows(channel.channelId, channel.general === true))
+    }
     const setups = (await this.listed(mousseBotId)).filter((one) => !from || one.groupId === from.groupId)
     if (from && !from.still()) throw refusal('withdrawn')
     return {
       ...all,
+      // Only their bots that are in that Group already.
       bots: all.bots.filter(({ mousseBotId: id }) => !from || this.deps.joined(from.groupId, id) !== undefined),
       // What a bot reads in a Group it may say there: nothing of the owner's other Groups.
       groups: groups.map((group) => ({ ...group, channels: channelsOf(group), ...(can.get(group.groupId)!.reads ? { botsCanReadOtherChannels: true as const } : {}) })),
@@ -191,16 +192,19 @@ export class GroupSetups {
     const offers = await this.look(typeof named === 'string' ? named : undefined)
     const sections = this.deps.sections.map((section) => section.offering?.(offers, true) ?? section)
     const plan = readPlan(asked, sections)
+    let proof: CreatorProof | undefined
     if (from) {
       if (!('groupId' in plan.group) || plan.group.groupId !== from.groupId) throw new SetupPlanError('From inside a Group you can only propose changes to that Group. For another one, ask your owner in your private chat.')
-      await this.fromInside(from)
+      proof = await this.fromInside(from)
     }
     const why = await this.refused(plan, sections, mousseBotId)
     if (why) throw new SetupPlanError(why)
     const own = new Set(this.deps.bots().map((bot) => bot.id))
     const stranger = plan.bots.find((bot) => bot.mousseBotId !== undefined && !own.has(bot.mousseBotId))
     if (stranger) throw new SetupPlanError(`No bot of your owner on this computer has the ID ${stranger.mousseBotId}. group_setup_read lists them.`)
-    const found = 'groupId' in plan.group ? await this.existing(plan, plan.group.groupId) : { groupName: plan.group.name, names: {}, there: [] }
+    const found = 'groupId' in plan.group
+      ? await this.existing(plan, plan.group.groupId, from && this.visible(from, mousseBotId, proof, offers.reads))
+      : { groupName: plan.group.name, names: {}, there: [] }
     if (this.mine() !== account) throw refusal('stale_revision')
     const kept: KeptSetup = {
       v: 1, profile: this.deps.profileId, account, setupId: randomBytes(16).toString('hex'), mousseBotId, asked: structuredClone(asked), ...found,
@@ -237,17 +241,32 @@ export class GroupSetups {
     return proof
   }
 
-  /** The Group's own names for what a plan says is there already: a bot's word for them could mislead its owner. */
-  private async existing(plan: GroupSetupPlan, groupId: string): Promise<Pick<KeptSetup, 'groupName' | 'names' | 'there'>> {
+  /**
+   * From inside a Group, the channels it may name: everyone in its channel may read what it is told there, so only what they
+   * all read. That is #general and its own channel, or every channel while its owner let it read them (`reads`: and that works now).
+   */
+  private visible(from: GroupSetupPlace, mousseBotId: string, proof: CreatorProof | undefined, reads: boolean): (channelId: string, general: boolean) => boolean {
+    if (proof?.reads && reads) return () => true
+    const own = this.deps.joined(from.groupId, mousseBotId)
+    return (channelId, general) => general || (own !== undefined && own.botId === from.by && channelId === own.channelId)
+  }
+
+  /**
+   * The Group's own names for what a plan says is there already: a bot's word for them could mislead its owner. `shows`: from
+   * inside a Group, the channels it may know of. Another one is told apart neither from a channel that is not there nor, by the
+   * name of a new channel, from a free name: the owner's yes refuses that card.
+   */
+  private async existing(plan: GroupSetupPlan, groupId: string, shows?: (channelId: string, general: boolean) => boolean): Promise<Pick<KeptSetup, 'groupName' | 'names' | 'there'>> {
     const info = await this.deps.groups.call('groups.info', { groupId })
     if (info.role === 'member' && !info.membersCanAddChannels && plan.channels.some((c) => !c.channelId && !c.general))
       throw new SetupPlanError('Your owner may not make channels in that Group.')
     const names: Record<string, string> = {}
     for (const channel of plan.channels) {
-      const there = channel.general ? info.channels.find((c) => c.isGeneral) : channel.channelId ? info.channels.find((c) => c.channelId === channel.channelId) : undefined
+      const there = channel.general ? info.channels.find((c) => c.isGeneral)
+        : channel.channelId ? info.channels.find((c) => c.channelId === channel.channelId && (!shows || shows(c.channelId, c.isGeneral))) : undefined
       if (there) names[channel.key] = there.name
       else if (channel.channelId || channel.general) throw new SetupPlanError(`The channel "${channel.key}" is not in that Group. group_setup_read lists them.`)
-      else if (info.channels.some((c) => c.name.toLowerCase() === channel.name.toLowerCase()))
+      else if (info.channels.some((c) => (!shows || shows(c.channelId, c.isGeneral)) && c.name.toLowerCase() === channel.name.toLowerCase()))
         throw new SetupPlanError(`That Group has a channel "${channel.name}" already. Name it by its channelId, or choose another name.`)
     }
     const there = plan.bots.flatMap((bot) => {
