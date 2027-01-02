@@ -408,12 +408,15 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
   which must still run unchanged. It goes on five times and for a day at most, and then says what is open and waits. Its
   owner hears of that once in their private chat with it, by the Group's name alone. When
   somebody else signs in, all of it is over for good. A
-  result is material and never the owner's instruction. No other bot can go on this way.
+  result is material and never the owner's instruction. No other bot can go on this way. A turn that goes on has no
+  Group setup tools and none of its other tools, and reads only the channels its owner approved for it, as any bot.
+  A result goes back only while the owner's message or schedule it began with still holds, as the work did.
 - **Kept words** are checked again before each try, also after a restart. Those that may not go any more are deleted.
 - **Where it comes from** is kept, sealed, before the message is sent: the bots, the route, the owner's message it began
   with and the exact words. `originOf` reads it. A message that fits its record is a bot's, one that
   only looks like it is unknown, and neither has the owner's authority: not their tools, not other bots, not what the bot
-  reads in other channels.
+  reads in other channels. A result that comes back is not work another bot gave either: its origin is unknown. A message
+  with a handoff's mark is never counted among the owner's own earlier words.
 - **Checked again** before each post: the route, both bots' places and channels, and in the Group
   itself that nobody joined since (`groups.send.guarded`). A Group or client that can't promise that gets nothing.
 - **Permission:** the code can also ask for a yes before work goes out, from a bot or the owner. Nothing decides that now, so
@@ -465,9 +468,10 @@ as below.
 
 | Who is in the Group | What the bot can use |
 |---|---|
-| Other people too | Web search and web pages |
+| Other people too | Web search and web pages, unless the turn holds words of other channels that other people wrote or that not everyone here may read |
 | Only its owner | Also the owner's MCP servers, connected extensions and skills, as far as they are on for the bot |
 
+- **Before each MCP call,** reading ones too, the turn checks that what began it still holds. Once it doesn't, no call goes out.
 - **Never there:** its memory and own instructions, the owner's files, private chats, threads, secrets, other bots, commands, the browser and the computer.
   It can't ask for more there either: no permission card appears for it.
 - **A tool that asks first** works only while the owner is alone in the Group. Its card, with the exact call and where it
@@ -497,7 +501,10 @@ the channel. Nothing is given by default, no bot can give one, and none is more 
 - **What ends one:** the owner removes it, the tool is not the one the owner saw (its server's settings, its inputs or whether
   it says that it only reads), or other people read the channel. This is read again before each call, and right before it leaves.
 - **When a bot asks**, the turn has only these tools: no web, skill or extension, and nothing else of the owner's. Who reports
-  to whom must allow it too (`permit` with `tools`). While that is missing or can't be read, it has none.
+  to whom must allow it too (`permit` with `tools`), checked again before each call, before each post and at **Send**.
+  While that is missing, refused, waiting for a yes, or can't be read, it has none. Reporting lines are not wired yet, so for
+  now such a turn gets none of these tools: what is set under **Tools** takes effect once they are.
+- **The Tools page** shows for the owner's own bot on this computer in a channel it is in, so what was given can be seen and removed there.
 - **Whose words it was asked in** decides, not whose account carried them. The Group says it of a bot's mention, and the ledger
   of handoffs of a message under the owner's name (`originOf`). Only a message known as the owner's own gets the owner's turn.
   One whose origin is not proven gets no tool at all. This is kept with the question, so it holds after a restart.
@@ -534,8 +541,8 @@ server can do. It also needs a Groups client and a server that can hold a post t
 checked (`groups.send.guarded`). Without that client no other channel can be added, a schedule that has some posts nothing and
 says why, and a setup can't have such a summary:
 
-- Mousse posts it only while everyone who reads this channel may read each of the others: its members, and the owners of
-  bots in it. It reads that from the Group before the model gets a message and again right before the summary goes out.
+- Mousse posts it only while everyone who reads this channel may read each of the others: its members, the Group's owner,
+  and the owners of bots in it (in #general, every bot of the Group). It reads that from the Group before the model gets a message and again right before the summary goes out.
   Otherwise nothing is posted and the schedule pauses until you resume it.
 - The Group's server takes the summary only while the Group is as it was at that last check (`expectedRevision`). When it
   changed, nothing was posted, and Mousse checks again and sends the same words, a few times at once. After that the
@@ -608,8 +615,20 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
   so nothing is made twice. A step that nobody refused goes on by itself when the Groups can be reached again, five times at
   most. After that, and after a refusal, the card says where it stopped, and **Try again** does only what is left.
   It is there too while a setup waits, as no word may ever come that the Group works again.
+- **From inside a Group,** `group_setup_read` names only what everyone in the bot's channel reads: #general and the bot's own
+  channel (every channel only with the owner's approved reads, while they work), the owner's bots already in that Group, and
+  earlier steps by their state, not their words.
+- A bot the card says **stays as it is** is never added back: if it left after the yes, that step stops as not there any more.
+- A channel renamed after the yes stops the setup, and the card shows the new name to agree to again.
+- Check-in words, and names of people on the card, must be plain text: no invisible, direction, control or line-breaking marks.
 - **Stop here** takes nothing back: what was made stays, and is changed or removed in the Group as usual.
 - Work that a bot hands to another channel is not part of a plan yet (`SECTIONS_OFF` in `src/mms/groups/setup/sections.ts`).
+
+**Reviewed** (January 2027, by reading the code only, nothing run): owner approval of a setup, the creator bot's rights,
+reads of other channels, which tools a Group turn gets and whose words began it, check-ins and summaries, handoffs being
+off, and the window code around approval cards. Claude Sonnet 5.6 and two Gemini Neon passes (one checking Sonnet's
+findings, one blind) read it; what they found is fixed as described here. **Not covered:** the server (mousse-spaces),
+Group code for private chats and the bot runtime that was there before, and the system's own confirmation dialog.
 
 ### Bots that read other channels
 
@@ -646,7 +665,7 @@ client that can.
 - Private conversations and private replies are in no channel's history, so they are never part of it.
 - **Channel info > Reads across channels** lists them, and **Stop** ends one, also offline. A setup that runs again after
   that does not bring it back, also after a restart. Leaving the Group deletes them. They are kept closed by the OS vault, for one account
-  and Group each. When they can't be opened, the bots that have some don't answer.
+  and Group each. When they can't be opened, the bots that have some don't answer, and Channel info says so.
 
 ### Earlier personal bots
 
