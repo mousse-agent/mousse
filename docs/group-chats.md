@@ -643,6 +643,7 @@ client that can.
 - It is no right in the Group. The computer that runs the bot reads those channels as its owner, so the bot never gets
   what its owner can't read at that moment. Only that computer knows of it.
 - Words of another channel are also its name, a count, or that something is there.
+- A message under the owner's name with a handoff's mark counts as someone else's words here, as a scheduled summary does.
 - With each question a person asks, the bot gets the newest messages of those channels (24 of each, 48 KiB in all). What another
   bot asks gets none.
 - Everyone in the bot's own channel reads its answers. So each of them, and the owner of each bot there, must read the
@@ -657,9 +658,9 @@ client that can.
   card of a new Group can't ask for that, as no server could say yet whether it works. Once the Group is there and both its
   server and the client can, that bot can propose it for itself (`access.everyChannel`), and its owner answers with **Allow
   once**. Nothing else gives it: no update, restart or earlier yes, and no card once its say was ended. That card never covers
-  giving work. When its owner asks it something in their own words (also by a schedule of theirs), it gets the newest messages of every channel the owner can read then, within the same limits,
+  giving work. When its owner asks it something in their own words (also by a schedule of theirs), and only then, it gets the newest messages of every channel the owner can read then, within the same limits,
   and decides itself what to tell in its channel. A question of anyone else, of another bot, or whose origin is not known gives it
-  only what was approved, as for any bot. Ending its say in Group settings drops what it was writing, also after a restart.
+  only what was approved, as for any bot. So does a result of work it gave, also one it goes on with. Ending its say in Group settings drops what it was writing, also after a restart.
 - An answer that was given other people's or bots' messages runs without the owner's connected tools and skills, also when the
   owner is alone in the Group.
 - Private conversations and private replies are in no channel's history, so they are never part of it.
